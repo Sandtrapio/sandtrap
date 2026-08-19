@@ -1,0 +1,4 @@
+interface:
+  display_name: "Document New Interfaces"
+  short_description: "Keep README command and API references current"
+  default_prompt: "Document every new command and reusable function in the repository README."

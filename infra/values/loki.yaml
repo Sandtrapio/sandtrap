@@ -1,0 +1,24 @@
+deploymentMode: SingleBinary
+singleBinary:
+  replicas: 1
+  persistence:
+    enabled: true
+    size: 40Gi
+loki:
+  auth_enabled: false
+  commonConfig:
+    replication_factor: 1
+  limits_config:
+    retention_period: 168h
+    ingestion_rate_mb: 4
+    ingestion_burst_size_mb: 8
+  compactor:
+    retention_enabled: true
+  storage:
+    type: filesystem
+read:
+  replicas: 0
+write:
+  replicas: 0
+backend:
+  replicas: 0

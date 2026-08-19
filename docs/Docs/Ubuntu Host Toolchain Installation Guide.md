@@ -1,0 +1,132 @@
+# Ubuntu Host Toolchain Installation Guide
+
+Install these tools **inside the Ubuntu environment that will run** `scripts/bootstrap-control-plane.sh`. Installing `tofu`, Helm, or Docker on Windows does not make them available to the Ubuntu shell.
+
+This is an installation guide only. After all verification commands pass, continue with [Maintainer Runbook — Control Plane and Telemetry](Maintainer%20Runbook%20%E2%80%94%20Control%20Plane%20and%20Telemetry.md).
+
+## 1. Open an administrative Ubuntu shell
+
+The bootstrap needs privileges to install K3s and import an image into its runtime. If your Ubuntu user does not have `sudo`, open Ubuntu as root from Windows PowerShell:
+
+```powershell
+wsl.exe -d Ubuntu -u root
+```
+
+All commands below assume that root shell. On a dedicated Ubuntu host, run the same commands as a user with `sudo` and prefix privileged commands with `sudo`.
+
+## 2. Install base packages
+
+```bash
+apt-get update
+apt-get install -y ca-certificates curl git gnupg lsb-release postgresql-client
+```
+
+## 3. Install OpenTofu
+
+OpenTofu applies the repository's infrastructure configuration and Helm releases. Download the official installer, inspect it, then install the Debian package:
+
+```bash
+curl --proto '=https' --tlsv1.2 -fsSL \
+  https://get.opentofu.org/install-opentofu.sh \
+  -o /tmp/install-opentofu.sh
+
+less /tmp/install-opentofu.sh
+chmod +x /tmp/install-opentofu.sh
+/tmp/install-opentofu.sh --install-method deb
+rm /tmp/install-opentofu.sh
+
+tofu version
+```
+
+The repository requires OpenTofu 1.8 or newer. Follow the [official OpenTofu Debian/Ubuntu instructions](https://opentofu.org/docs/v1.7/intro/install/deb/) if your environment requires repository configuration to be reviewed manually.
+
+## 4. Install Helm
+
+Helm is used to inspect the chart releases managed by OpenTofu. Use Helm's official install script only after inspecting it:
+
+```bash
+curl -fsSL -o /tmp/get_helm.sh \
+  https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-4
+
+less /tmp/get_helm.sh
+chmod 700 /tmp/get_helm.sh
+/tmp/get_helm.sh
+rm /tmp/get_helm.sh
+
+helm version
+```
+
+For an Apt-based installation instead, use the current commands in the [official Helm installation guide](https://helm.sh/docs/intro/install/).
+
+## 5. Install or expose Docker
+
+The bootstrap builds `sandtrap-controller:0.1.0` locally, then imports it into K3s. It requires the Linux `docker` command and a running daemon.
+
+### WSL development environment: Docker Desktop integration
+
+If Docker Desktop is installed on Windows, enable **Settings → Resources → WSL Integration → Ubuntu**. Restart the Ubuntu shell, then verify:
+
+```bash
+docker version
+docker run --rm hello-world
+```
+
+This is the simplest Docker path for validating the bootstrap in WSL.
+
+### Dedicated Ubuntu host: Docker Engine
+
+On the actual dedicated Ubuntu host, install Docker Engine from Docker's official Apt repository:
+
+```bash
+apt-get update
+apt-get install -y ca-certificates curl
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+chmod a+r /etc/apt/keyrings/docker.asc
+
+cat > /etc/apt/sources.list.d/docker.sources <<EOF
+Types: deb
+URIs: https://download.docker.com/linux/ubuntu
+Suites: $(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}")
+Components: stable
+Architectures: $(dpkg --print-architecture)
+Signed-By: /etc/apt/keyrings/docker.asc
+EOF
+
+apt-get update
+apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+docker run --rm hello-world
+```
+
+For a non-root Ubuntu maintainer, add the user to the `docker` group and start a new login session:
+
+```bash
+usermod -aG docker <ubuntu-user>
+```
+
+Follow Docker's [official Ubuntu installation guide](https://docs.docker.com/engine/install/ubuntu/) for firewall considerations and version pinning.
+
+## 6. Verify the toolchain
+
+From the Sandtrap repository, run:
+
+```bash
+cd /mnt/c/Users/bulme/Projects/sandtrap  # WSL example; use your host repository path otherwise
+command -v curl git tofu helm docker
+tofu version
+helm version
+docker version
+bash -n scripts/preflight.sh scripts/install-k3s.sh scripts/bootstrap-control-plane.sh
+```
+
+Then continue with:
+
+```bash
+./scripts/bootstrap-control-plane.sh --backup-confirmed
+```
+
+## Notes for the actual platform host
+
+- WSL is useful for validating scripts. The production-like Sandbox Platform target remains a dedicated Ubuntu 24.04 host, not a laptop WSL instance.
+- K3s provides `kubectl` after its installation. Do not install a separate client unless you need one before K3s is present.
+- The deployment downloads Helm charts and container images. An air-gapped/private-registry deployment requires a separate image and chart mirroring plan.

@@ -1,0 +1,71 @@
+resource "kubernetes_namespace_v1" "platform" {
+  metadata { name = var.platform_namespace }
+}
+
+resource "helm_release" "cloudnative_pg" {
+  name             = "cloudnative-pg"
+  namespace        = kubernetes_namespace_v1.platform.metadata[0].name
+  repository       = "https://cloudnative-pg.github.io/charts"
+  chart            = "cloudnative-pg"
+  version          = "0.28.2"
+  create_namespace = false
+
+  values = [yamlencode({
+    config = {
+      clusterWide = false
+    }
+  })]
+}
+
+resource "helm_release" "postgresql" {
+  name             = "sandtrap-postgresql"
+  namespace        = kubernetes_namespace_v1.platform.metadata[0].name
+  repository       = "https://cloudnative-pg.github.io/charts"
+  chart            = "cluster"
+  version          = "0.6.1"
+  create_namespace = false
+
+  values = [yamlencode({
+    type = "postgresql"
+    mode = "standalone"
+
+    fullnameOverride = "sandtrap-postgresql"
+
+    version = {
+      postgresql = "17"
+    }
+
+    cluster = {
+      instances = 1
+      enablePDB = false
+      imageName = "ghcr.io/cloudnative-pg/postgresql:17-standard-trixie"
+
+      initdb = {
+        database = "sandtrap_control"
+        owner    = "sandtrap_controller"
+      }
+
+      storage = {
+        storageClass = "local-path"
+        size         = "20Gi"
+      }
+
+      resources = {
+        requests = {
+          cpu    = "250m"
+          memory = "512Mi"
+        }
+        limits = {
+          cpu    = "1"
+          memory = "2Gi"
+        }
+      }
+    }
+
+    backups = {
+      enabled = false
+    }
+  })]
+
+  depends_on = [helm_release.cloudnative_pg]
+}
