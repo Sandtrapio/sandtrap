@@ -12,6 +12,10 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+	controllerapi "github.com/sandtrap/platform/internal/controller"
+	"github.com/sandtrap/platform/internal/kubernetes"
+	"github.com/sandtrap/platform/internal/metadata"
 	"github.com/sandtrap/platform/internal/platformstatus"
 	"github.com/sandtrap/platform/internal/telemetry"
 )
@@ -72,7 +76,8 @@ func main() {
 func runController() {
 	checker := &platformstatus.Checker{Version: version, PerCheckTimeout: 2 * time.Second, OverallTimeout: 8 * time.Second}
 	checker.Probes = append(checker.Probes, platformstatus.Probe{Name: "controller.process", Critical: true, Run: func(context.Context) error { return nil }})
-	if databaseURL := os.Getenv("DATABASE_URL"); databaseURL != "" {
+	databaseURL := os.Getenv("DATABASE_URL")
+	if databaseURL != "" {
 		checker.Probes = append(checker.Probes, platformstatus.PostgresProbes(databaseURL)...)
 	} else {
 		checker.Probes = append(checker.Probes, platformstatus.Probe{Name: "postgres.connection", Critical: true, Run: func(context.Context) error { return fmt.Errorf("DATABASE_URL is not configured") }}, platformstatus.Probe{Name: "postgres.schema", Critical: true, Run: func(context.Context) error { return fmt.Errorf("database is not configured") }})
@@ -91,6 +96,27 @@ func runController() {
 	)
 	mux := http.NewServeMux()
 	platformstatus.Handler{Checker: checker}.Register(mux)
+
+	var pool *pgxpool.Pool
+	var sandboxService *controllerapi.SandboxService
+	if databaseURL != "" {
+		var err error
+		pool, err = pgxpool.New(context.Background(), databaseURL)
+		if err == nil {
+			if namespaces, kubeErr := kubernetes.NewInCluster(); kubeErr == nil {
+				sandboxService = &controllerapi.SandboxService{Repository: metadata.NewStore(pool), Namespaces: namespaces}
+			} else {
+				fmt.Println("sandbox API disabled: Kubernetes service account is unavailable")
+			}
+		} else {
+			fmt.Println("sandbox API disabled: database configuration is invalid")
+		}
+	}
+	if pool != nil {
+		defer pool.Close()
+	}
+	controllerapi.SandboxHandler{Service: sandboxService}.Register(mux)
+
 	fmt.Println("controller listening on :8080")
 	if err := http.ListenAndServe(":8080", mux); err != nil {
 		fatal(err.Error())

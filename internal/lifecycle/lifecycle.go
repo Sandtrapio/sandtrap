@@ -16,13 +16,14 @@ const (
 type Sandbox struct {
 	ID           string
 	OwnerID      string
+	Namespace    string
 	State        State
 	LastActivity time.Time
 	ExpiresAt    time.Time
 }
 
 func New(id, ownerID string, now time.Time) Sandbox {
-	return Sandbox{ID: id, OwnerID: ownerID, State: Running, LastActivity: now, ExpiresAt: now.Add(IdleTimeout)}
+	return Sandbox{ID: id, OwnerID: ownerID, Namespace: id, State: Running, LastActivity: now, ExpiresAt: now.Add(IdleTimeout)}
 }
 
 func (s Sandbox) Reconcile(now time.Time) State {

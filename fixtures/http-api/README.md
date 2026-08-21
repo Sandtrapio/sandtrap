@@ -1,0 +1,46 @@
+# Sandtrap HTTP/API Fixture
+
+This Sandtrap-owned fixture adapts InfraBuilder's sample manifest constraints without copying its Terraform state, k3d context, ingress, ArgoCD configuration, or environment files. It runs as a bounded non-root workload and exports correlated OTLP logs, metrics, and traces through the sandbox collector ingress.
+
+## HTTP interfaces
+
+| Interface | Behavior |
+| --- | --- |
+| `GET /healthz` | Liveness-only response: `200 {"status":"healthy"}`. |
+| `GET /readyz` | Returns `200` while the process accepts work and `503` during shutdown. |
+| `GET /api/work` | Performs one successful synthetic operation and returns its `request_id`. |
+| `GET /api/work?fail=true` | Produces a controlled failure with status `503` for observability testing. |
+
+Pass `X-Request-ID` to supply a correlation identifier. Otherwise, the fixture generates one. Each work request produces the `fixture.work` span, `sandtrap.fixture.requests` counter, `sandtrap.fixture.request.duration` histogram, and a correlated OTLP log record.
+
+## Run locally
+
+Go 1.24 or later is required. The default OTLP endpoint is `http://127.0.0.1:4318`; exporter retries do not prevent the HTTP server from running when no local collector exists.
+
+```bash
+cd fixtures/http-api
+go test ./...
+go run .
+curl -fsS http://127.0.0.1:8080/healthz
+curl -fsS -H 'X-Request-ID: example-1' http://127.0.0.1:8080/api/work
+curl -i 'http://127.0.0.1:8080/api/work?fail=true'
+```
+
+Set `SYNTHETIC_INTERVAL=30s` to emit successful work continuously. Values below one second are rejected. `HTTP_ADDRESS` changes the listen address, and the standard `OTEL_EXPORTER_OTLP_*` variables configure export.
+
+## Build and load into local K3s
+
+```bash
+docker build -t sandtrap/http-api-fixture:0.1.0 fixtures/http-api
+docker save sandtrap/http-api-fixture:0.1.0 | sudo k3s ctr images import -
+```
+
+The manifest deliberately contains no Namespace, ingress, credentials, persistent storage, or NetworkPolicy. Apply it only to a platform-created sandbox namespace after that namespace has the Phase 2 quota, default-deny policy, and explicit collector egress rule:
+
+```bash
+export SANDBOX_NAMESPACE='REPLACE_WITH_PLATFORM_NAMESPACE'
+kubectl -n "$SANDBOX_NAMESPACE" apply -k fixtures/http-api/k8s
+kubectl -n "$SANDBOX_NAMESPACE" rollout status deployment/sandtrap-http-fixture --timeout=2m
+```
+
+Direct application is a maintainer development path, not the final resource contract. Digest pinning and controller-owned provisioning/teardown remain required before catalog admission.

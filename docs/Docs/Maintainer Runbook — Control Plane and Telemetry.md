@@ -1,8 +1,8 @@
 # Maintainer Runbook — Control Plane and Telemetry
 
-This runbook operates the initial, single-node Sandbox Platform described in [ADR 0001](adr/0001-single-node-infrastructure-and-telemetry.md). It targets a dedicated Ubuntu 24.04 host with K3s, local persistent storage, and an existing host-level backup process. Install host prerequisites first using [Ubuntu Host Toolchain Installation Guide](Ubuntu%20Host%20Toolchain%20Installation%20Guide.md).
+This runbook operates the initial, single-node Sandbox Platform described in [ADR 0001](adr/0001-single-node-infrastructure-and-telemetry.md). The proposed [ADR 0002](adr/0002-postgresql-delivery-access-migrations-and-recovery.md) guides the implemented database-role boundary and the remaining migration/backup hardening. It targets a dedicated Ubuntu 24.04 host with K3s, local persistent storage, and an existing host-level backup process. Install host prerequisites first using [Ubuntu Host Toolchain Installation Guide](Ubuntu%20Host%20Toolchain%20Installation%20Guide.md).
 
-> The current Go control plane is a deployable shell with tested lifecycle and authorization contracts. Its PostgreSQL and Kubernetes adapters are **not wired yet**. The `sandtrap` CLI validates commands but does not yet create namespaces, reconcile expiry, or proxy backend telemetry queries. Use the direct, maintainer-only telemetry procedures below until those adapters are implemented.
+> The Go controller now wires PostgreSQL metadata and Kubernetes namespace-lifecycle adapters into maintainer-only create, inspect, list, and destroy HTTP endpoints. The `sandtrap` CLI still validates sandbox commands without calling those endpoints, and expiry scheduling and scoped backend query proxying remain pending. Use the direct telemetry procedures below until those later steps are implemented.
 
 ## 1. Host and tool prerequisites
 
@@ -36,22 +36,23 @@ The default K3s `local-path` storage class is the v1 persistence mechanism. Do n
 After OpenTofu, Helm, Docker, and K3s host access are available, run the bootstrap script from the repository root. It performs the namespace bootstrap, secret creation, OpenTofu apply, migration, local controller-image import, and controller deployment in order.
 
 ```bash
-export SANDTRAP_POSTGRES_PASSWORD='a-24-character-or-longer-URL-safe-password'
 scripts/bootstrap-control-plane.sh --backup-confirmed
-unset SANDTRAP_POSTGRES_PASSWORD
 ```
 
-The script requires a host backup covering `/var/lib/rancher/k3s` and refuses to run without `--backup-confirmed`. It prompts before making changes; add `--yes` only for a reviewed, non-interactive run. Use `--skip-controller` when preparing only the database and observability foundation. It reuses an existing PostgreSQL secret and records applied schema migrations, so normal reruns are idempotent.
+The script requires a host backup covering `/var/lib/rancher/k3s` and refuses to run without `--backup-confirmed`. It prompts before making changes; add `--yes` only for a reviewed, non-interactive run. Use `--skip-controller` when preparing only the database and observability foundation. It creates independent `sandtrap-postgresql-migrator`, `sandtrap-postgresql-controller`, and `sandtrap-postgresql-backup` basic-auth Secrets directly in Kubernetes, then reuses them on later runs. No database password is accepted through an argument, environment variable, OpenTofu variable, plan, or state.
+
+CloudNativePG reconciles the corresponding login roles. The migrator owns the database and application objects, the controller receives DML only, and the backup identity receives read-only access. The operator-generated `sandtrap-postgresql-superuser` Secret is used during bootstrap only to transfer ownership from a legacy controller-owned database and is never injected into a workload.
 
 ### Manual equivalent
 
-Create the PostgreSQL administrator secret locally on the cluster. Do not commit its value, a generated `*.tfvars` file, or a database URL.
+For a manual deployment, first apply only the namespace and CloudNativePG operator, then create all three role Secrets before applying the cluster. Generate each password without writing it to shell history; each Secret must use type `kubernetes.io/basic-auth`, contain `username` and `password`, and carry `cnpg.io/reload=true`. The automated bootstrap is the reference implementation. Do not commit a credential, generated `*.tfvars`, rendered Secret, or database URL.
 
 ```bash
-kubectl create namespace sandtrap-system --dry-run=client -o yaml | kubectl apply -f -
-kubectl -n sandtrap-system create secret generic sandtrap-postgresql-auth \
-  --from-literal=postgres-password='REPLACE_WITH_A_LONG_UNIQUE_PASSWORD' \
-  --dry-run=client -o yaml | kubectl apply -f -
+cd infra
+tofu init
+tofu apply -target=kubernetes_namespace_v1.platform -target=helm_release.cloudnative_pg
+# Create the three role Secrets without exposing password values in arguments.
+# Then review and apply the complete plan as shown below.
 ```
 
 Initialize and review OpenTofu from the `infra` directory:
@@ -77,22 +78,23 @@ The expected releases are `postgresql`, `loki`, `tempo`, `prometheus`, and `otel
 
 ## 3. Initialize platform metadata
 
-Apply the checked-in schema only after PostgreSQL is healthy:
+The bootstrap applies `deploy/postgres/role-contract.sql` with the emergency identity, then runs the application schema as `sandtrap_migrator`. Until the versioned migration Job lands, use the bootstrap rather than an ad-hoc superuser or controller `psql` session:
 
 ```bash
 cd /path/to/sandtrap
-kubectl -n sandtrap-system exec -i statefulset/postgresql -- \
-  psql -U postgres -d postgres < migrations/0001_platform_metadata.sql
+scripts/bootstrap-control-plane.sh --backup-confirmed --skip-controller
 ```
 
-Confirm the core tables exist:
+Confirm ownership and grants without printing Secret values:
 
 ```bash
-kubectl -n sandtrap-system exec statefulset/postgresql -- \
-  psql -U postgres -d postgres -c '\\dt'
+kubectl -n sandtrap-system get cluster sandtrap-postgresql
+kubectl -n sandtrap-system get secret \
+  sandtrap-postgresql-migrator sandtrap-postgresql-controller \
+  sandtrap-postgresql-backup sandtrap-postgresql-superuser
 ```
 
-Migrations are append-only. Before adding a future migration, take a host backup and test the migration on a disposable copy of the host or database volume.
+Migrations are append-only and run as the migrator. `deploy/postgres/role-contract.sql` is a separate idempotent, privileged ownership cutover and must not be included in the ordinary migration runner. Before adding a future migration, take a host backup and test it on a disposable copy of the host or database volume. Do not use the controller or backup credential for DDL.
 
 ## 4. Build and start the control-plane shell
 
@@ -129,7 +131,7 @@ The default controller URL is `http://127.0.0.1:8080`. Override it with `--contr
 
 Prometheus scrapes `/metrics` and evaluates the `sandtrap-platform` rules. Alertmanager is intentionally disabled, so inspect active alerts through the maintainer-only Prometheus UI/API until external routing is introduced.
 
-The controller is not feature-complete until the PostgreSQL repository and Kubernetes namespace lifecycle adapters are implemented.
+The controller has PostgreSQL repository and Kubernetes namespace lifecycle adapters. It is not feature-complete until CLI lifecycle calls, expiry scheduling, catalog provisioning, and scoped telemetry queries are implemented.
 
 Build and inspect the maintainer CLI locally:
 
@@ -242,7 +244,7 @@ The following items are intentionally outside the current scaffold and are requi
 
 1. Implement PostgreSQL repository and Kubernetes namespace adapters for the Go controller.
 2. Implement real CLI calls for lifecycle operations and backend telemetry queries.
-3. Add a sandbox workload catalog, namespace resource quotas, default-deny network policies, and egress allow-lists through the controller.
+3. Add the sandbox workload catalog through the controller. Namespace quotas, default-deny policies, and DNS/OTLP egress allow-lists are implemented by the lifecycle adapter.
 4. Add controller database-secret provisioning and migration automation.
 5. Validate Helm values and full OpenTofu apply on the dedicated Ubuntu host.
 6. Test backup and restoration of every local persistent volume.

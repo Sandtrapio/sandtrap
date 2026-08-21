@@ -50,41 +50,39 @@ Do this once on a new host. These steps download and install tools; they are not
 
 ## Spin up PostgreSQL (recurring)
 
-Use these commands whenever you want the control-plane database running. This
-first infrastructure slice deploys PostgreSQL only. Do not skip the PostgreSQL
-secret; the committed values file contains no credentials and OpenTofu does not
-store the password in its state.
+Use the repository bootstrap whenever you want the control-plane database
+running. It stages the namespace and CloudNativePG operator, creates independent
+migrator/controller/backup Secrets directly in Kubernetes, and then applies the
+complete reviewed OpenTofu plan. The committed configuration contains no
+passwords and OpenTofu does not store them in its plan or state.
 
 ```bash
-kubectl create namespace sandtrap-system --dry-run=client -o yaml | kubectl apply -f -
-kubectl -n sandtrap-system create secret generic sandtrap-postgresql-auth \
-  --from-literal=postgres-password='REPLACE_WITH_A_LONG_UNIQUE_PASSWORD' \
-  --dry-run=client -o yaml | kubectl apply -f -
-
-cd /path/to/sandtrap/infra
-tofu validate
-tofu plan
-tofu apply
+cd /path/to/sandtrap
+scripts/bootstrap-control-plane.sh --backup-confirmed --skip-controller
 ```
 
-Review `tofu plan` before applying. Wait until the releases are ready:
+The script prompts before mutation and presents the full OpenTofu plan before
+applying it. Add `--yes` only for a reviewed non-interactive run. Wait until the
+release is ready:
 
 ```bash
 kubectl -n sandtrap-system get pods --watch
 ```
 
-Expected release: `postgresql`. The chart creates the `sandtrap_control`
-database and stores its data on a 20 GiB `local-path` persistent volume.
+Expected release: `sandtrap-postgresql`. The chart creates the
+`sandtrap_control` database, makes `sandtrap_migrator` its owner, and stores its
+data on a 20 GiB `local-path` persistent volume. `sandtrap_controller` has table
+DML only, `sandtrap_backup` is read-only, and the generated `postgres` identity
+is reserved for CloudNativePG and emergency maintenance.
 
 Verify the instance and database:
 
 ```bash
-kubectl -n sandtrap-system rollout status statefulset/postgresql --timeout=5m
-export PGPASSWORD='REPLACE_WITH_THE_SAME_PASSWORD'
-kubectl -n sandtrap-system exec statefulset/postgresql -- \
-  env PGPASSWORD="$PGPASSWORD" psql -U postgres -d sandtrap_control -c \
-  'select current_database();'
-unset PGPASSWORD
+kubectl -n sandtrap-system wait --for=condition=Ready \
+  cluster.postgresql.cnpg.io/sandtrap-postgresql --timeout=5m
+kubectl -n sandtrap-system get secret \
+  sandtrap-postgresql-migrator sandtrap-postgresql-controller \
+  sandtrap-postgresql-backup sandtrap-postgresql-superuser
 ```
 
 ## Tear down (recurring)

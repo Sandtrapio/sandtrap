@@ -36,14 +36,66 @@ resource "helm_release" "postgresql" {
     }
 
     cluster = {
-      instances = 1
-      enablePDB = false
-      imageName = "ghcr.io/cloudnative-pg/postgresql:17-standard-trixie"
+      instances             = 1
+      enablePDB             = false
+      enableSuperuserAccess = true
+      imageName             = "ghcr.io/cloudnative-pg/postgresql:17-standard-trixie"
 
       initdb = {
         database = "sandtrap_control"
-        owner    = "sandtrap_controller"
+        owner    = "sandtrap_migrator"
+        secret = {
+          name = "sandtrap-postgresql-migrator"
+        }
       }
+
+      roles = [
+        {
+          name            = "sandtrap_migrator"
+          ensure          = "present"
+          login           = true
+          superuser       = false
+          createdb        = false
+          createrole      = false
+          inherit         = true
+          replication     = false
+          bypassrls       = false
+          connectionLimit = 2
+          passwordSecret = {
+            name = "sandtrap-postgresql-migrator"
+          }
+        },
+        {
+          name            = "sandtrap_controller"
+          ensure          = "present"
+          login           = true
+          superuser       = false
+          createdb        = false
+          createrole      = false
+          inherit         = true
+          replication     = false
+          bypassrls       = false
+          connectionLimit = 20
+          passwordSecret = {
+            name = "sandtrap-postgresql-controller"
+          }
+        },
+        {
+          name            = "sandtrap_backup"
+          ensure          = "present"
+          login           = true
+          superuser       = false
+          createdb        = false
+          createrole      = false
+          inherit         = true
+          replication     = false
+          bypassrls       = false
+          connectionLimit = 2
+          passwordSecret = {
+            name = "sandtrap-postgresql-backup"
+          }
+        }
+      ]
 
       storage = {
         storageClass = "local-path"

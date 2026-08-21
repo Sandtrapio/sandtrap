@@ -20,6 +20,17 @@ type NamespaceDeleter interface {
 	DeleteSandboxNamespace(context.Context, lifecycle.Sandbox) error
 }
 
+// NamespaceProvisioner creates or repairs the Kubernetes isolation boundary
+// for a sandbox. Implementations must be safe to retry.
+type NamespaceProvisioner interface {
+	EnsureSandboxNamespace(context.Context, lifecycle.Sandbox) error
+}
+
+type NamespaceManager interface {
+	NamespaceProvisioner
+	NamespaceDeleter
+}
+
 type Reconciler struct {
 	Repository Repository
 	Namespaces NamespaceDeleter

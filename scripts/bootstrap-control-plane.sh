@@ -5,8 +5,15 @@ set -euo pipefail
 root_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 namespace=sandtrap-system
 postgres_cluster=sandtrap-postgresql
-postgres_app_secret=sandtrap-postgresql-app
 postgres_database=sandtrap_control
+postgres_host=sandtrap-postgresql-rw
+migrator_role=sandtrap_migrator
+migrator_secret=sandtrap-postgresql-migrator
+controller_role=sandtrap_controller
+controller_role_secret=sandtrap-postgresql-controller
+backup_role=sandtrap_backup
+backup_secret=sandtrap-postgresql-backup
+emergency_secret=sandtrap-postgresql-superuser
 controller_secret=sandtrap-controller-database
 assume_yes=false
 backup_confirmed=false
@@ -16,12 +23,16 @@ privileged=()
 docker_cmd=()
 original_args=("$@")
 tofu_docker_config_dir=
+secret_work_dir=
 
 cleanup() {
   rm -f "$root_dir/infra/$plan_file"
-  if [[ -n "$tofu_docker_config_dir" ]]; then
-    rm -rf -- "$tofu_docker_config_dir"
-  fi
+  case "$tofu_docker_config_dir" in
+    /tmp/sandtrap-tofu-docker.*) rm -rf -- "$tofu_docker_config_dir" ;;
+  esac
+  case "$secret_work_dir" in
+    /dev/shm/sandtrap-db-secrets.*) rm -rf -- "$secret_work_dir" ;;
+  esac
 }
 
 run_tofu() {
@@ -41,8 +52,10 @@ Options:
   --skip-controller     Deploy infrastructure and metadata only.
   -h, --help            Show this help.
 
-CloudNativePG generates the database credentials in a Kubernetes Secret. No
-database password is accepted on the command line or stored in OpenTofu state.
+The script generates independent migrator, controller, and backup credentials
+directly in Kubernetes. CloudNativePG manages the roles and its emergency
+superuser credential. No password is accepted as an argument or stored in
+OpenTofu plan/state.
 EOF
 }
 
@@ -80,6 +93,101 @@ configure_docker() {
   echo "Docker is installed, but no Docker daemon is reachable." >&2
   echo "Start the native Docker service or Docker Desktop, then retry." >&2
   exit 1
+}
+
+secret_value() {
+  kubectl -n "$namespace" get secret "$1" -o "jsonpath={.data.$2}" | base64 --decode
+}
+
+ensure_role_secret() {
+  local secret_name=$1
+  local role_name=$2
+  local password_file="$secret_work_dir/$secret_name.password"
+  local existing_username
+  local existing_type
+  local existing_password
+  local password
+
+  if kubectl -n "$namespace" get secret "$secret_name" >/dev/null 2>&1; then
+    existing_username=$(secret_value "$secret_name" username)
+    existing_type=$(kubectl -n "$namespace" get secret "$secret_name" -o jsonpath='{.type}')
+    existing_password=$(secret_value "$secret_name" password)
+    if [[ "$existing_username" != "$role_name" ]]; then
+      echo "Secret $secret_name has username $existing_username; expected $role_name." >&2
+      exit 1
+    fi
+    if [[ "$existing_type" != "kubernetes.io/basic-auth" ]] || \
+       [[ ! "$existing_password" =~ ^[A-Za-z0-9._~-]{24,}$ ]]; then
+      echo "Secret $secret_name must be kubernetes.io/basic-auth with a 24+ character URL-safe password." >&2
+      exit 1
+    fi
+    unset existing_password
+    kubectl -n "$namespace" label secret "$secret_name" cnpg.io/reload=true --overwrite >/dev/null
+    return
+  fi
+
+  password=$("$root_dir/scripts/gen-password.sh" 32)
+  printf '%s' "$password" > "$password_file"
+  unset password
+  chmod 600 "$password_file"
+  kubectl -n "$namespace" create secret generic "$secret_name" \
+    --type=kubernetes.io/basic-auth \
+    --from-literal="username=$role_name" \
+    --from-file="password=$password_file" \
+    --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  kubectl -n "$namespace" label secret "$secret_name" cnpg.io/reload=true --overwrite >/dev/null
+  rm -f -- "$password_file"
+  echo "Created database credential Secret $secret_name."
+}
+
+install_pgpass() {
+  local username=$1
+  local password=$2
+  local remote_file=$3
+  local escaped_password
+
+  escaped_password=${password//\\/\\\\}
+  escaped_password=${escaped_password//:/\\:}
+
+  printf '*:*:*:%s:%s\n' "$username" "$escaped_password" | \
+    kubectl -n "$namespace" exec -i "$postgres_pod" -- \
+      sh -c 'umask 077; cat > "$1"' sh "$remote_file"
+}
+
+run_psql_file() {
+  local username=$1
+  local password=$2
+  local sql_file=$3
+  local remote_file="/tmp/sandtrap-pgpass-$$-${RANDOM}"
+  local status
+
+  install_pgpass "$username" "$password" "$remote_file"
+  set +e
+  kubectl -n "$namespace" exec -i "$postgres_pod" -- \
+    env "PGPASSFILE=$remote_file" psql -h "$postgres_host" -U "$username" \
+      -d "$postgres_database" -v ON_ERROR_STOP=1 < "$sql_file"
+  status=$?
+  set -e
+  kubectl -n "$namespace" exec "$postgres_pod" -- rm -f -- "$remote_file"
+  return "$status"
+}
+
+run_psql_query() {
+  local username=$1
+  local password=$2
+  local query=$3
+  local remote_file="/tmp/sandtrap-pgpass-$$-${RANDOM}"
+  local status
+
+  install_pgpass "$username" "$password" "$remote_file"
+  set +e
+  kubectl -n "$namespace" exec "$postgres_pod" -- \
+    env "PGPASSFILE=$remote_file" psql -h "$postgres_host" -U "$username" \
+      -d "$postgres_database" -v ON_ERROR_STOP=1 -tAc "$query"
+  status=$?
+  set -e
+  kubectl -n "$namespace" exec "$postgres_pod" -- rm -f -- "$remote_file"
+  return "$status"
 }
 
 confirm() {
@@ -149,10 +257,23 @@ fi
 require_command kubectl
 
 cd "$root_dir/infra"
-tofu_docker_config_dir=$(mktemp -d)
-printf '{}\n' > "$tofu_docker_config_dir/config.json"
+tofu_docker_config_dir=$(mktemp -d /tmp/sandtrap-tofu-docker.XXXXXX)
 trap cleanup EXIT
+secret_work_dir=$(mktemp -d /dev/shm/sandtrap-db-secrets.XXXXXX)
+chmod 700 "$secret_work_dir"
+printf '{}\n' > "$tofu_docker_config_dir/config.json"
 run_tofu init
+
+# The role Secrets must exist before a fresh Cluster can initialize. Apply only
+# the namespace and operator first, create the Secrets directly with kubectl,
+# then review and apply the complete OpenTofu plan.
+run_tofu apply -auto-approve \
+  -target=kubernetes_namespace_v1.platform \
+  -target=helm_release.cloudnative_pg
+
+ensure_role_secret "$migrator_secret" "$migrator_role"
+ensure_role_secret "$controller_role_secret" "$controller_role"
+ensure_role_secret "$backup_secret" "$backup_role"
 
 run_tofu plan -out="$plan_file"
 run_tofu apply "$plan_file"
@@ -163,35 +284,41 @@ kubectl -n "$namespace" wait --for=condition=Ready \
 postgres_pod=$(kubectl -n "$namespace" get pods \
   -l "cnpg.io/cluster=${postgres_cluster},role=primary" \
   -o jsonpath='{.items[0].metadata.name}')
-postgres_username=$(kubectl -n "$namespace" get secret "$postgres_app_secret" \
-  -o jsonpath='{.data.username}' | base64 --decode)
-postgres_password=$(kubectl -n "$namespace" get secret "$postgres_app_secret" \
-  -o jsonpath='{.data.password}' | base64 --decode)
-postgres_host=$(kubectl -n "$namespace" get secret "$postgres_app_secret" \
-  -o jsonpath='{.data.host}' | base64 --decode)
-controller_url=$(kubectl -n "$namespace" get secret "$postgres_app_secret" \
-  -o jsonpath='{.data.uri}' | base64 --decode)
+emergency_username=$(secret_value "$emergency_secret" username)
+emergency_password=$(secret_value "$emergency_secret" password)
+migrator_password=$(secret_value "$migrator_secret" password)
+controller_password=$(secret_value "$controller_role_secret" password)
 
-kubectl -n "$namespace" exec "$postgres_pod" -- \
-  env PGPASSWORD="$postgres_password" psql -h "$postgres_host" -U "$postgres_username" -d "$postgres_database" -c \
-  'CREATE TABLE IF NOT EXISTS schema_migrations (id TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now());'
+# The emergency identity is used only to transfer pre-ADR ownership and apply
+# the privilege boundary. Its credential is never injected into a workload.
+run_psql_file "$emergency_username" "$emergency_password" \
+  "$root_dir/deploy/postgres/role-contract.sql"
+unset emergency_password
+
+run_psql_query "$migrator_role" "$migrator_password" \
+  'CREATE TABLE IF NOT EXISTS schema_migrations (id TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now());' \
+  >/dev/null
 
 migration_id=0001_platform_metadata
-migration_applied=$(kubectl -n "$namespace" exec "$postgres_pod" -- \
-  env PGPASSWORD="$postgres_password" psql -h "$postgres_host" -U "$postgres_username" -d "$postgres_database" -tAc \
+migration_applied=$(run_psql_query "$migrator_role" "$migrator_password" \
   "SELECT 1 FROM schema_migrations WHERE id = '${migration_id}'")
 if [[ "$migration_applied" != "1" ]]; then
-  kubectl -n "$namespace" exec -i "$postgres_pod" -- \
-    env PGPASSWORD="$postgres_password" psql -h "$postgres_host" -U "$postgres_username" -d "$postgres_database" \
-    < "$root_dir/migrations/0001_platform_metadata.sql"
-  kubectl -n "$namespace" exec "$postgres_pod" -- \
-    env PGPASSWORD="$postgres_password" psql -h "$postgres_host" -U "$postgres_username" -d "$postgres_database" -c \
-    "INSERT INTO schema_migrations (id) VALUES ('${migration_id}');"
+  run_psql_file "$migrator_role" "$migrator_password" \
+    "$root_dir/migrations/0001_platform_metadata.sql"
+  run_psql_query "$migrator_role" "$migrator_password" \
+    "INSERT INTO schema_migrations (id) VALUES ('${migration_id}');" >/dev/null
 fi
+unset migrator_password
 
+controller_url_file="$secret_work_dir/controller.url"
+printf 'postgresql://%s:%s@%s:5432/%s?sslmode=require' \
+  "$controller_role" "$controller_password" "$postgres_host" "$postgres_database" \
+  > "$controller_url_file"
+unset controller_password
 kubectl -n "$namespace" create secret generic "$controller_secret" \
-  --from-literal=url="$controller_url" \
+  --from-file="url=$controller_url_file" \
   --dry-run=client -o yaml | kubectl apply -f -
+rm -f -- "$controller_url_file"
 
 if ! "$skip_controller"; then
   cd "$root_dir"
@@ -207,4 +334,4 @@ echo "Check services: kubectl -n ${namespace} get pods,pvc,svc"
 echo "Inspect platform status: kubectl -n ${namespace} port-forward deployment/sandtrap-controller 8080:8080"
 echo "Then run: go run ./cmd/sandtrap platform status"
 echo "Read telemetry access: docs/Docs/Maintainer Runbook — Control Plane and Telemetry.md"
-echo "Platform status is operational; lifecycle and backend-query adapters are not implemented yet."
+echo "Controller lifecycle APIs are available; CLI lifecycle and scoped backend-query wiring remain."
