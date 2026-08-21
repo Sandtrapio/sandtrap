@@ -108,6 +108,21 @@ Build the pinned local-development tag with `docker build -t sandtrap/http-api-f
 
 ## Command reference
 
+### `sandtrap-check`
+
+Runs bounded local diagnostics through fixed Docker, WSL2, Kubernetes, and repository-file operations. The read-only commands return `0` when every check passes, `1` when a check or read fails, and `2` for invalid arguments. Run it from the repository or a nested directory so the `file` command can locate `go.mod` and enforce repository containment.
+
+```powershell
+go run ./cmd/sandtrap-check docker --compose
+go run ./cmd/sandtrap-check wsl
+go run ./cmd/sandtrap-check kubernetes --events
+go run ./cmd/sandtrap-check file README.md
+```
+
+`docker` accepts optional `--container <name-or-id>` and `--logs`; logs require a container and are limited to 200 lines. `file` accepts exactly one repository-relative regular file, rejects traversal and symlinks, and caps output at 1 MiB.
+
+`sandtrap-check cleanup [--force] <container>` is the only mutating subcommand. It refuses removal unless Docker inspection returns exactly one container labeled `com.sandtrap.disposable-test=true`, and it removes that container by immutable ID without deleting images, networks, or volumes.
+
 ### `sandtrap platform status`
 
 Reports controller, Kubernetes, PostgreSQL migration, platform workload, and observability-backend health. It prints a table by default and exits nonzero when the platform is degraded or unhealthy.

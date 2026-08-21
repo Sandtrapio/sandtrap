@@ -1,0 +1,50 @@
+# The installed helper is outside the writable repository and accepts only fixed,
+# bounded subcommands. These rules are also installed in the user config layer.
+prefix_rule(
+    pattern = ["C:\\Users\\bulme\\.codex\\bin\\sandtrap-check.exe", ["docker", "wsl", "kubernetes", "file", "cleanup"]],
+    decision = "allow",
+    justification = "Use the bounded Sandtrap environment checker",
+    match = [
+        "C:\\Users\\bulme\\.codex\\bin\\sandtrap-check.exe docker --compose",
+        "C:\\Users\\bulme\\.codex\\bin\\sandtrap-check.exe wsl",
+        "C:\\Users\\bulme\\.codex\\bin\\sandtrap-check.exe kubernetes --events",
+        "C:\\Users\\bulme\\.codex\\bin\\sandtrap-check.exe file README.md",
+        "C:\\Users\\bulme\\.codex\\bin\\sandtrap-check.exe cleanup test-container",
+    ],
+)
+
+prefix_rule(
+    pattern = ["wsl.exe", "-e", "env", "KUBECONFIG=/etc/rancher/k3s/k3s.yaml", "kubectl", "-n", "sandtrap-system", ["get", "describe", "logs"]],
+    decision = "allow",
+    justification = "Read-only Sandtrap namespace diagnostics",
+)
+
+prefix_rule(
+    pattern = ["wsl.exe", "-e", "env", "KUBECONFIG=/etc/rancher/k3s/k3s.yaml", "kubectl", ["get", "describe"]],
+    decision = "allow",
+    justification = "Read-only Kubernetes cluster diagnostics",
+)
+
+prefix_rule(
+    pattern = ["wsl.exe", "-e", "bash", "-n"],
+    decision = "allow",
+    justification = "Validate shell syntax without executing the script",
+)
+
+prefix_rule(
+    pattern = ["docker", "rm"],
+    decision = "forbidden",
+    justification = "Use sandtrap-check.exe cleanup so the disposable-test label is verified",
+)
+
+prefix_rule(
+    pattern = ["docker", "container", "rm"],
+    decision = "forbidden",
+    justification = "Use sandtrap-check.exe cleanup so the disposable-test label is verified",
+)
+
+prefix_rule(
+    pattern = ["docker", ["system", "volume"], "prune"],
+    decision = "forbidden",
+    justification = "Broad Docker cleanup is not permitted",
+)
