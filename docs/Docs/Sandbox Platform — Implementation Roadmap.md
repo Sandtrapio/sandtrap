@@ -8,7 +8,7 @@ This roadmap supersedes the earlier single-stream implementation plan. It makes 
 
 | Workstream | Status | Evidence / next action |
 | --- | --- | --- |
-| Phase 0 — Database Foundation | Role boundary implemented; hardening incomplete | Declarative migrator/controller/backup roles, independent Secrets, emergency-only superuser use, and least-privilege grants are implemented in source. Migration Job, negative privilege integration tests, backup automation, and restore-drill evidence remain. |
+| Phase 0 — Database Foundation | Migration boundary implemented; recovery hardening incomplete | Declarative roles and independent Secrets are implemented. The checksum-addressed migration Job, advisory lock, atomic ledger, and rollout gate are implemented in source; deployment verification, privilege integration checks, backup automation, and restore-drill evidence remain. |
 | Phase 1 — Host and Observability Foundation | Acceptance gate passed | K3s services are deployed and the bounded smoke test located correlated logs, metrics, and traces. Further telemetry ergonomics are checkpointed on `feature/complete-telemetry` and intentionally paused. |
 | Phase 2 — Control Plane and Sandbox Lifecycle | In progress | PostgreSQL and Kubernetes adapters are wired into owner-scoped controller create/inspect/list/destroy endpoints. CLI and scoped telemetry-query wiring remain. |
 | Phase 3 — Mock Infrastructure Fixtures | In progress, pre-gate development only | The first Sandtrap-owned HTTP/API fixture is implemented with OTLP telemetry and bounded manifests; controller provisioning, isolation validation, digest admission, and teardown remain gated by Phase 2. |
@@ -28,7 +28,7 @@ This roadmap supersedes the earlier single-stream implementation plan. It makes 
    - controller role: least-privilege read/write access to platform tables, with no schema changes;
    - no raw logs, traces, or metrics in PostgreSQL.
 3. **Complete in source; deployment verification pending:** Replace the administrator/application-owner deployment with independent migrator, controller, and backup Kubernetes Secrets created outside OpenTofu state. CloudNativePG retains a separate generated emergency credential that is not injected into application workloads.
-4. **Partial:** `schema_migrations` tracking is active, but migration execution still occurs through the bootstrap script instead of a versioned runner Job. Remove manual `psql` migration execution from the normal bootstrap path.
+4. **Complete in source; deployment verification pending:** Run append-only migrations through a checksum-addressed, non-root Kubernetes Job with an advisory lock and atomic `schema_migrations` ledger updates. Bootstrap waits for that exact Job before rolling the controller and no longer executes application SQL with `kubectl exec`.
 5. Adapt—not copy—the InfraBuilder PostgreSQL scaffold: its current `values.yaml.tpl` disables persistence and accepts plaintext Terraform password values, both of which conflict with Sandtrap's local-volume and secret-outside-state requirements.
 6. **Partial:** PostgreSQL uses a 20 GiB local persistent volume and bootstrap requires backup confirmation. Record a completed restore drill with a verified schema and controller-role connection.
 

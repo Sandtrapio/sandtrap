@@ -29,7 +29,7 @@ PostgreSQL access is split across four identities:
 
 | Identity | Credential consumer | Database authority |
 | --- | --- | --- |
-| `sandtrap_migrator` | Bootstrap today; the versioned migration Job in the next database slice | Owns `sandtrap_control`, `public`, and application objects; runs checked-in DDL. |
+| `sandtrap_migrator` | Checksum-addressed migration Job | Owns `sandtrap_control`, `public`, and application objects; runs checked-in DDL. |
 | `sandtrap_controller` | Controller Deployment through `sandtrap-controller-database` | Connect, schema usage, table DML, and sequence usage only. |
 | `sandtrap_backup` | Future backup Job through `sandtrap-postgresql-backup` | Connect and read-only table/sequence access. |
 | `postgres` emergency identity | CloudNativePG/maintainer cutover only | Superuser; never injected into the controller, migrator, or backup workload. |
@@ -123,6 +123,21 @@ go run ./cmd/sandtrap-check file README.md
 
 `sandtrap-check cleanup [--force] <container>` is the only mutating subcommand. It refuses removal unless Docker inspection returns exactly one container labeled `com.sandtrap.disposable-test=true`, and it removes that container by immutable ID without deleting images, networks, or volumes.
 
+### `sandtrap migrate`
+
+Runs every ordered `NNNN_name.sql` file from `--dir` (default `/migrations`) using the standard `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, and `PGSSLMODE` environment variables. It waits up to `--lock-timeout` (default `60s`) for the Sandtrap advisory lock, verifies SHA-256 checksums against `schema_migrations`, and commits each migration and ledger insertion atomically. Applied matching migrations are skipped; missing, altered, transaction-wrapped, or malformed migrations fail without exposing SQL or credentials.
+
+The command is the non-interactive Job entrypoint. Maintainers normally materialize and wait for that Job with the immutable local image identifier:
+
+```bash
+runner_id=$(docker image inspect --format '{{.Id}}' sandtrap-controller:0.1.0)
+scripts/run-postgres-migrations.sh --runner-id "$runner_id"
+```
+
+`scripts/run-postgres-migrations.sh` accepts `--image`, `--namespace`, and `--timeout`. It creates an immutable ConfigMap and Job named from the migration-content and runner-image checksum, reuses an already successful Job, retains a failed Job for diagnosis, prints bounded sanitized runner logs, and exits nonzero unless the exact bundle completes.
+
+`internal/migration.Run(ctx, connectionConfig, config)` is the reusable runner contract behind the command. It copies the caller-provided `*pgx.ConnConfig`, requires a migration directory, defaults a non-positive programmatic lock timeout to 60 seconds, opens and closes its own connection, and returns sanitized errors without mutating caller-owned configuration.
+
 ### `sandtrap platform status`
 
 Reports controller, Kubernetes, PostgreSQL migration, platform workload, and observability-backend health. It prints a table by default and exits nonzero when the platform is degraded or unhealthy.
@@ -150,7 +165,7 @@ Before running any setup steps, install OpenTofu, Helm, and Docker inside the ta
 
 The phased implementation sequence, including the dedicated database workstream and mock-fixture strategy, is in `docs/Docs/Sandbox Platform — Implementation Roadmap.md`.
 
-On the target host, `scripts/bootstrap-control-plane.sh --backup-confirmed` stages the namespace/operator, creates independent migrator/controller/backup Secrets directly in Kubernetes, applies the reviewed OpenTofu plan, establishes database ownership/grants, migrates metadata, and deploys the controller. It refuses to run without Ubuntu 24.04, required tools, K3s access, and explicit backup confirmation; it exits nonzero on any failed infrastructure, role, migration, or rollout step.
+On the target host, `scripts/bootstrap-control-plane.sh --backup-confirmed` stages the namespace/operator, creates independent migrator/controller/backup Secrets directly in Kubernetes, applies the reviewed OpenTofu plan, establishes database ownership/grants, runs the checksum-addressed migration Job, and only then deploys the controller. It refuses to run without Ubuntu 24.04, required tools, K3s access, and explicit backup confirmation; it exits nonzero on any failed infrastructure, role, migration, or rollout step.
 
 ```bash
 scripts/bootstrap-control-plane.sh --backup-confirmed

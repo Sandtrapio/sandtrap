@@ -3,19 +3,25 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
 	"net/http"
 	"os"
+	"os/signal"
 	"os/user"
 	"sort"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	controllerapi "github.com/sandtrap/platform/internal/controller"
 	"github.com/sandtrap/platform/internal/kubernetes"
 	"github.com/sandtrap/platform/internal/metadata"
+	"github.com/sandtrap/platform/internal/migration"
 	"github.com/sandtrap/platform/internal/platformstatus"
 	"github.com/sandtrap/platform/internal/telemetry"
 )
@@ -29,6 +35,7 @@ Usage:
   sandtrap sandbox inspect --id <sandbox-id>
   sandtrap sandbox destroy --id <sandbox-id>
   sandtrap sandbox list
+  sandtrap migrate [--dir /migrations] [--lock-timeout 60s]
   sandtrap platform status [--output json] [--controller-url <url>]
   sandtrap telemetry query --sandbox <sandbox-id> --signal <logs|traces|metrics> --query <query>
 
@@ -45,6 +52,10 @@ func main() {
 	actor := localActor()
 	if args[0] == "controller" {
 		runController()
+		return
+	}
+	if args[0] == "migrate" {
+		runMigrations(args[1:])
 		return
 	}
 	switch strings.Join(args[:min(2, len(args))], " ") {
@@ -70,6 +81,38 @@ func main() {
 		fmt.Printf("validated sandbox list request as %s\n", actor)
 	default:
 		fatal("unknown command\n\n" + usage)
+	}
+}
+
+func runMigrations(args []string) {
+	flags := flag.NewFlagSet("migrate", flag.ContinueOnError)
+	flags.SetOutput(os.Stderr)
+	directory := flags.String("dir", "/migrations", "directory containing ordered SQL migrations")
+	lockTimeout := flags.Duration("lock-timeout", 60*time.Second, "maximum time to wait for the migration advisory lock")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
+		os.Exit(2)
+	}
+	if flags.NArg() != 0 {
+		fatal("migrate does not accept positional arguments")
+	}
+	if *lockTimeout <= 0 {
+		fatal("migrate --lock-timeout must be positive")
+	}
+	connectionConfig, err := pgx.ParseConfig("")
+	if err != nil {
+		fatal("PostgreSQL environment configuration is invalid")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := migration.Run(ctx, connectionConfig, migration.Config{
+		Directory:   *directory,
+		LockTimeout: *lockTimeout,
+		Logf:        func(format string, values ...any) { fmt.Printf(format+"\n", values...) },
+	}); err != nil {
+		fatal(err.Error())
 	}
 }
 

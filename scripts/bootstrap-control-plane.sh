@@ -15,6 +15,7 @@ backup_role=sandtrap_backup
 backup_secret=sandtrap-postgresql-backup
 emergency_secret=sandtrap-postgresql-superuser
 controller_secret=sandtrap-controller-database
+controller_image=sandtrap-controller:0.1.0
 assume_yes=false
 backup_confirmed=false
 skip_controller=false
@@ -172,24 +173,6 @@ run_psql_file() {
   return "$status"
 }
 
-run_psql_query() {
-  local username=$1
-  local password=$2
-  local query=$3
-  local remote_file="/tmp/sandtrap-pgpass-$$-${RANDOM}"
-  local status
-
-  install_pgpass "$username" "$password" "$remote_file"
-  set +e
-  kubectl -n "$namespace" exec "$postgres_pod" -- \
-    env "PGPASSFILE=$remote_file" psql -h "$postgres_host" -U "$username" \
-      -d "$postgres_database" -v ON_ERROR_STOP=1 -tAc "$query"
-  status=$?
-  set -e
-  kubectl -n "$namespace" exec "$postgres_pod" -- rm -f -- "$remote_file"
-  return "$status"
-}
-
 confirm() {
   if "$assume_yes"; then
     return
@@ -286,7 +269,6 @@ postgres_pod=$(kubectl -n "$namespace" get pods \
   -o jsonpath='{.items[0].metadata.name}')
 emergency_username=$(secret_value "$emergency_secret" username)
 emergency_password=$(secret_value "$emergency_secret" password)
-migrator_password=$(secret_value "$migrator_secret" password)
 controller_password=$(secret_value "$controller_role_secret" password)
 
 # The emergency identity is used only to transfer pre-ADR ownership and apply
@@ -295,20 +277,14 @@ run_psql_file "$emergency_username" "$emergency_password" \
   "$root_dir/deploy/postgres/role-contract.sql"
 unset emergency_password
 
-run_psql_query "$migrator_role" "$migrator_password" \
-  'CREATE TABLE IF NOT EXISTS schema_migrations (id TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now());' \
-  >/dev/null
-
-migration_id=0001_platform_metadata
-migration_applied=$(run_psql_query "$migrator_role" "$migrator_password" \
-  "SELECT 1 FROM schema_migrations WHERE id = '${migration_id}'")
-if [[ "$migration_applied" != "1" ]]; then
-  run_psql_file "$migrator_role" "$migrator_password" \
-    "$root_dir/migrations/0001_platform_metadata.sql"
-  run_psql_query "$migrator_role" "$migrator_password" \
-    "INSERT INTO schema_migrations (id) VALUES ('${migration_id}');" >/dev/null
-fi
-unset migrator_password
+cd "$root_dir"
+"${docker_cmd[@]}" build -t "$controller_image" .
+"${docker_cmd[@]}" save "$controller_image" | "${privileged[@]}" k3s ctr images import -
+runner_id=$("${docker_cmd[@]}" image inspect --format '{{.Id}}' "$controller_image")
+"$root_dir/scripts/run-postgres-migrations.sh" \
+  --namespace "$namespace" \
+  --image "$controller_image" \
+  --runner-id "$runner_id"
 
 controller_url_file="$secret_work_dir/controller.url"
 printf 'postgresql://%s:%s@%s:5432/%s?sslmode=require' \
@@ -322,8 +298,6 @@ rm -f -- "$controller_url_file"
 
 if ! "$skip_controller"; then
   cd "$root_dir"
-  "${docker_cmd[@]}" build -t sandtrap-controller:0.1.0 .
-  "${docker_cmd[@]}" save sandtrap-controller:0.1.0 | "${privileged[@]}" k3s ctr images import -
   kubectl apply -k deploy/controller
   kubectl -n "$namespace" rollout status deployment/sandtrap-controller --timeout=2m
 fi

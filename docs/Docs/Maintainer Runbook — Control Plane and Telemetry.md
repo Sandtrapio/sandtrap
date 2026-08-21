@@ -78,7 +78,7 @@ The expected releases are `postgresql`, `loki`, `tempo`, `prometheus`, and `otel
 
 ## 3. Initialize platform metadata
 
-The bootstrap applies `deploy/postgres/role-contract.sql` with the emergency identity, then runs the application schema as `sandtrap_migrator`. Until the versioned migration Job lands, use the bootstrap rather than an ad-hoc superuser or controller `psql` session:
+The bootstrap applies `deploy/postgres/role-contract.sql` with the emergency identity, builds and imports the local Sandtrap image, and then creates a checksum-addressed migration ConfigMap and bounded Job running as `sandtrap_migrator`. Use the bootstrap rather than an ad-hoc superuser or controller `psql` session:
 
 ```bash
 cd /path/to/sandtrap
@@ -94,7 +94,16 @@ kubectl -n sandtrap-system get secret \
   sandtrap-postgresql-backup sandtrap-postgresql-superuser
 ```
 
-Migrations are append-only and run as the migrator. `deploy/postgres/role-contract.sql` is a separate idempotent, privileged ownership cutover and must not be included in the ordinary migration runner. Before adding a future migration, take a host backup and test it on a disposable copy of the host or database volume. Do not use the controller or backup credential for DDL.
+Migrations are append-only and run as the migrator. Filenames must match `NNNN_lowercase_name.sql`; files must not contain `BEGIN`, `COMMIT`, or `ROLLBACK` because the runner owns the transaction containing both DDL and its ledger insertion. `deploy/postgres/role-contract.sql` is a separate idempotent, privileged ownership cutover and must not be included in the ordinary migration runner. Before adding a future migration, take a host backup and test it on a disposable copy of the host or database volume. Do not use the controller or backup credential for DDL.
+
+To rerun the current immutable bundle without performing the full bootstrap:
+
+```bash
+runner_id=$(docker image inspect --format '{{.Id}}' sandtrap-controller:0.1.0)
+scripts/run-postgres-migrations.sh --runner-id "$runner_id"
+```
+
+The command exits successfully for an already completed matching Job. It retains and reports an incomplete or failed Job instead of replacing its evidence. Inspect failures with the printed `kubectl describe` and `kubectl logs` commands; correct them with a forward migration, producing a new checksum-addressed Job. Do not edit `schema_migrations` or an applied SQL file.
 
 ## 4. Build and start the control-plane shell
 
