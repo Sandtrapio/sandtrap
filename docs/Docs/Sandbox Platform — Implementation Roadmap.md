@@ -13,7 +13,7 @@ This roadmap supersedes the earlier single-stream implementation plan. It makes 
 | Phase 2 — Control Plane and Sandbox Lifecycle | In progress | PostgreSQL and Kubernetes adapters are wired into owner-scoped controller create/inspect/list/destroy endpoints. CLI and scoped telemetry-query wiring remain. |
 | Phase 3 — Mock Infrastructure Fixtures | In progress, pre-gate development only | The first Sandtrap-owned HTTP/API fixture is implemented with OTLP telemetry and bounded manifests; controller provisioning, isolation validation, digest admission, and teardown remain gated by Phase 2. |
 | Maintainer mock-image discovery | Not started | Can proceed independently, but catalog admission remains gated by Phase 3 checks. |
-| Post-phase Windows/WSL shared-checkout guardrails | In progress | Guardrail branch created; repository LF/editor rules, local Git settings, portable WSL instructions, and the standard WSL Go 1.24.13 toolchain are implemented. Broad normalization remains. |
+| Post-phase WSL-native checkout relocation | Not started | LF/editor rules and portable WSL tooling remain useful; relocate the active checkout from `C:\Users\bulme\Projects\sandtrap` to `~/projects/sandtrap` on the WSL filesystem. |
 
 ## Phase 0 — Database Foundation (blocker)
 
@@ -91,50 +91,41 @@ For each candidate, record image name and immutable digest, license, supported C
 
 Select only images that run without privileged mode, do not require production credentials, have bounded resource needs, and can be instrumented or wrapped with OTel. Do not add a candidate to the catalog until it passes the Phase 3 isolation and teardown checks.
 
-## Post-Phase Maintainer Task — Harden the Windows/WSL Shared Checkout
+## Post-Phase Maintainer Task — Move Development Checkout to WSL-Native Filesystem
 
-**Status:** In progress on `codex/wsl-shared-checkout-guardrails`; broad normalization remains deferred until active changes are checkpointed
+**Status:** Not started; LF/editor guardrails already landed and remain in force
 
-**Goal:** retain the checkout at `C:\Users\bulme\Projects\sandtrap` while making Windows editors, Windows Git, WSL Git, and Linux-targeted commands operate against a deterministic repository contract.
+**Goal:** make `~/projects/sandtrap` on the Ubuntu WSL filesystem the canonical development checkout so Linux-targeted commands no longer cross DrvFS (`/mnt/c/...`).
 
-**Current finding:** a WSL-native clone is not presently required. The Git index uses LF, but the working tree contains CRLF and mixed-line-ending files because the repository has no `.gitattributes` or `.editorconfig` and Windows Git inherits `core.autocrlf=true`. WSL then reports some of those files as modified. The DrvFS mount currently exposes shell scripts as executable, and repository-local `core.filemode=false` prevents permission-bit churn on the Windows filesystem.
+**Current finding:** shared Windows/WSL checkout guardrails reduced line-ending and Git-state churn, but WSL still warns against running Linux tooling across filesystems. A WSL-native clone is now the standard layout. Keep `.gitattributes` and `.editorconfig` for LF hygiene when Windows editors open the tree through `\\wsl$\...`. Do not move or copy an existing `.git` directory from DrvFS onto ext4; create a fresh clone instead.
 
-1. Checkpoint the existing Windows checkout:
+1. Checkpoint the existing Windows checkout at `C:\Users\bulme\Projects\sandtrap`:
    - commit or otherwise preserve all intended tracked and untracked work;
-   - compare `git status` from Windows and WSL so line-ending-only differences are identified;
-   - require a clean `git status` before normalization.
-2. **Implemented on the guardrail branch; normalization pending:** Add repository-owned text rules:
-   - add `.gitattributes` with LF as the default for text files and explicit CRLF exceptions only for Windows-only scripts;
-   - mark binary formats as `-text` when they are introduced;
-   - add `.editorconfig` with `end_of_line = lf`, a final newline, and the repository's existing indentation conventions;
-   - make the attributes authoritative so correctness does not depend on each maintainer's global Git configuration.
-3. **Applied to the current checkout:** Pin safe repository-local Git behavior for the shared checkout:
-   - set `core.autocrlf=false`, `core.eol=lf`, and retain `core.filemode=false`;
-   - avoid simultaneous Windows and WSL Git operations against the shared `.git` directory;
-   - use one Git implementation for routine work where practical, while requiring both implementations to report the same clean state.
-4. Normalize line endings as an isolated maintenance change:
-   - run `git add --renormalize .` only after functional work is checkpointed;
-   - inspect the complete staged diff and exclude unrelated content changes;
-   - keep normalization separate from feature commits so it can be reviewed or reverted independently.
-5. **Partial:** Standardize the Windows/WSL execution boundary:
-   - edit files from Windows or a WSL-aware editor, but always save repository text as LF;
-   - run Bash, Go, OpenTofu, Helm, Docker, and Kubernetes validation from the normal non-root WSL user;
-   - invoke shell entrypoints consistently with `bash scripts/<name>.sh` when portability matters instead of relying on DrvFS permission presentation;
-   - preserve executable bits in the Git index for scripts intended to run directly on a native Linux clone.
-6. **Partial:** Remove avoidable path coupling:
-   - derive the repository root inside scripts instead of embedding `C:\Users\...` or `/mnt/c/...` checkout paths;
-   - allow documented external-tool paths, such as the guarded Docker Desktop fallback, only when native command discovery fails;
-   - keep WSL examples parameterized rather than tied to one Windows username.
-7. **Partial:** Validate the shared checkout from both environments:
+   - confirm remote tracking is pushed or otherwise recoverable;
+   - require a recoverable baseline before cloning elsewhere.
+2. Create a fresh WSL-native clone at `~/projects/sandtrap`:
+   - clone from the same remote used by the Windows checkout;
+   - check out the active working branch;
+   - do not `mv` or blind-sync the Windows tree across filesystems.
+3. Carry local-only state by explicit inventory and copy:
+   - review untracked secrets, kube/tofu notes, and other non-git files;
+   - copy only what is still required into the WSL clone;
+   - avoid a full directory mirror that reintroduces DrvFS artifacts.
+4. Retire the Windows path as the active workspace:
+   - stop running Bash, Go, OpenTofu, Helm, Docker, and Kubernetes validation from `/mnt/c/.../sandtrap`;
+   - open Cursor against the WSL tree via Remote-WSL or `\\wsl$\<Distro>\home\<user>\projects\sandtrap`.
+5. Keep the LF contract on the WSL clone:
+   - retain `.gitattributes` and `.editorconfig`;
+   - set repository-local `core.autocrlf=false` and `core.eol=lf`;
+   - prefer `core.filemode=true` on native Linux (drop the shared-DrvFS `core.filemode=false` rationale).
+6. Validate from WSL at `~/projects/sandtrap`:
+   - require a clean `git status`;
    - inspect line endings with `git ls-files --eol` and require LF for shell, Go, YAML, Terraform, SQL, and Markdown files;
    - run `git diff --check`, shell syntax checks, Go formatting/tests, and the repository's OpenTofu formatting and validation checks;
-   - confirm shell scripts remain executable and run without `^M` interpreter errors;
-   - require Windows Git and WSL Git to report the same tracked changes after a clean checkout and after validation.
+   - confirm shell scripts remain executable and run without `^M` interpreter errors.
+7. Archive or delete the old Windows copy only after the WSL clone is validated and any unique local files are migrated.
 
-   Windows and WSL Git now report the same state. Shell syntax, Go formatting, OpenTofu formatting, OpenTofu validation, and both Windows and WSL Go tests pass. WSL resolves the checksum-verified standard Go 1.24.13 toolchain from `/usr/local/go`; the older Ubuntu `gccgo` command remains installed but no longer wins `PATH` resolution.
-8. Reconsider a WSL-native clone under `~/projects/sandtrap` only if guardrails leave a reproducible problem involving filesystem performance, file watching, symlinks, Unix permissions, or a tool that does not support DrvFS. If needed, create a fresh clone rather than moving the existing `.git` directory across filesystems.
-
-**Gate:** the existing Windows-hosted checkout produces no unexpected line-ending diff, Windows Git and WSL Git agree on repository state, and the validation suite runs from WSL without `^M`, permission, or hard-coded checkout-path failures. Moving the checkout into WSL is optional unless a remaining problem is captured with a reproducible case.
+**Gate:** Linux-targeted maintainer commands run from a WSL-native path with no DrvFS cross-filesystem warnings. Windows remains optional for editing only through the WSL path.
 
 ## Sequencing Summary
 
@@ -149,7 +140,7 @@ Mock infrastructure fixtures
         ↓
 Curated mock-app image catalog
         ↓
-Windows/WSL shared-checkout guardrails
+WSL-native checkout relocation
 ```
 
 The database track is intentionally first: it is the prerequisite for reliable ownership, idempotency, lifecycle history, telemetry authorization, and a future CMDB projection.

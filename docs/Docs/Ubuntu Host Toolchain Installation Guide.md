@@ -142,17 +142,18 @@ Then continue with:
 bash scripts/bootstrap-control-plane.sh --backup-confirmed
 ```
 
-### Shared Windows/WSL checkout guardrails
+### WSL-native checkout
 
-The repository may remain on the Windows filesystem and be used from WSL. The committed `.gitattributes` and `.editorconfig` files require LF for repository text regardless of the editor or Git installation. Configure the shared checkout once from either Windows Git or WSL Git:
+Keep the development checkout on the WSL filesystem, for example `~/projects/sandtrap` (or another path under `$HOME`). Do not use `/mnt/c/...` as the active workspace for Bash, Go, OpenTofu, Helm, Docker, or Kubernetes commands. Windows editors may open the tree through `\\wsl$\<Distro>\home\<user>\projects\sandtrap`, but Linux tools must run inside WSL against that native path.
+
+The committed `.gitattributes` and `.editorconfig` files require LF for repository text. Configure the WSL clone once:
 
 ```bash
 git config --local core.autocrlf false
 git config --local core.eol lf
-git config --local core.filemode false
 ```
 
-Use the normal non-root WSL user for Linux-targeted commands. Avoid running Windows Git and WSL Git concurrently against the shared `.git` directory, and periodically verify that both report the same clean state. Invoke shell entrypoints with `bash scripts/<name>.sh` when the command must not depend on how DrvFS presents executable permissions.
+Use the normal non-root WSL user for Linux-targeted commands. Prefer native Linux `core.filemode` behavior on the WSL clone rather than the shared-DrvFS `core.filemode=false` workaround.
 
 ## Notes for the actual platform host
 

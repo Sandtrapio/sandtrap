@@ -24,9 +24,9 @@ A sandbox should be capable enough to feel real, while remaining sufficiently co
 
 ---
 
-# 2. Core Philosophy
+## 2. Core Philosophy
 
-## 2.1 Experimentation over permanence
+### 2.1 Experimentation over permanence
 
 Sandboxes are temporary by design.
 
@@ -44,7 +44,7 @@ The platform should therefore favor:
 
 A sandbox that sits idle should eventually disappear rather than accumulate infrastructure indefinitely.
 
-### Initial lifecycle policy
+#### Initial lifecycle policy
 
 A sandbox resource or environment that has been idle for **one hour** should be eligible for automatic teardown.
 
@@ -52,7 +52,7 @@ The exact definition of "idle" may vary by resource type and should be establish
 
 ---
 
-## 2.2 Safe by construction
+### 2.2 Safe by construction
 
 Security boundaries should be part of the platform rather than something each POC author has to design correctly.
 
@@ -74,7 +74,7 @@ The platform should make the unsafe path difficult or impossible rather than rel
 
 ---
 
-## 2.3 Constrained capability is a feature
+### 2.3 Constrained capability is a feature
 
 The platform should expose a **finite catalog of supported resource types**.
 
@@ -96,7 +96,7 @@ This creates a predictable sandbox environment while avoiding the complexity of 
 
 ---
 
-## 2.4 Realistic enough to learn from
+### 2.4 Realistic enough to learn from
 
 Although sandboxes are constrained, POCs should be able to behave sufficiently like real systems to answer useful questions.
 
@@ -119,13 +119,13 @@ The system should allow users to emulate meaningful behavior without requiring r
 
 ---
 
-# 3. Scope
+## 3. Scope
 
-## 3.1 In Scope
+### 3.1 In Scope
 
 The initial platform should provide the foundational capabilities required to create and operate disposable POC environments.
 
-### Sandbox lifecycle
+#### Sandbox lifecycle
 
 Users should be able to:
 
@@ -141,7 +141,7 @@ The lifecycle should be accessible through a **CLI-first experience**.
 
 ---
 
-### Resource catalog
+#### Resource catalog
 
 The platform should maintain a finite set of supported resource types.
 
@@ -172,7 +172,7 @@ Each resource type should have an explicit contract describing:
 
 ---
 
-### Sandbox tenancy
+#### Sandbox tenancy
 
 A sandbox should provide a clear tenancy boundary.
 
@@ -206,13 +206,13 @@ This tenancy model should be reflected consistently across:
 
 ---
 
-# 4. Agent Model
+## 4. Agent Model
 
 Agents are a first-class consumer of the platform.
 
 However, the platform must distinguish between different types of agent interaction.
 
-## 4.1 In-application agents
+### 4.1 In-application agents
 
 These agents operate as part of a POC application.
 
@@ -226,7 +226,7 @@ An application agent may have access to application-specific state or tools, but
 
 ---
 
-## 4.2 Builder agents
+### 4.2 Builder agents
 
 Builder agents operate on the sandbox itself.
 
@@ -244,7 +244,7 @@ A builder agent should interact with the same sandbox contracts available to oth
 
 ---
 
-## 4.3 Human interaction
+### 4.3 Human interaction
 
 Humans may interact with the sandbox directly through the CLI and eventually through UI experiences.
 
@@ -265,7 +265,7 @@ The identity and permissions of these actors should remain distinguishable.
 
 ---
 
-## 4.4 Agent security boundary
+### 4.4 Agent security boundary
 
 No agent should receive unrestricted credentials.
 
@@ -282,13 +282,13 @@ The platform should favor **tool-mediated access** over direct credential exposu
 
 ---
 
-# 5. External API and Third-Party Integration Model
+## 5. External API and Third-Party Integration Model
 
 The sandbox should support experimentation with free external APIs and third-party services.
 
 External integrations are expected to be an important part of POCs.
 
-## Free services
+### Free services
 
 Free external APIs may be used subject to:
 
@@ -296,7 +296,7 @@ Free external APIs may be used subject to:
 - Sandbox-level request controls
 - Reasonable abuse protections
 
-## Paid services
+### Paid services
 
 Paid APIs or services must have explicit usage controls.
 
@@ -316,7 +316,7 @@ The platform should provide enough metadata to determine:
 
 ---
 
-# 6. Infrastructure as Code
+## 6. Infrastructure as Code
 
 Infrastructure as code should be supported where it provides reproducibility and explicit state management.
 
@@ -348,7 +348,7 @@ The selection of the underlying mechanism should be addressed in a separate arch
 
 ---
 
-# 7. Metadata and Supporting Data
+## 7. Metadata and Supporting Data
 
 The platform should maintain a supporting data layer.
 
@@ -386,7 +386,7 @@ A platform such as Supabase may eventually provide some or all of this supportin
 
 ---
 
-# 8. Telemetry
+## 8. Telemetry
 
 Telemetry is a supporting capability rather than the primary product.
 
@@ -425,7 +425,7 @@ A UI can be added later where visual exploration of telemetry, resource relation
 
 ---
 
-# 9. Synthetic Workloads and Infrastructure Emulation
+## 9. Synthetic Workloads and Infrastructure Emulation
 
 The platform should support POCs that need realistic infrastructure behavior without creating real production-scale load.
 
@@ -452,11 +452,11 @@ without necessarily being capable of doing:
 
 ---
 
-# 10. Separation of Functional and Consumption Layers
+## 10. Separation of Functional and Consumption Layers
 
 The platform should distinguish between:
 
-### Functional layer
+#### Functional layer
 
 The capabilities provided by the sandbox:
 
@@ -467,7 +467,7 @@ The capabilities provided by the sandbox:
 - Data
 - Lifecycle management
 
-### Consumption layer
+#### Consumption layer
 
 The things interacting with those capabilities:
 
@@ -498,61 +498,61 @@ This should allow new agents and tools to be introduced without redesigning the 
 
 ---
 
-# 11. Non-Goals
+## 11. Non-Goals
 
 The following are explicitly outside the initial scope.
 
-## Production hosting
+### Production hosting
 
 The platform will not provide an alternative production hosting environment.
 
 It is not intended to host production workloads or production-critical applications.
 
-## Unlimited infrastructure provisioning
+### Unlimited infrastructure provisioning
 
 The platform will not initially expose arbitrary cloud infrastructure.
 
 Users select from the supported resource catalog.
 
-## Production credentials
+### Production credentials
 
 The platform will not expose production credentials, production secrets, or unrestricted production identities to POCs, agents, or third-party tools.
 
-## Production-scale load testing
+### Production-scale load testing
 
 The initial platform will not provide unrestricted load generation against real systems.
 
 Synthetic and bounded workloads are the default.
 
-## Long-running environments
+### Long-running environments
 
 The platform is not intended to create permanent environments.
 
 Idle resources should expire, with an initial target of approximately one hour.
 
-## Full cloud management
+### Full cloud management
 
 The platform will not attempt to reproduce the capabilities of AWS, Azure, GCP, or another cloud provider.
 
-## General-purpose developer platform
+### General-purpose developer platform
 
 The platform is not intended to replace an organization's primary internal developer platform.
 
 Its purpose is experimentation, not standard enterprise application delivery.
 
-## Unlimited third-party integrations
+### Unlimited third-party integrations
 
 The platform will not support arbitrary external integrations without review.
 
 External integrations require an explicit contract and appropriate security and cost controls.
 
-## Autonomous unrestricted agents
+### Autonomous unrestricted agents
 
 Agents will not receive unrestricted access to infrastructure or credentials.
 
 Agent actions must occur within sandbox-defined boundaries.
 
-## UI-first experience
+### UI-first experience
 
 A rich graphical interface is not required for the initial release.
 
@@ -560,53 +560,53 @@ The initial interaction model will be CLI-first, with UI experiences introduced 
 
 ---
 
-# 12. Core Product Principles
+## 12. Core Product Principles
 
 The initial platform should be evaluated against the following principles:
 
-### 1. Disposable by default
+#### 1. Disposable by default
 
 A sandbox should be expected to disappear.
 
-### 2. Safe by default
+#### 2. Safe by default
 
 The platform should prevent accidental access to production resources.
 
-### 3. Constrained by design
+#### 3. Constrained by design
 
 A finite resource catalog is preferable to unlimited infrastructure access.
 
-### 4. Observable by default
+#### 4. Observable by default
 
 POCs should generate enough telemetry to understand their behavior.
 
-### 5. Reproducible
+#### 5. Reproducible
 
 A useful POC should be possible to recreate from its declared state.
 
-### 6. Contract-driven
+#### 6. Contract-driven
 
 Resources, agents, applications, and integrations should interact through explicit contracts.
 
-### 7. Agent-ready
+#### 7. Agent-ready
 
 Agents should be treated as first-class consumers without being granted unrestricted authority.
 
-### 8. Cost-aware
+#### 8. Cost-aware
 
 The platform should make the cost boundary of experimentation explicit, particularly for paid third-party services.
 
-### 9. CLI-first
+#### 9. CLI-first
 
 The fastest path from idea to running POC should be the command line.
 
-### 10. Small core, intentional extension
+#### 10. Small core, intentional extension
 
 The platform should begin with a minimal set of capabilities and expand deliberately.
 
 ---
 
-# 13. Initial Success Criteria
+## 13. Initial Success Criteria
 
 The initial version should demonstrate that a user or agent can:
 
@@ -628,7 +628,7 @@ A successful POC should leave behind enough metadata to understand what existed,
 
 ---
 
-# 14. Architectural Decisions Deferred
+## 14. Architectural Decisions Deferred
 
 The following should be captured as separate ADRs rather than prematurely locked into this PRD:
 
@@ -649,7 +649,7 @@ The PRD should define **what guarantees the platform provides** while ADRs defin
 
 ---
 
-# 15. Initial Product Boundary
+## 15. Initial Product Boundary
 
 The simplest expression of the platform boundary is:
 
