@@ -21,7 +21,21 @@ apt-get update
 apt-get install -y ca-certificates curl git gnupg lsb-release postgresql-client
 ```
 
-## 3. Install OpenTofu
+## 3. Install Go
+
+The repository's `go.mod` requires the standard Go 1.24.0 toolchain or newer. Ubuntu's `gccgo` command is not a compatible substitute and may report an older language version even when the host GCC package is current.
+
+Follow the [official Go Linux installation instructions](https://go.dev/doc/install), ensure `/usr/local/go/bin` precedes distribution-provided Go commands in `PATH`, start a new shell, and verify:
+
+```bash
+command -v go
+go version
+go env GOROOT
+```
+
+Require `go version` to report Go 1.24.0 or newer and not `gccgo` before running repository tests.
+
+## 4. Install OpenTofu
 
 OpenTofu applies the repository's infrastructure configuration and Helm releases. Download the official installer, inspect it, then install the Debian package:
 
@@ -40,7 +54,7 @@ tofu version
 
 The repository requires OpenTofu 1.8 or newer. Follow the [official OpenTofu Debian/Ubuntu instructions](https://opentofu.org/docs/v1.7/intro/install/deb/) if your environment requires repository configuration to be reviewed manually.
 
-## 4. Install Helm
+## 5. Install Helm
 
 Helm is used to inspect the chart releases managed by OpenTofu. Use Helm's official install script only after inspecting it:
 
@@ -58,7 +72,7 @@ helm version
 
 For an Apt-based installation instead, use the current commands in the [official Helm installation guide](https://helm.sh/docs/intro/install/).
 
-## 5. Install or expose Docker
+## 6. Install or expose Docker
 
 The bootstrap builds `sandtrap-controller:0.1.0` locally, then imports it into K3s. It requires the Linux `docker` command and a running daemon.
 
@@ -106,13 +120,16 @@ usermod -aG docker <ubuntu-user>
 
 Follow Docker's [official Ubuntu installation guide](https://docs.docker.com/engine/install/ubuntu/) for firewall considerations and version pinning.
 
-## 6. Verify the toolchain
+## 7. Verify the toolchain
 
 From the Sandtrap repository, run:
 
 ```bash
-cd /mnt/c/Users/bulme/Projects/sandtrap  # WSL example; use your host repository path otherwise
-command -v curl git tofu helm docker
+# Set this to the clone used by the current Linux or WSL environment.
+SANDTRAP_REPO=/path/to/sandtrap
+cd "$SANDTRAP_REPO"
+command -v curl git go tofu helm docker
+go version
 tofu version
 helm version
 docker version
@@ -122,8 +139,20 @@ bash -n scripts/preflight.sh scripts/install-k3s.sh scripts/bootstrap-control-pl
 Then continue with:
 
 ```bash
-./scripts/bootstrap-control-plane.sh --backup-confirmed
+bash scripts/bootstrap-control-plane.sh --backup-confirmed
 ```
+
+### Shared Windows/WSL checkout guardrails
+
+The repository may remain on the Windows filesystem and be used from WSL. The committed `.gitattributes` and `.editorconfig` files require LF for repository text regardless of the editor or Git installation. Configure the shared checkout once from either Windows Git or WSL Git:
+
+```bash
+git config --local core.autocrlf false
+git config --local core.eol lf
+git config --local core.filemode false
+```
+
+Use the normal non-root WSL user for Linux-targeted commands. Avoid running Windows Git and WSL Git concurrently against the shared `.git` directory, and periodically verify that both report the same clean state. Invoke shell entrypoints with `bash scripts/<name>.sh` when the command must not depend on how DrvFS presents executable permissions.
 
 ## Notes for the actual platform host
 

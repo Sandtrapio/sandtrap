@@ -13,7 +13,7 @@ This roadmap supersedes the earlier single-stream implementation plan. It makes 
 | Phase 2 — Control Plane and Sandbox Lifecycle | In progress | PostgreSQL and Kubernetes adapters are wired into owner-scoped controller create/inspect/list/destroy endpoints. CLI and scoped telemetry-query wiring remain. |
 | Phase 3 — Mock Infrastructure Fixtures | In progress, pre-gate development only | The first Sandtrap-owned HTTP/API fixture is implemented with OTLP telemetry and bounded manifests; controller provisioning, isolation validation, digest admission, and teardown remain gated by Phase 2. |
 | Maintainer mock-image discovery | Not started | Can proceed independently, but catalog admission remains gated by Phase 3 checks. |
-| Post-phase WSL-native development workspace | Planned | After active phase work is checkpointed, move development to a fresh clone in the WSL-native filesystem and enforce repository-owned LF rules. |
+| Post-phase Windows/WSL shared-checkout guardrails | In progress | Guardrail branch created; repository LF/editor rules, local Git settings, portable WSL instructions, and the standard WSL Go 1.24.13 toolchain are implemented. Broad normalization remains. |
 
 ## Phase 0 — Database Foundation (blocker)
 
@@ -91,34 +91,50 @@ For each candidate, record image name and immutable digest, license, supported C
 
 Select only images that run without privileged mode, do not require production credentials, have bounded resource needs, and can be instrumented or wrapped with OTel. Do not add a candidate to the catalog until it passes the Phase 3 isolation and teardown checks.
 
-## Post-Phase Maintainer Task — Move Development into WSL
+## Post-Phase Maintainer Task — Harden the Windows/WSL Shared Checkout
 
-**Status:** Planned; perform after active Phase 2 and Phase 3 changes are checkpointed
+**Status:** In progress on `codex/wsl-shared-checkout-guardrails`; broad normalization remains deferred until active changes are checkpointed
 
-**Goal:** make the Linux execution environment and the development filesystem share the same ownership, permission, path, and line-ending semantics.
+**Goal:** retain the checkout at `C:\Users\bulme\Projects\sandtrap` while making Windows editors, Windows Git, WSL Git, and Linux-targeted commands operate against a deterministic repository contract.
+
+**Current finding:** a WSL-native clone is not presently required. The Git index uses LF, but the working tree contains CRLF and mixed-line-ending files because the repository has no `.gitattributes` or `.editorconfig` and Windows Git inherits `core.autocrlf=true`. WSL then reports some of those files as modified. The DrvFS mount currently exposes shell scripts as executable, and repository-local `core.filemode=false` prevents permission-bit churn on the Windows filesystem.
 
 1. Checkpoint the existing Windows checkout:
    - commit or otherwise preserve all intended tracked and untracked work;
-   - record the current branch and remote URLs;
-   - require a clean `git status` before migration.
-2. Add repository-owned text rules before creating the new checkout:
+   - compare `git status` from Windows and WSL so line-ending-only differences are identified;
+   - require a clean `git status` before normalization.
+2. **Implemented on the guardrail branch; normalization pending:** Add repository-owned text rules:
    - add `.gitattributes` with LF as the default for text files and explicit CRLF exceptions only for Windows-only scripts;
+   - mark binary formats as `-text` when they are introduced;
    - add `.editorconfig` with `end_of_line = lf`, a final newline, and the repository's existing indentation conventions;
-   - review `git add --renormalize .` as a dedicated change so functional edits are not mixed with line-ending normalization.
-3. Prepare Git inside WSL:
-   - use WSL Git rather than Windows Git for the WSL checkout;
-   - set `core.autocrlf=false` and verify the maintainer identity and credential flow;
-   - retain executable bits for shell scripts.
-4. Create a fresh clone under the distribution's native filesystem, such as `~/projects/sandtrap`; do not use `/mnt/c/...` as the primary development checkout and do not move the existing `.git` directory across filesystems.
-5. Open the WSL-native checkout through WSL-aware editor and terminal integration. Run Go, shell, OpenTofu, Docker, K3s, and Git commands from WSL, and avoid alternating Windows and WSL tooling against the same checkout.
-6. Validate the migrated checkout:
+   - make the attributes authoritative so correctness does not depend on each maintainer's global Git configuration.
+3. **Applied to the current checkout:** Pin safe repository-local Git behavior for the shared checkout:
+   - set `core.autocrlf=false`, `core.eol=lf`, and retain `core.filemode=false`;
+   - avoid simultaneous Windows and WSL Git operations against the shared `.git` directory;
+   - use one Git implementation for routine work where practical, while requiring both implementations to report the same clean state.
+4. Normalize line endings as an isolated maintenance change:
+   - run `git add --renormalize .` only after functional work is checkpointed;
+   - inspect the complete staged diff and exclude unrelated content changes;
+   - keep normalization separate from feature commits so it can be reviewed or reverted independently.
+5. **Partial:** Standardize the Windows/WSL execution boundary:
+   - edit files from Windows or a WSL-aware editor, but always save repository text as LF;
+   - run Bash, Go, OpenTofu, Helm, Docker, and Kubernetes validation from the normal non-root WSL user;
+   - invoke shell entrypoints consistently with `bash scripts/<name>.sh` when portability matters instead of relying on DrvFS permission presentation;
+   - preserve executable bits in the Git index for scripts intended to run directly on a native Linux clone.
+6. **Partial:** Remove avoidable path coupling:
+   - derive the repository root inside scripts instead of embedding `C:\Users\...` or `/mnt/c/...` checkout paths;
+   - allow documented external-tool paths, such as the guarded Docker Desktop fallback, only when native command discovery fails;
+   - keep WSL examples parameterized rather than tied to one Windows username.
+7. **Partial:** Validate the shared checkout from both environments:
    - inspect line endings with `git ls-files --eol` and require LF for shell, Go, YAML, Terraform, SQL, and Markdown files;
    - run `git diff --check`, shell syntax checks, Go formatting/tests, and the repository's OpenTofu formatting and validation checks;
    - confirm shell scripts remain executable and run without `^M` interpreter errors;
-   - verify repository paths and local scripts no longer depend on `C:\Users\...` or `/mnt/c/...` checkout locations.
-7. Keep the Windows checkout as a temporary recovery copy until the WSL clone, branch state, untracked files, and validation results have been compared. Retire it only as a separate, explicit cleanup action.
+   - require Windows Git and WSL Git to report the same tracked changes after a clean checkout and after validation.
 
-**Gate:** the WSL-native clone is the maintainer's primary checkout, produces no unexpected Git diff immediately after cloning, passes the repository validation suite, and can run Linux-targeted scripts without line-ending, permission, or cross-filesystem path workarounds.
+   Windows and WSL Git now report the same state. Shell syntax, Go formatting, OpenTofu formatting, OpenTofu validation, and both Windows and WSL Go tests pass. WSL resolves the checksum-verified standard Go 1.24.13 toolchain from `/usr/local/go`; the older Ubuntu `gccgo` command remains installed but no longer wins `PATH` resolution.
+8. Reconsider a WSL-native clone under `~/projects/sandtrap` only if guardrails leave a reproducible problem involving filesystem performance, file watching, symlinks, Unix permissions, or a tool that does not support DrvFS. If needed, create a fresh clone rather than moving the existing `.git` directory across filesystems.
+
+**Gate:** the existing Windows-hosted checkout produces no unexpected line-ending diff, Windows Git and WSL Git agree on repository state, and the validation suite runs from WSL without `^M`, permission, or hard-coded checkout-path failures. Moving the checkout into WSL is optional unless a remaining problem is captured with a reproducible case.
 
 ## Sequencing Summary
 
@@ -133,7 +149,7 @@ Mock infrastructure fixtures
         ↓
 Curated mock-app image catalog
         ↓
-WSL-native development workspace
+Windows/WSL shared-checkout guardrails
 ```
 
 The database track is intentionally first: it is the prerequisite for reliable ownership, idempotency, lifecycle history, telemetry authorization, and a future CMDB projection.
