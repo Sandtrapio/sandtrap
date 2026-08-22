@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -19,11 +21,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	controllerapi "github.com/sandtrap/platform/internal/controller"
+	"github.com/sandtrap/platform/internal/controllerclient"
 	"github.com/sandtrap/platform/internal/kubernetes"
 	"github.com/sandtrap/platform/internal/metadata"
 	"github.com/sandtrap/platform/internal/migration"
 	"github.com/sandtrap/platform/internal/platformstatus"
-	"github.com/sandtrap/platform/internal/telemetry"
 )
 
 var version = "dev"
@@ -31,16 +33,17 @@ var version = "dev"
 const usage = `sandtrap manages disposable sandbox environments.
 
 Usage:
-  sandtrap sandbox create --id <sandbox-id> [--owner <owner-id>]
-  sandtrap sandbox inspect --id <sandbox-id>
-  sandtrap sandbox destroy --id <sandbox-id>
-  sandtrap sandbox list
+  sandtrap sandbox create --id <sandbox-id> [--namespace <name>] [--owner <owner-id>] [--idempotency-key <key>] [--controller-url <url>]
+  sandtrap sandbox inspect --id <sandbox-id> [--owner <owner-id>] [--controller-url <url>]
+  sandtrap sandbox destroy --id <sandbox-id> [--owner <owner-id>] [--idempotency-key <key>] [--controller-url <url>]
+  sandtrap sandbox list [--owner <owner-id>] [--controller-url <url>]
   sandtrap migrate [--dir /migrations] [--lock-timeout 60s]
   sandtrap platform status [--output json] [--controller-url <url>]
-  sandtrap telemetry query --sandbox <sandbox-id> --signal <logs|traces|metrics> --query <query>
+  sandtrap telemetry query --sandbox <sandbox-id> --signal <logs|traces|metrics> --query <query> [--owner <owner-id>] [--controller-url <url>]
 
-The current binary validates platform contracts. Kubernetes reconciliation and backend
-queries are supplied by the controller deployment configured in deploy/.`
+Sandbox and telemetry commands call the controller HTTP API. Set --controller-url or
+SANDTRAP_CONTROLLER_URL (default http://127.0.0.1:8080). Mutating sandbox calls accept
+--idempotency-key; --owner overrides the local actor sent as X-Sandtrap-Actor-ID.`
 
 func main() {
 	args := os.Args[1:]
@@ -62,23 +65,15 @@ func main() {
 	case "platform status":
 		platformStatus(args)
 	case "telemetry query":
-		sandboxID, signal, query := value(args, "--sandbox"), value(args, "--signal"), value(args, "--query")
-		if sandboxID == "" || signal == "" || query == "" {
-			fatal("telemetry query requires --sandbox, --signal, and --query")
-		}
-		request, err := telemetry.NewQueryRequest(actor, sandboxID, signal, query)
-		if err != nil {
-			fatal(err.Error())
-		}
-		fmt.Printf("validated %s query for sandbox %s as %s\n", request.Signal, request.SandboxID, request.ActorID)
-	case "sandbox create", "sandbox inspect", "sandbox destroy":
-		id := value(args, "--id")
-		if id == "" {
-			fatal("sandbox command requires --id")
-		}
-		fmt.Printf("validated sandbox %s request for %s as %s\n", args[1], id, actor)
+		telemetryQuery(args, actor)
+	case "sandbox create":
+		sandboxCreate(args, actor)
+	case "sandbox inspect":
+		sandboxInspect(args, actor)
+	case "sandbox destroy":
+		sandboxDestroy(args, actor)
 	case "sandbox list":
-		fmt.Printf("validated sandbox list request as %s\n", actor)
+		sandboxList(args, actor)
 	default:
 		fatal("unknown command\n\n" + usage)
 	}
@@ -147,7 +142,11 @@ func runController() {
 		pool, err = pgxpool.New(context.Background(), databaseURL)
 		if err == nil {
 			if namespaces, kubeErr := kubernetes.NewInCluster(); kubeErr == nil {
-				sandboxService = &controllerapi.SandboxService{Repository: metadata.NewStore(pool), Namespaces: namespaces}
+				sandboxService = &controllerapi.SandboxService{
+					Repository: metadata.NewStore(pool),
+					Namespaces: namespaces,
+					Logs:       controllerapi.LokiLogQuerier{BaseURL: envOr("LOKI_URL", "http://loki-gateway"), HTTPClient: client},
+				}
 			} else {
 				fmt.Println("sandbox API disabled: Kubernetes service account is unavailable")
 			}
@@ -171,13 +170,9 @@ func platformStatus(args []string) {
 	if output != "" && output != "json" && output != "table" {
 		fatal("platform status --output must be json or table")
 	}
-	base := value(args, "--controller-url")
-	if base == "" {
-		base = envOr("SANDTRAP_CONTROLLER_URL", "http://127.0.0.1:8080")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/api/v1/platform/status", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(controllerURL(args), "/")+"/api/v1/platform/status", nil)
 	if err != nil {
 		fatal("invalid controller URL")
 	}
@@ -209,6 +204,132 @@ func platformStatus(args []string) {
 	if report.Status != platformstatus.Healthy {
 		os.Exit(1)
 	}
+}
+
+
+func sandboxCreate(args []string, defaultActor string) {
+	actor := actorFrom(args, defaultActor)
+	id := value(args, "--id")
+	if id == "" {
+		fatal("sandbox create requires --id")
+	}
+	client := controllerClient(args, actor)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	view, status, err := client.Create(ctx, id, value(args, "--namespace"), idempotencyKey(args, "create"))
+	if err != nil {
+		fatal(err.Error())
+	}
+	printJSON(view)
+	if status == http.StatusCreated {
+		fmt.Fprintf(os.Stderr, "created sandbox %s\n", id)
+	}
+}
+
+func sandboxInspect(args []string, defaultActor string) {
+	id := value(args, "--id")
+	if id == "" {
+		fatal("sandbox inspect requires --id")
+	}
+	client := controllerClient(args, actorFrom(args, defaultActor))
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	view, err := client.Inspect(ctx, id)
+	if err != nil {
+		fatal(err.Error())
+	}
+	printJSON(view)
+}
+
+func sandboxDestroy(args []string, defaultActor string) {
+	id := value(args, "--id")
+	if id == "" {
+		fatal("sandbox destroy requires --id")
+	}
+	client := controllerClient(args, actorFrom(args, defaultActor))
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	view, err := client.Destroy(ctx, id, idempotencyKey(args, "destroy"))
+	if err != nil {
+		fatal(err.Error())
+	}
+	printJSON(view)
+}
+
+func sandboxList(args []string, defaultActor string) {
+	client := controllerClient(args, actorFrom(args, defaultActor))
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	sandboxes, err := client.List(ctx)
+	if err != nil {
+		fatal(err.Error())
+	}
+	if value(args, "--output") == "json" {
+		printJSON(map[string]any{"sandboxes": sandboxes})
+		return
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "ID\tNAMESPACE\tSTATE\tOWNER")
+	for _, sandbox := range sandboxes {
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", sandbox.ID, sandbox.Namespace, sandbox.State, sandbox.OwnerID)
+	}
+	_ = w.Flush()
+}
+
+func telemetryQuery(args []string, defaultActor string) {
+	sandboxID, signal, query := value(args, "--sandbox"), value(args, "--signal"), value(args, "--query")
+	if sandboxID == "" || signal == "" || query == "" {
+		fatal("telemetry query requires --sandbox, --signal, and --query")
+	}
+	client := controllerClient(args, actorFrom(args, defaultActor))
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	result, err := client.QueryTelemetry(ctx, sandboxID, signal, query)
+	if err != nil {
+		fatal(err.Error())
+	}
+	printJSON(result)
+}
+
+func controllerClient(args []string, actor string) *controllerclient.Client {
+	return &controllerclient.Client{
+		BaseURL: controllerURL(args),
+		ActorID: actor,
+	}
+}
+
+func controllerURL(args []string) string {
+	base := value(args, "--controller-url")
+	if base == "" {
+		base = envOr("SANDTRAP_CONTROLLER_URL", "http://127.0.0.1:8080")
+	}
+	return base
+}
+
+func actorFrom(args []string, defaultActor string) string {
+	if owner := value(args, "--owner"); owner != "" {
+		return owner
+	}
+	return defaultActor
+}
+
+func idempotencyKey(args []string, action string) string {
+	if key := value(args, "--idempotency-key"); key != "" {
+		return key
+	}
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		fatal("could not generate idempotency key")
+	}
+	return action + "-" + hex.EncodeToString(buf)
+}
+
+func printJSON(value any) {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		fatal("could not encode response")
+	}
+	fmt.Println(string(data))
 }
 
 func envOr(name, fallback string) string {

@@ -4,6 +4,8 @@ This runbook operates the initial, single-node Sandbox Platform described in [AD
 
 > The Go controller now wires PostgreSQL metadata and Kubernetes namespace-lifecycle adapters into maintainer-only create, inspect, list, and destroy HTTP endpoints. The `sandtrap` CLI still validates sandbox commands without calling those endpoints, and expiry scheduling and scoped backend query proxying remain pending. Use the direct telemetry procedures below until those later steps are implemented.
 
+
+
 ## 1. Host and tool prerequisites
 
 The host must have at least 4 vCPU, 16 GiB RAM, and 250 GiB available for K3s local-path storage below `/var/lib/rancher/k3s/storage`. Ensure the machine's existing backup system covers `/var/lib/rancher/k3s` before installing the platform.
@@ -30,6 +32,8 @@ kubectl get storageclass
 The default K3s `local-path` storage class is the v1 persistence mechanism. Do not use this deployment on a multi-node cluster; the ADR requires a new storage decision before that change.
 
 ## 2. Create required secrets and apply the infrastructure
+
+
 
 ### Automated bootstrap
 
@@ -151,7 +155,7 @@ go run ./cmd/sandtrap telemetry query \
   --sandbox sbx-example --signal logs --query '{service_name="example"}'
 ```
 
-The last command validates the request contract only. It does not yet execute the Loki query.
+`telemetry query` calls `POST /api/v1/sandboxes/{id}/telemetry/query`. The controller checks ownership, injects the platform sandbox filter, and executes Loki queries when `LOKI_URL` is reachable from the controller. Traces and metrics still return not-configured until those adapters land; maintainers can keep using the direct backend procedures below for those signals.
 
 ## 5. Send telemetry
 
@@ -174,15 +178,19 @@ kubectl -n sandtrap-system logs deployment/otel-collector --tail=100
 kubectl -n sandtrap-system get pods
 ```
 
+
+
 ## 6. Maintainer-only telemetry access
 
-Direct backend access is temporary and restricted to host/platform maintainers. Do not expose these Services through an ingress, NodePort, or user credentials. The future `sandtrap telemetry query` adapter must enforce PostgreSQL ownership checks and add the sandbox filter before accessing a backend.
+Direct backend access remains temporary and restricted to host/platform maintainers for signals the CLI cannot yet serve (`traces`, `metrics`) and for deep debugging. Do not expose these Services through an ingress, NodePort, or user credentials. Owner-scoped log queries should go through `sandtrap telemetry query`, which enforces PostgreSQL ownership checks and adds the sandbox filter before calling Loki.
 
 First find the installed service names and ports:
 
 ```bash
 kubectl -n sandtrap-system get svc
 ```
+
+
 
 ### Logs: Loki
 
@@ -202,6 +210,8 @@ curl -G -s http://127.0.0.1:3100/loki/api/v1/query_range \
   --data-urlencode "start=$(date -u -d '15 minutes ago' +%s%N)" \
   --data-urlencode "end=$(date -u +%s%N)"
 ```
+
+
 
 ### Traces: Tempo
 
@@ -246,6 +256,8 @@ Metric names and label normalization must be confirmed from `/api/v1/label/__nam
 - Test restoration on a disposable host. A backup is not accepted until PostgreSQL tables can be queried and Loki, Tempo, and Prometheus can start against the restored volumes.
 - If disk pressure occurs, stop new sandbox creation, inspect PVC and host disk consumption, and reduce workload telemetry before expanding disk. Do not delete PostgreSQL data or telemetry directories manually.
 - A single host failure is expected to interrupt POCs and telemetry availability. Restore the host/volumes, then verify K3s, the OpenTofu-managed services, and the controller shell in that order.
+
+
 
 ## 8. What must be completed before platform use
 

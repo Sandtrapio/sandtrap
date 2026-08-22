@@ -24,6 +24,7 @@ func (h SandboxHandler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/sandboxes", h.list)
 	mux.HandleFunc("GET /api/v1/sandboxes/{id}", h.inspect)
 	mux.HandleFunc("DELETE /api/v1/sandboxes/{id}", h.destroy)
+	mux.HandleFunc("POST /api/v1/sandboxes/{id}/telemetry/query", h.queryTelemetry)
 }
 
 func (h SandboxHandler) create(w http.ResponseWriter, request *http.Request) {

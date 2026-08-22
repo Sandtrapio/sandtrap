@@ -31,3 +31,20 @@ func NewQueryRequest(actorID, sandboxID, signal, query string) (QueryRequest, er
 func (q QueryRequest) RequiredFilter() string {
 	return fmt.Sprintf(`telemetry.origin="sandbox", sandbox.id="%s"`, q.SandboxID)
 }
+
+// LokiLabelFilter is the Loki-friendly form of RequiredFilter (dots become underscores).
+func (q QueryRequest) LokiLabelFilter() string {
+	return fmt.Sprintf(`telemetry_origin="sandbox", sandbox_id="%s"`, q.SandboxID)
+}
+
+// ScopedLogQL conjoins the platform-owned Loki label filter with the caller query.
+// If query begins with `{`, required labels are inserted into the stream selector.
+// Otherwise the query is treated as a pipeline expression after the scoped selector.
+func (q QueryRequest) ScopedLogQL() string {
+	required := q.LokiLabelFilter()
+	user := strings.TrimSpace(q.Query)
+	if strings.HasPrefix(user, "{") {
+		return "{" + required + ", " + strings.TrimPrefix(user, "{")
+	}
+	return "{" + required + "} " + user
+}

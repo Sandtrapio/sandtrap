@@ -47,6 +47,7 @@ type SandboxView struct {
 type SandboxService struct {
 	Repository SandboxRepository
 	Namespaces NamespaceManager
+	Logs       LogQuerier
 	Now        func() time.Time
 	NewID      func() (string, error)
 }

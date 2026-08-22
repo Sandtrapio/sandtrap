@@ -105,13 +105,37 @@ OpenTofu-only and tear-down sequences: [infra/README.md](infra/README.md). Ongoi
 
 The controller exposes owner-scoped lifecycle HTTP endpoints after both `DATABASE_URL` and its in-cluster Kubernetes service account initialize. If either dependency is unavailable, these routes return `503`; diagnostic endpoints remain available.
 
-CLI sandbox commands are **not** wired to these HTTP endpoints yet. Use the maintainer-only API below until that roadmap step lands.
+CLI sandbox and telemetry commands call this API. Keep a port-forward (or in-cluster DNS) available, then use `go run ./cmd/sandtrap …`.
 
 ### Port-forward
 
 ```bash
 kubectl -n sandtrap-system port-forward deployment/sandtrap-controller 8080:8080
 ```
+
+### CLI sandbox lifecycle
+
+Shared flags: `--controller-url` / `SANDTRAP_CONTROLLER_URL` (default `http://127.0.0.1:8080`), `--owner` (overrides the local OS user sent as `X-Sandtrap-Actor-ID`). Create and destroy also accept `--idempotency-key` (a random key is generated when omitted).
+
+```bash
+go run ./cmd/sandtrap sandbox create --id sbx-example --idempotency-key create-sbx-example-1
+go run ./cmd/sandtrap sandbox list
+go run ./cmd/sandtrap sandbox inspect --id sbx-example
+go run ./cmd/sandtrap sandbox destroy --id sbx-example --idempotency-key destroy-sbx-example-1
+```
+
+Create/inspect/destroy print JSON `SandboxView` payloads. List prints a table by default, or JSON with `--output json`.
+
+### CLI telemetry query
+
+```bash
+go run ./cmd/sandtrap telemetry query \
+  --sandbox sbx-example \
+  --signal logs \
+  --query '{app="demo"}'
+```
+
+The controller authorizes ownership, injects the platform filter (`telemetry.origin="sandbox", sandbox.id="<id>"`), and for `logs` queries Loki (`LOKI_URL`, default `http://loki-gateway`) over the last 15 minutes. `traces` and `metrics` return an explicit not-configured error until those adapters land.
 
 ### Sandbox API
 
@@ -123,6 +147,7 @@ All routes require `X-Sandtrap-Actor-ID`. Mutating routes also require a 1–128
 | `GET /api/v1/sandboxes` | List sandboxes owned by the requesting actor. |
 | `GET /api/v1/sandboxes/{id}` | Inspect owned sandbox metadata, resources, lifecycle events, and telemetry references. |
 | `DELETE /api/v1/sandboxes/{id}` | Idempotently delete namespace-owned compute while retaining the torn-down metadata record. |
+| `POST /api/v1/sandboxes/{id}/telemetry/query` | Ownership-checked telemetry query. JSON body: `signal` (`logs`\|`traces`\|`metrics`) and `query`. Returns applied filter, scoped query, and backend result. |
 
 ```bash
 curl -fsS -X POST http://127.0.0.1:8080/api/v1/sandboxes \
@@ -133,6 +158,11 @@ curl -fsS -X POST http://127.0.0.1:8080/api/v1/sandboxes \
 
 curl -fsS http://127.0.0.1:8080/api/v1/sandboxes/sbx-example \
   -H 'X-Sandtrap-Actor-ID: maintainer-example'
+
+curl -fsS -X POST http://127.0.0.1:8080/api/v1/sandboxes/sbx-example/telemetry/query \
+  -H 'Content-Type: application/json' \
+  -H 'X-Sandtrap-Actor-ID: maintainer-example' \
+  -d '{"signal":"logs","query":"{app=\"demo\"}"}'
 
 curl -fsS -X DELETE http://127.0.0.1:8080/api/v1/sandboxes/sbx-example \
   -H 'X-Sandtrap-Actor-ID: maintainer-example' \
