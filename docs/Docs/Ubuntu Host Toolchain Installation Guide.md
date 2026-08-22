@@ -87,6 +87,14 @@ docker run --rm hello-world
 
 This is the simplest Docker path for validating the bootstrap in WSL.
 
+**WSL + Docker Desktop + K3s caveat:** enabling WSL integration mounts `/Docker/host` with an unescaped space in `/proc/mounts` (`path=C:\Program Files\Docker\Docker\resources`). Kubelet’s mount parser expects exactly six fields per line and fails ContainerManager with `wrong number of fields (expected 6, got 7)`. `scripts/install-k3s.sh` installs a systemd drop-in that lazy-unmounts `/Docker/host` before each K3s start. On an already-installed cluster, run:
+
+```bash
+sudo scripts/ensure-k3s-wsl-docker-mount-compat.sh
+```
+
+The Docker CLI over the Desktop socket keeps working; only the malformed 9p resources share is removed from the mount table K3s sees.
+
 ### Dedicated Ubuntu host: Docker Engine
 
 On the actual dedicated Ubuntu host, install Docker Engine from Docker's official Apt repository:

@@ -247,6 +247,16 @@ chmod 700 "$secret_work_dir"
 printf '{}\n' > "$tofu_docker_config_dir/config.json"
 run_tofu init
 
+# Adopt an existing platform namespace when the cluster still has it but local
+# OpenTofu state does not (reruns after a failed apply, reset state, or a prior
+# manual create). Without this, the targeted create fails with AlreadyExists.
+if kubectl get namespace "$namespace" >/dev/null 2>&1; then
+  if ! run_tofu state list 2>/dev/null | grep -qx 'kubernetes_namespace_v1.platform'; then
+    echo "Importing existing namespace ${namespace} into OpenTofu state."
+    run_tofu import kubernetes_namespace_v1.platform "$namespace"
+  fi
+fi
+
 # The role Secrets must exist before a fresh Cluster can initialize. Apply only
 # the namespace and operator first, create the Secrets directly with kubectl,
 # then review and apply the complete OpenTofu plan.
