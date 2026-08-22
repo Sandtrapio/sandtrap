@@ -39,7 +39,7 @@ resource "helm_release" "postgresql" {
       instances             = 1
       enablePDB             = false
       enableSuperuserAccess = true
-      imageName             = "ghcr.io/cloudnative-pg/postgresql:17-standard-trixie"
+      imageName             = "ghcr.io/cloudnative-pg/postgresql:17-standard-trixie@sha256:6b7e6a1267254902840efa9936bbeb0a398a79b5b9cb2e82218e4a92b602e97c"
 
       initdb = {
         database = "sandtrap_control"

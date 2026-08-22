@@ -26,8 +26,38 @@ spec:
       restartPolicy: Never
       securityContext:
         runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
+      initContainers:
+        - name: stage-migrations
+          image: ghcr.io/cloudnative-pg/postgresql:17-standard-trixie@sha256:6b7e6a1267254902840efa9936bbeb0a398a79b5b9cb2e82218e4a92b602e97c
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/bash", "-ceu"]
+          args:
+            - |
+              cp /source/*.sql /migrations/
+              chmod 0444 /migrations/*.sql
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          volumeMounts:
+            - name: migration-source
+              mountPath: /source
+              readOnly: true
+            - name: migrations
+              mountPath: /migrations
       containers:
         - name: migrate
           image: __IMAGE__
@@ -69,7 +99,9 @@ spec:
               mountPath: /migrations
               readOnly: true
       volumes:
-        - name: migrations
+        - name: migration-source
           configMap:
             name: __CONFIG_MAP_NAME__
             defaultMode: 0444
+        - name: migrations
+          emptyDir: {}

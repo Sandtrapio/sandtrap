@@ -38,7 +38,7 @@ Day-to-day maintainers: after the host is installed, use the [Maintainer Runbook
 | `infra` | OpenTofu + Helm platform deployment |
 | `deploy` | Controller, PostgreSQL role-contract, and OTel Collector manifests |
 | `fixtures` | Bounded mock workloads for lifecycle and telemetry checks |
-| `scripts` | Host preflight, K3s install, bootstrap, and migration Job helpers |
+| `scripts` | Host bootstrap plus migration, privilege, backup, and restore verification |
 | `docs/Docs` | PRD, ADRs, toolchain guide, runbook, roadmap |
 
 ---
@@ -88,7 +88,7 @@ Do this on the **dedicated Ubuntu 24.04 host** (or a disposable Ubuntu environme
    scripts/bootstrap-control-plane.sh --backup-confirmed
    ```
 
-   The script stages the namespace and operators, creates migrator/controller/backup Secrets in Kubernetes (not in OpenTofu state), applies the reviewed OpenTofu plan, establishes database ownership/grants, runs the checksum-addressed migration Job, then deploys the controller. It refuses to run without Ubuntu 24.04, required tools, K3s access, and `--backup-confirmed`.
+   The script stages the namespace and operators, creates migrator/controller/backup Secrets in Kubernetes (not in OpenTofu state), applies the reviewed OpenTofu plan, establishes database ownership/grants, runs the checksum-addressed migration and controller-privilege Jobs, proves the backup CronJob with an initial backup, and only then deploys the controller. It refuses to run without Ubuntu 24.04, required tools, K3s access, and `--backup-confirmed`.
 
 | Flag | Effect |
 | --- | --- |
@@ -96,6 +96,37 @@ Do this on the **dedicated Ubuntu 24.04 host** (or a disposable Ubuntu environme
 | `--skip-controller` | Stop after infrastructure and metadata initialization |
 
 Existing role Secrets are reused after username validation, so reruns do not rotate credentials.
+
+### Phase Zero database verification
+
+The bootstrap runs the first two commands automatically. Run them directly
+when validating a database change without a controller rollout:
+
+```bash
+scripts/verify-postgres-privileges.sh
+scripts/run-postgres-backup.sh
+scripts/verify-postgres-restore.sh
+```
+
+`verify-postgres-privileges.sh [--namespace <name>] [--image <reference>]
+[--timeout <duration>]` creates a fresh, non-mutating Kubernetes Job using the
+controller Secret. It exits nonzero unless required table/sequence access is
+present and database creation, schema DDL, role administration, ledger writes,
+and ownership remain prohibited.
+
+`run-postgres-backup.sh [--namespace <name>] [--timeout <duration>]` applies
+the dedicated 5 GiB backup PVC and daily CronJob, starts one manual backup Job,
+and exits only after `pg_dump --format=custom` plus `pg_restore --list`
+succeed. Its output is limited to the artifact name and SHA-256 checksum. The
+PVC is separate from the live PostgreSQL volume but still requires host backup
+coverage for `/var/lib/rancher/k3s`.
+
+`verify-postgres-restore.sh [--namespace <name>] [--timeout <duration>]
+[--evidence-dir <path>]` mounts the newest backup read-only, restores it into a
+same-major disposable PostgreSQL process backed by `emptyDir`, verifies schema
+objects, ledger checksums, foreign keys/indexes, and the controller privilege
+contract, then records sanitized Markdown evidence. Evidence defaults to
+`docs/operations/postgres-restore-drills/`; no live database data is changed.
 
 OpenTofu-only and tear-down sequences: [infra/README.md](infra/README.md). Ongoing operations, backups, and telemetry access: [Maintainer Runbook](docs/Docs/Maintainer%20Runbook%20%E2%80%94%20Control%20Plane%20and%20Telemetry.md).
 
@@ -171,6 +202,8 @@ curl -fsS -X DELETE http://127.0.0.1:8080/api/v1/sandboxes/sbx-example \
 
 ### Platform health
 
+The non-critical `kubernetes.postgresql_backup` check degrades when no successful
+backup Job is recorded or the latest completion is older than 26 hours.
 ```bash
 go run ./cmd/sandtrap platform status
 go run ./cmd/sandtrap platform status --output json
@@ -238,7 +271,7 @@ This is the non-interactive Job entrypoint. Prefer `scripts/run-postgres-migrati
 | --- | --- | --- |
 | `sandtrap_migrator` | Checksum-addressed migration Job | Owns `sandtrap_control`, `public`, and application objects; runs checked-in DDL. |
 | `sandtrap_controller` | Controller Deployment through `sandtrap-controller-database` | Connect, schema usage, table DML, and sequence usage only. |
-| `sandtrap_backup` | Future backup Job through `sandtrap-postgresql-backup` | Connect and read-only table/sequence access. |
+| `sandtrap_backup` | Daily and proof backup Jobs through `sandtrap-postgresql-backup` | Connect and read-only table/sequence access. |
 | `postgres` emergency identity | CloudNativePG / maintainer cutover only | Superuser; never injected into the controller, migrator, or backup workload. |
 
 CloudNativePG reconciles the three named roles from `infra/main.tf`. Their `kubernetes.io/basic-auth` Secrets are generated in the cluster and are not represented in OpenTofu state. `deploy/postgres/role-contract.sql` is the emergency-only, idempotent ownership cutover; it is outside the ordinary migrator-owned `migrations/` stream.
