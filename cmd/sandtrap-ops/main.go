@@ -30,7 +30,7 @@ Usage:
   sandtrap-ops host ensure-wsl-docker-mount
   sandtrap-ops secrets gen-password [length]
   sandtrap-ops image import [--image <reference>] [--namespace <name>] [--timeout <duration>] [--skip-build] [--skip-deploy]
-  sandtrap-ops fixture prepare [--kind http_api_fixture] [--tag 0.1.0] [--namespace <name>] [--timeout <duration>] [--skip-build] [--skip-import] [--skip-controller-env]
+  sandtrap-ops fixture prepare [--kind http_api_fixture|dependency_emulator] [--tag 0.1.0] [--namespace <name>] [--timeout <duration>] [--skip-build] [--skip-import] [--skip-controller-env]
   sandtrap-ops postgres migrate --runner-id <sha256:image-id> [--image <reference>] [--namespace <name>] [--timeout <duration>]
   sandtrap-ops postgres verify-privileges [--image <reference>] [--namespace <name>] [--timeout <duration>]
   sandtrap-ops postgres backup [--namespace <name>] [--timeout <duration>]

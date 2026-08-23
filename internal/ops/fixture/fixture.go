@@ -18,12 +18,31 @@ import (
 
 const (
 	defaultKind      = "http_api_fixture"
-	defaultTag       = "0.1.0"
-	defaultRepo      = "sandtrap/http-api-fixture"
 	defaultNamespace = "sandtrap-system"
 	defaultTimeout   = "2m"
-	fixtureContext   = "fixtures/http-api"
 )
+
+type fixtureDefaults struct {
+	Repository string
+	Tag        string
+	Context    string
+	TraceQuery string
+}
+
+var knownFixtures = map[string]fixtureDefaults{
+	"http_api_fixture": {
+		Repository: "sandtrap/http-api-fixture",
+		Tag:        "0.1.0",
+		Context:    "fixtures/http-api",
+		TraceQuery: `name="fixture.work"`,
+	},
+	"dependency_emulator": {
+		Repository: "sandtrap/dependency-emulator",
+		Tag:        "0.1.0",
+		Context:    "fixtures/dependency-emulator",
+		TraceQuery: `name="fixture.dependency.call"`,
+	},
+}
 
 // PrepareOptions configures Prepare.
 type PrepareOptions struct {
@@ -54,13 +73,17 @@ func Prepare(ctx context.Context, opts PrepareOptions) error {
 	if kind == "" {
 		kind = defaultKind
 	}
+	defaults, ok := knownFixtures[kind]
+	if !ok {
+		return fmt.Errorf("unsupported fixture kind %q", kind)
+	}
 	repo := opts.Repository
 	if repo == "" {
-		repo = defaultRepo
+		repo = defaults.Repository
 	}
 	tag := opts.Tag
 	if tag == "" {
-		tag = defaultTag
+		tag = defaults.Tag
 	}
 	namespace := opts.Namespace
 	if namespace == "" {
@@ -112,9 +135,9 @@ func Prepare(ctx context.Context, opts PrepareOptions) error {
 		return err
 	}
 
-	contextDir := filepath.Join(root, fixtureContext)
+	contextDir := filepath.Join(root, defaults.Context)
 	if !opts.SkipBuild {
-		fmt.Fprintf(stdout, "Building %s from %s.\n", imageRef, fixtureContext)
+		fmt.Fprintf(stdout, "Building %s from %s.\n", imageRef, defaults.Context)
 		if err := runner.Run(ctx, opexec.Spec{
 			Name: docker, Args: []string{"build", "-t", imageRef, "."}, Dir: contextDir,
 			Stdout: stdout, Stderr: stderr,
@@ -176,7 +199,7 @@ func Prepare(ctx context.Context, opts PrepareOptions) error {
 	fmt.Fprintln(stdout, "  2. kubectl -n sandtrap-system port-forward deployment/sandtrap-controller 8080:8080")
 	fmt.Fprintln(stdout, "  3. go run ./cmd/sandtrap sandbox create --id sbx-fixture-gate --idempotency-key create-fixture-gate-1")
 	fmt.Fprintf(stdout, "  4. go run ./cmd/sandtrap resource create --sandbox sbx-fixture-gate --kind %s --idempotency-key resource-fixture-gate-1\n", kind)
-	fmt.Fprintln(stdout, "  5. go run ./cmd/sandtrap telemetry query --sandbox sbx-fixture-gate --signal traces --query 'name=\"fixture.work\"'")
+	fmt.Fprintf(stdout, "  5. go run ./cmd/sandtrap telemetry query --sandbox sbx-fixture-gate --signal traces --query '%s'\n", defaults.TraceQuery)
 	fmt.Fprintln(stdout, "  6. go run ./cmd/sandtrap sandbox destroy --id sbx-fixture-gate --idempotency-key destroy-fixture-gate-1")
 	return nil
 }

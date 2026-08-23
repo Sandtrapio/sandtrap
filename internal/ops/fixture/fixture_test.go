@@ -179,6 +179,46 @@ func TestPrepareResolvesRepoRootWhenRootEmpty(t *testing.T) {
 	}
 }
 
+func TestPrepareRejectsUnknownKind(t *testing.T) {
+	err := Prepare(context.Background(), PrepareOptions{
+		Runner: &opexec.FakeRunner{}, Root: t.TempDir(), Kind: "not_a_fixture", EUID: 0,
+		Stdout: io.Discard, Stderr: io.Discard,
+	})
+	if err == nil || !strings.Contains(err.Error(), "unsupported fixture kind") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestPrepareDependencyEmulatorKind(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "fixtures", "dependency-emulator"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	digest := "sha256:" + strings.Repeat("b", 64)
+	r := &opexec.FakeRunner{
+		Outputs: map[string]opexec.OutputResult{
+			commandKey("docker", "image", "inspect", "--format", "{{.Id}}", "sandtrap/dependency-emulator:0.1.0"): {Data: []byte(digest + "\n")},
+			commandKey("docker", "save", "sandtrap/dependency-emulator:0.1.0"):                                    {Data: []byte("archive")},
+		},
+	}
+	var stdout strings.Builder
+	err := Prepare(context.Background(), PrepareOptions{
+		Runner: r, Root: root, Kind: "dependency_emulator", EUID: 0, Stdout: &stdout, Stderr: io.Discard,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matching(r, "docker", "build", "-t", "sandtrap/dependency-emulator:0.1.0", ".")) != 1 {
+		t.Fatalf("missing dependency-emulator build; commands=%#v", r.Commands)
+	}
+	if !strings.Contains(stdout.String(), "SANDTRAP_CATALOG_DIGEST_dependency_emulator="+digest) {
+		t.Fatalf("stdout missing digest export: %s", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), `name="fixture.dependency.call"`) {
+		t.Fatalf("stdout missing dependency trace query: %s", stdout.String())
+	}
+}
+
 func TestPrepareRejectsInvalidNamespace(t *testing.T) {
 	err := Prepare(context.Background(), PrepareOptions{
 		Runner: &opexec.FakeRunner{}, Root: t.TempDir(), Namespace: "INVALID", EUID: 0,

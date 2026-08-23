@@ -14,7 +14,7 @@ This roadmap supersedes the earlier single-stream implementation plan. It makes 
 | Phase 0 — Database Foundation | Complete (operator image import in Go) | Roles, checksum migration, least privilege, scheduled backup, restore drill, and backup-freshness probe are in source. On the Ubuntu host run `go run ./cmd/sandtrap-ops image import` (or `sandtrap-ops bootstrap`) so live `platform status` exposes `kubernetes.postgresql_backup`. |
 | Phase 1 — Host and Observability Foundation | Acceptance gate passed | K3s services are deployed and the bounded smoke test located correlated logs, metrics, and traces. Further telemetry ergonomics are checkpointed on `feature/complete-telemetry` and intentionally paused. |
 | Phase 2 — Control Plane and Sandbox Lifecycle | Complete in repository; host gate proof remains | Lifecycle API/CLI, scoped logs/traces/metrics, and five-minute idle expiry are wired. On the Ubuntu host, run `go run ./cmd/sandtrap-ops image import`, then the gate procedure below. |
-| Phase 3 — Mock Infrastructure Fixtures | In progress; host gate open | Controller admit/provision is in repo. On the Ubuntu host run `sandtrap-ops fixture prepare`, then prove provision → telemetry → teardown (Maintainer Runbook §9). Second fixture still open. |
+| Phase 3 — Mock Infrastructure Fixtures | In progress; host gate open | Controller admit/provision is in repo for `http_api_fixture` and drafted `dependency_emulator`. On the Ubuntu host prove the first fixture gate; second fixture host validation follows. |
 | Maintainer mock-image discovery | Not started | Can proceed independently, but catalog admission remains gated by Phase 3 checks. |
 | Post-phase WSL-native checkout relocation | Nearly complete | WSL-native clone is the active Cursor workspace. LF git config and Go validation passed. Archive or delete the Windows tree when no unique files remain; retarget `origin` afterward. |
 
@@ -119,7 +119,7 @@ After importing the rebuilt controller image:
 
 ## Phase 3 — Mock Infrastructure Fixtures
 
-**Status:** In progress. Fixture-domain catalog/manifest for `http-api` is complete; controller-domain provision/admit/teardown is next.
+**Status:** In progress. `http_api_fixture` controller admit/provision is in repo (host gate open). Second fixture `dependency_emulator` is drafted in-repo (workload + OTel + catalog + provisioner); host validation after the first fixture gate.
 
 **Goal:** make repeatable, telemetry-rich mock environments easy to launch without admitting arbitrary infrastructure.
 
@@ -129,7 +129,7 @@ Own fixtures in-tree under `fixtures/`. Do not wire InfraBuilder (Terraform + Go
 2. **Complete:** Add OTel SDK/exporter configuration and a synthetic request mode to the fixture (same component as the workload).
 3. **Complete (fixture domain):** Namespace-neutral, resource-bounded manifests under `fixtures/http-api/k8s` and versioned local image tag `sandtrap/http-api-fixture:0.1.0`, with machine-readable contract in `fixtures/http-api/catalog.json` (`internal/catalog`).
 4. **Complete (controller domain):** Immutable digest admission, apply Deployment/Service into the platform-created namespace (quota/NetworkPolicy from sandbox create), `metadata.CreateResource`, and CLI/API `resource create` / `POST …/resources`. Failures use `FailOperation` so sandbox state stays running.
-5. Add a second fixture only after the first validates through the controller contract: a dependency emulator or synthetic worker that exercises logs, metrics, traces, and bounded failure behavior (OTel in the same fixture PR).
+5. **Complete in repository (draft; host gate pending):** Second fixture `fixtures/dependency-emulator` (`dependency_emulator`): dependency/service emulator with bounded latency/failure, OTel, `catalog.json`, and controller provisioner. Validate on the host after the `http_api_fixture` gate.
 6. Record each additional fixture as a supported catalog resource with inputs, limits, telemetry attributes, lifecycle behavior, and teardown ownership (`catalog.json` per fixture).
 
 **Gate:** the fixture can be provisioned, emit correlated telemetry, be destroyed idempotently, and be recreated from its declared specification.

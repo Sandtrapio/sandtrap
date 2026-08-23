@@ -350,3 +350,11 @@ go run ./cmd/sandtrap sandbox destroy --id sbx-fixture-gate --idempotency-key de
 the controller Deployment so admission can rewrite the image to
 `repository@sha256:…`. Destroy / idle expiry tears down the namespace-owned
 Deployment and Service with the sandbox.
+
+After this gate passes, the drafted second fixture can be prepared the same way:
+
+```bash
+go run ./cmd/sandtrap-ops fixture prepare --kind dependency_emulator
+go run ./cmd/sandtrap resource create --sandbox sbx-fixture-gate --kind dependency_emulator --idempotency-key resource-dep-gate-1
+go run ./cmd/sandtrap telemetry query --sandbox sbx-fixture-gate --signal traces --query 'name="fixture.dependency.call"'
+```

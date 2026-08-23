@@ -28,7 +28,9 @@ jobs:
           go run ./cmd/check-ops-coverage -profile /tmp/ops.cover
 
       - name: Run fixture tests
-        run: (cd fixtures/http-api && go test ./...)
+        run: |
+          (cd fixtures/http-api && go test ./...)
+          (cd fixtures/dependency-emulator && go test ./...)
 
   # Domain check for fixture/catalog PRs (Phase 3 fixture slice and later fixtures).
   catalog:
@@ -48,16 +50,15 @@ jobs:
             echo "internal/catalog not present yet; skipping package tests"
           fi
 
-      - name: HTTP/API fixture module tests
-        run: (cd fixtures/http-api && go test ./...)
-
-      - name: Catalog entry present for http-api
+      - name: Fixture module tests
         run: |
-          if [ -f fixtures/http-api/catalog.json ]; then
-            python3 -c 'import json,sys; json.load(open("fixtures/http-api/catalog.json")); print("catalog.json OK")'
-          else
-            echo "fixtures/http-api/catalog.json not present yet; skipping"
-          fi
+          (cd fixtures/http-api && go test ./...)
+          (cd fixtures/dependency-emulator && go test ./...)
+
+      - name: Catalog entries present
+        run: |
+          python3 -c 'import json; json.load(open("fixtures/http-api/catalog.json")); print("http-api catalog.json OK")'
+          python3 -c 'import json; json.load(open("fixtures/dependency-emulator/catalog.json")); print("dependency-emulator catalog.json OK")'
 
   # Domain check for controller lifecycle / resource-admission PRs.
   controller:

@@ -58,6 +58,7 @@ HTTP/API fixture unit checks:
 
 ```bash
 (cd fixtures/http-api && go test ./...)
+(cd fixtures/dependency-emulator && go test ./...)
 ```
 
 These checks do not require K3s. Platform bring-up and sandbox API calls do.
@@ -317,14 +318,28 @@ go run ./cmd/sandtrap-ops postgres migrate --runner-id "$runner_id"
 
 ## Fixtures
 
-`fixtures/http-api` is the Phase 3 mock workload: `/healthz`, `/readyz`, successful or failing `/api/work`, optional synthetic traffic, and correlated OTLP logs, metrics, and traces. The finite resource-type contract lives in [`fixtures/http-api/catalog.json`](fixtures/http-api/catalog.json); `internal/catalog` loads and validates entries (`LoadFile`, `ReadyForAdmission`, `AdmittedImageRef`).
+`fixtures/http-api` (`http_api_fixture`) is the Phase 3 HTTP/API mock: `/healthz`, `/readyz`, successful or failing `/api/work`, optional synthetic traffic, and correlated OTLP logs, metrics, and traces.
+
+`fixtures/dependency-emulator` (`dependency_emulator`) is the second fixture draft: `/v1/dependency/call` with optional latency/failure inputs for dependency-style observability exercises.
+
+Finite resource-type contracts live in each fixture’s `catalog.json`; `internal/catalog` loads and validates entries (`LoadFile`, `LoadRegistry`, `ReadyForAdmission`, `AdmittedImageRef`).
 
 ```bash
 docker build -t sandtrap/http-api-fixture:0.1.0 fixtures/http-api
+docker build -t sandtrap/dependency-emulator:0.1.0 fixtures/dependency-emulator
 go test ./internal/catalog/...
+(cd fixtures/http-api && go test ./...)
+(cd fixtures/dependency-emulator && go test ./...)
 ```
 
-HTTP/environment contracts and the maintainer-only K3s import procedure: [fixtures/http-api/README.md](fixtures/http-api/README.md). Controller-owned deployment and immutable digest admission are the next controller-domain change.
+HTTP/environment contracts and maintainer K3s import procedures: [fixtures/http-api/README.md](fixtures/http-api/README.md), [fixtures/dependency-emulator/README.md](fixtures/dependency-emulator/README.md).
+
+```bash
+go run ./cmd/sandtrap-ops fixture prepare --kind http_api_fixture
+go run ./cmd/sandtrap-ops fixture prepare --kind dependency_emulator
+go run ./cmd/sandtrap resource create --sandbox sbx-example --kind dependency_emulator --idempotency-key resource-dep-1
+```
+
 
 ---
 
@@ -392,7 +407,7 @@ defaults.
 | `postgres.Backup(ctx, BackupOptions)` | Applies `deploy/postgres/backup.yaml`, creates one manual Job from the CronJob, and waits up to 10 minutes. |
 | `postgres.RestoreDrill(ctx, RestoreDrillOptions)` | Runs an isolated restore Job, validates `RESTORE_EVIDENCE`, and writes sanitized Markdown evidence under `docs/operations/postgres-restore-drills` by default. |
 | `image.Import(ctx, ImportOptions)` | Optionally builds the controller image, imports `docker save` into K3s containerd (using sudo when requested), then applies and rolls out `deploy/controller`; supports `SkipBuild` and `SkipDeploy`. |
-| `fixture.Prepare(ctx, PrepareOptions)` | Builds `sandtrap/http-api-fixture`, records `sha256` digest, imports into K3s, sets `SANDTRAP_CATALOG_DIGEST_<kind>` on the controller, and prints the Phase 3 host-gate next steps. |
+| `fixture.Prepare(ctx, PrepareOptions)` | Builds a known catalog fixture (`http_api_fixture` or `dependency_emulator`), records `sha256` digest, imports into K3s, sets `SANDTRAP_CATALOG_DIGEST_<kind>` on the controller, and prints host-gate next steps. |
 | `image.SelectDocker(ctx, runner, desktopPath)` | Selects a reachable native Docker CLI, falling back to the supplied Docker Desktop path. |
 | `bootstrap.Run(ctx, Options)` | Performs the full Ubuntu 24.04 control-plane bootstrap; requires `BackupConfirmed`, returns `bootstrap.ErrCancelled` when the prompt is declined, and supports injected host/image/PostgreSQL steps for tests. |
 
