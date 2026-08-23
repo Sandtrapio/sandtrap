@@ -2,7 +2,7 @@
 
 This roadmap supersedes the earlier single-stream implementation plan. It makes the database a prerequisite workstream, builds the platform foundation with Sandtrap-owned OpenTofu/Helm and fixtures, and records the maintainer-owned mock-app image discovery task. InfraBuilder remains a later, consumer-facing scaffolding option—not a dependency for bringing the platform itself up.
 
-**Engineering standard:** first-party maintainer operations are implemented in Go (`cmd/sandtrap-ops`, `internal/ops/...`) with injectable runners and coverage gates. Bash under `scripts/` is limited to thin compatibility shims that `exec` the Go CLI. New host/bootstrap/Job automation MUST NOT be added as shell logic—see [ADR 0003](adr/0003-migrate-ops-scripts-to-go.md).
+**Engineering standard:** first-party maintainer operations are implemented in Go (`cmd/sandtrap-ops`, `internal/ops/...`) with injectable runners and coverage gates. Do not add Bash maintainer logic—see [ADR 0003](adr/0003-migrate-ops-scripts-to-go.md). Repository shim retirement is complete; **host contract verification** of bootstrap and Phase 0–3 gates remains open on each Ubuntu + K3s machine.
 
 ## Progress Snapshot
 
@@ -10,7 +10,7 @@ This roadmap supersedes the earlier single-stream implementation plan. It makes 
 
 | Workstream | Status | Evidence / next action |
 | --- | --- | --- |
-| Maintainer ops in Go (ADR 0003) | Complete except shim retirement | `sandtrap-ops` covers host, secrets, image, postgres, and bootstrap with package tests and CI coverage/race gates. `scripts/*.sh` are forwarding shims only—delete them once no call sites remain (ADR 0003 Phase 6). |
+| Maintainer ops in Go (ADR 0003) | Phases 0–6 complete in repo; host contract verification open | `sandtrap-ops` is the only maintainer entrypoint (Bash shims deleted). Still prove bootstrap + checksum/privilege/backup contracts and Phase 2/3 gates on the Ubuntu host — see Ops host contract verification. |
 | Phase 0 — Database Foundation | Complete (operator image import in Go) | Roles, checksum migration, least privilege, scheduled backup, restore drill, and backup-freshness probe are in source. On the Ubuntu host run `go run ./cmd/sandtrap-ops image import` (or `sandtrap-ops bootstrap`) so live `platform status` exposes `kubernetes.postgresql_backup`. |
 | Phase 1 — Host and Observability Foundation | Acceptance gate passed | K3s services are deployed and the bounded smoke test located correlated logs, metrics, and traces. Further telemetry ergonomics are checkpointed on `feature/complete-telemetry` and intentionally paused. |
 | Phase 2 — Control Plane and Sandbox Lifecycle | Complete in repository; host gate proof remains | Lifecycle API/CLI, scoped logs/traces/metrics, and five-minute idle expiry are wired. On the Ubuntu host, run `go run ./cmd/sandtrap-ops image import`, then the gate procedure below. |
@@ -170,7 +170,7 @@ Select only images that run without privileged mode, do not require production c
 
 ## Engineering standard — Go maintainer operations
 
-**Status:** Accepted practice ([ADR 0003](adr/0003-migrate-ops-scripts-to-go.md)). Migration Phases 0–5 are landed; Phase 6 (delete Bash shims) remains.
+**Status:** Accepted practice ([ADR 0003](adr/0003-migrate-ops-scripts-to-go.md)). Migration Phases 0–6 are landed in the repository (Bash shims retired). **Host contract verification remains open.**
 
 **Why:** Bash maintainer scripts are historically hard to unit-test (heavy shell-outs, host/cluster mutation, inline checksum/templating contracts). Product surfaces were already Go with injectable runners. Ops now matches that model so CI can enforce coverage and race checks on bring-up logic.
 
@@ -178,7 +178,7 @@ Select only images that run without privileged mode, do not require production c
 
 1. Put new maintainer behavior in `internal/ops/<area>/` with a `commandRunner` (and narrow host readers) so unit tests assert argv sequences and payloads without a live cluster.
 2. Expose it from `cmd/sandtrap-ops` with stable flags/exit codes; document the command in README in the same change (`document-new-interfaces`).
-3. Prefer `go run ./cmd/sandtrap-ops …` in runbooks and agent instructions. Do not grow `scripts/*.sh` beyond a one-line `exec` shim—and do not add new shims for net-new commands.
+3. Prefer `go run ./cmd/sandtrap-ops …` in runbooks and agent instructions. Do not reintroduce `scripts/*.sh` maintainer entrypoints.
 4. Meet ADR 0003 coverage thresholds (`internal/ops` ≥ 80%, `cmd/sandtrap-ops` ≥ 70%) and keep `go test -race` green for those packages.
 5. Keep third-party installers under `infra/` and skill scaffolding scripts out of scope; they are not Sandtrap maintainer logic.
 
@@ -189,10 +189,25 @@ Select only images that run without privileged mode, do not require production c
 | Host preflight / K3s / WSL mount fix | `sandtrap-ops host preflight` · `install-k3s` · `ensure-wsl-docker-mount` |
 | Password generation | `sandtrap-ops secrets gen-password` |
 | Controller image import/rollout | `sandtrap-ops image import` |
+| Fixture image prepare / digest env | `sandtrap-ops fixture prepare [--kind …]` |
 | Migrations / privileges / backup / restore drill | `sandtrap-ops postgres …` |
 | Full foundation bring-up | `sandtrap-ops bootstrap --backup-confirmed` |
 
-**Remaining:** retire `scripts/*.sh` shims (ADR 0003 Phase 6) once docs and automation reference only Go; grep the tree for stale `scripts/*.sh` maintainer paths before deleting.
+### Ops host contract verification (still required)
+
+Deleting Bash shims does **not** close operator acceptance. CI unit/coverage tests fake runners; the following contracts must still be proven on a dedicated Ubuntu + K3s host:
+
+| # | Contract | Command / procedure | Status |
+| --- | --- | --- | --- |
+| 1 | Disposable-host bootstrap post-conditions (namespace, CNPG, migrate, privileges, backup proof, controller) | `go run ./cmd/sandtrap-ops bootstrap --backup-confirmed` | Open |
+| 2 | Checksum migration + controller privilege Jobs | `sandtrap-ops postgres migrate` / `verify-privileges` | Open on each new host |
+| 3 | Backup freshness + restore drill evidence | Labeled backup Job; `sandtrap-ops postgres restore-drill` | Open per host (evidence under `docs/operations/postgres-restore-drills/`) |
+| 4 | Controller image import + live `platform status` backup probe | `sandtrap-ops image import` | Open after each controller change |
+| 5 | Phase 2 lifecycle gate (two owners, telemetry isolation, idle expiry) | Roadmap Phase 2 gate procedure | Open |
+| 6 | Phase 3 fixture gates (`http_api_fixture`, then `dependency_emulator`) | Runbook §9 / `fixture prepare` | Open |
+
+Track progress by updating this table when a host drill succeeds; do not mark ADR 0003 acceptance criterion 5 met until row 1 is evidenced.
+
 
 ## Sequencing Summary
 
@@ -209,11 +224,13 @@ Curated mock-app image catalog
         ↓
 WSL-native checkout relocation
         ↓
-Retire Bash ops shims (ADR 0003 Phase 6)
+Retire Bash ops shims (ADR 0003 Phase 6) — complete in repo
+        ↓
+Ops host contract verification (bootstrap + Phase 0–3 gates)
         ↓
 (optional later) InfraBuilder as consumer scaffolding
 ```
 
-Cross-cutting: all new maintainer automation lands in Go (`sandtrap-ops`) with tests—not Bash. The database track remains first for ownership, idempotency, lifecycle history, and telemetry authorization. InfraBuilder stays last and consumer-scoped.
+Cross-cutting: all new maintainer automation lands in Go (`sandtrap-ops`) with tests—not Bash. The database track remains first for ownership, idempotency, lifecycle history, and telemetry authorization. InfraBuilder stays last and consumer-scoped. Host contract verification (see table above) stays open until proven on the Ubuntu + K3s machine even after shim deletion.
 
 **Deferred (not sequenced):** agent-accessible external k3s lab for Cloud Agent testing — see [Agent-Accessible K3s Test Environment — Plan](Agent-Accessible%20K3s%20Test%20Environment%20%E2%80%94%20Plan.md). Host gates stay on the dedicated Ubuntu + K3s machine until that plan is un-tabled.

@@ -40,7 +40,6 @@ Day-to-day maintainers: after the host is installed, use the [Maintainer Runbook
 | `infra` | OpenTofu + Helm platform deployment |
 | `deploy` | Controller, PostgreSQL role-contract, and OTel Collector manifests |
 | `fixtures` | Bounded mock workloads for lifecycle and telemetry checks |
-| `scripts` | Compatibility shims that forward maintainer operations to `sandtrap-ops` |
 | `docs/Docs` | PRD, ADRs, toolchain guide, runbook, roadmap |
 
 ---
@@ -388,10 +387,11 @@ Image, migration, privilege, backup, and restore commands preserve
 `--namespace` and `--timeout`; image and relevant PostgreSQL commands accept
 `--image`. Migration requires `--runner-id`. Image import also accepts
 `--skip-build` and `--skip-deploy`; restore accepts `--evidence-dir`; bootstrap
-accepts `--backup-confirmed`, `--yes`, and `--skip-controller`. The legacy
-`scripts/*.sh` entrypoints remain thin forwarding shims during the transition
-(ADR 0003 Phase 6 will delete them). Prefer `go run ./cmd/sandtrap-ops …`
-everywhere; do not add new Bash maintainer logic.
+accepts `--backup-confirmed`, `--yes`, and `--skip-controller`. Prefer
+`go run ./cmd/sandtrap-ops …` everywhere (ADR 0003 Phase 6 retired the Bash
+shims). Do not add new Bash maintainer logic. Host **contract verification**
+(bootstrap drill, checksum/privilege/backup Jobs, Phase 2/3 gates) is still
+required on the Ubuntu + K3s host — see the Implementation Roadmap.
 
 ### Maintainer operation packages
 

@@ -1,6 +1,6 @@
 # ADR 0003: Migrate Maintainer Ops Scripts from Bash to Go
 
-- Status: Accepted (Phases 0–5 complete; Phase 6 shim retirement open)
+- Status: Accepted (Phases 0–6 complete in repository; host contract verification still open)
 - Date: 2026-08-23
 - Related: [Implementation Roadmap](../Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md) engineering standard
 
@@ -148,12 +148,14 @@ Ship as stacked PRs so each phase lands with tests and coverage before the next 
 - Preserve refusals: missing `--backup-confirmed`, non-Ubuntu 24.04, missing tools, unreachable Docker.
 - Shim the bootstrap script; update Maintainer Runbook and infra README examples.
 
-#### Phase 6 — Retire Bash — **Open**
+#### Phase 6 — Retire Bash — **Complete**
 
-- Delete `scripts/*.sh` wrappers.
-- Grep the repo for stale `scripts/*.sh` references; fix docs/ADRs.
-- Confirm CI coverage gates still pass and no workflow still runs `bash -n` on removed files.
-- After this phase, operator docs describe only Go invocations.
+- Deleted `scripts/*.sh` forwarding wrappers.
+- Grepped the repo for stale `scripts/*.sh` maintainer call sites; operator docs and README describe only `go run ./cmd/sandtrap-ops …`.
+- CI has no `bash -n` gate on removed files; ops coverage and race checks remain the authority.
+- `scripts/README.md` records the retirement and points maintainers at `sandtrap-ops`.
+
+**Still open (not Phase 6):** host **contract verification** on a disposable Ubuntu + K3s machine. Deleting shims does not prove live checksum Jobs, privilege Jobs, backup freshness, bootstrap post-conditions, or Phase 2/3 gates. See Acceptance criterion 5 and the Implementation Roadmap “Ops host contract verification” section.
 
 ### Non-goals
 
@@ -193,6 +195,21 @@ The migration is complete when:
 
 1. Every in-scope former script has a Go subcommand with package tests and coverage at or above the thresholds above. **Met** for Phases 0–5.
 2. CI fails if ops coverage drops below those thresholds or if `go test -race` fails on ops packages. **Met**.
-3. Operator docs describe only Go invocations (or document shims as temporary during intermediate phases). **Met** for primary docs; shims still exist temporarily.
-4. `scripts/` contains no first-party Bash maintainer logic (empty aside from intentional non-ops helpers, if any remain). **Open — Phase 6.**
-5. A disposable-host bootstrap drill using `sandtrap-ops bootstrap --backup-confirmed` succeeds with the same post-conditions as today’s Bash bootstrap (namespace, CNPG, migrations, privilege Job, backup proof, controller when not skipped). **Operator follow-up on each host.**
+3. Operator docs describe only Go invocations. **Met** (Phase 6).
+4. `scripts/` contains no first-party Bash maintainer logic. **Met** (Phase 6; directory holds only `README.md`).
+5. A disposable-host bootstrap drill using `sandtrap-ops bootstrap --backup-confirmed` succeeds with the same post-conditions as the former Bash bootstrap (namespace, CNPG, migrations, privilege Job, backup proof, controller when not skipped). **Open — operator contract verification on each host.**
+
+### Host contract verification (still required)
+
+Phase 6 retires shims only. Until the following are proven on a dedicated Ubuntu + K3s host, do not treat the Go ops migration as fully operator-accepted:
+
+| Contract | How to verify |
+| --- | --- |
+| Full bootstrap post-conditions | `go run ./cmd/sandtrap-ops bootstrap --backup-confirmed` (or staged host/image/postgres commands) on a disposable host |
+| Checksum-addressed migration + privilege Jobs | `sandtrap-ops postgres migrate` / `verify-privileges` against live K3s; compare to ADR 0002 acceptance |
+| Backup freshness / restore drill | Successful labeled backup Job; `sandtrap-ops postgres restore-drill` with evidence under `docs/operations/postgres-restore-drills/` |
+| Controller image import | `sandtrap-ops image import` then `platform status` / readiness |
+| Phase 2 lifecycle gate | Two-owner isolation + idle expiry per Implementation Roadmap |
+| Phase 3 fixture gates | `fixture prepare` → provision → telemetry → teardown for `http_api_fixture`, then `dependency_emulator` |
+
+Unit tests and CI coverage are necessary but not sufficient for these contracts.

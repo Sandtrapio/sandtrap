@@ -18,7 +18,7 @@ sudo go run ./cmd/sandtrap-ops host preflight
 sudo go run ./cmd/sandtrap-ops host install-k3s
 ```
 
-Run the commands as a non-root Ubuntu user with `sudo`, or as root. Bootstrap supports both modes; a minimal Ubuntu image that has neither root access nor `sudo` cannot install K3s. Prefer `go run ./cmd/sandtrap-ops …` everywhere ([ADR 0003](adr/0003-migrate-ops-scripts-to-go.md)); any remaining `scripts/*.sh` paths are thin forwarding shims only.
+Run the commands as a non-root Ubuntu user with `sudo`, or as root. Bootstrap supports both modes; a minimal Ubuntu image that has neither root access nor `sudo` cannot install K3s. Use `go run ./cmd/sandtrap-ops …` only ([ADR 0003](adr/0003-migrate-ops-scripts-to-go.md)); first-party `scripts/*.sh` shims were removed in Phase 6. Host contract verification (bootstrap and Phase 0–3 gates) is still required on this machine.
 
 Install OpenTofu, Helm, Docker or Podman, and PostgreSQL client tools on the host. Add platform maintainers to the `k3s` group, then start a new shell so they can read `/etc/rancher/k3s/k3s.yaml`.
 

@@ -195,7 +195,7 @@ Implementation must proceed in stages so the working controller is not given bro
 2. Change CloudNativePG initialization so the controller is not database/schema owner.
 3. Add the migration runner, checksum ledger support, advisory lock, Job manifest, security context, timeouts, and tests.
 4. Grant and negatively test the controller role, then update `sandtrap-controller-database` and roll the controller.
-5. Remove migration SQL and application-owner credential extraction from `bootstrap-control-plane.sh`.
+5. Remove migration SQL and application-owner credential extraction from bootstrap (now `sandtrap-ops bootstrap`; former `bootstrap-control-plane.sh` retired in ADR 0003 Phase 6).
 6. Add consistent backup automation and record the first disposable restore drill.
 7. Update platform status/runbook checks and mark this ADR Accepted only after all acceptance criteria pass. **Done** for v1: status probe, labeled backup Jobs, import script, runbook/README, and restore-drill evidence.
 
