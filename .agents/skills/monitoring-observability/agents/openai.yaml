@@ -1,0 +1,6 @@
+interface:
+  display_name: "Monitoring & Observability"
+  short_description: "Prometheus, Grafana, OTel, logging, and tracing"
+  default_prompt: "Use $monitoring-observability for metrics, logs, traces, and OTel collector setup."
+policy:
+  allow_implicit_invocation: true

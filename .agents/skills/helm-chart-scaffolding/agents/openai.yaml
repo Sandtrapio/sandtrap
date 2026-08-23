@@ -1,0 +1,6 @@
+interface:
+  display_name: "Helm Chart Scaffolding"
+  short_description: "Design and manage Helm charts for Kubernetes apps"
+  default_prompt: "Use $helm-chart-scaffolding for Helm chart structure, values, and packaging."
+policy:
+  allow_implicit_invocation: true

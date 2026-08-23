@@ -1,0 +1,6 @@
+interface:
+  display_name: "PostgreSQL"
+  short_description: "Schema design, indexes, constraints, and Postgres patterns"
+  default_prompt: "Use $postgresql for PostgreSQL schema, indexing, and privilege-aware design."
+policy:
+  allow_implicit_invocation: true
