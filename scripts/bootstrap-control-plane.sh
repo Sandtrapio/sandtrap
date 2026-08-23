@@ -279,7 +279,6 @@ postgres_pod=$(kubectl -n "$namespace" get pods \
   -o jsonpath='{.items[0].metadata.name}')
 emergency_username=$(secret_value "$emergency_secret" username)
 emergency_password=$(secret_value "$emergency_secret" password)
-controller_password=$(secret_value "$controller_role_secret" password)
 
 # The emergency identity is used only to transfer pre-ADR ownership and apply
 # the privilege boundary. Its credential is never injected into a workload.
@@ -296,6 +295,13 @@ runner_id=$("${docker_cmd[@]}" image inspect --format '{{.Id}}' "$controller_ima
   --image "$controller_image" \
   --runner-id "$runner_id"
 
+"$root_dir/scripts/verify-postgres-privileges.sh" \
+  --namespace "$namespace"
+
+"$root_dir/scripts/run-postgres-backup.sh" \
+  --namespace "$namespace"
+
+controller_password=$(secret_value "$controller_role_secret" password)
 controller_url_file="$secret_work_dir/controller.url"
 printf 'postgresql://%s:%s@%s:5432/%s?sslmode=require' \
   "$controller_role" "$controller_password" "$postgres_host" "$postgres_database" \

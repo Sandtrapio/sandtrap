@@ -4,11 +4,11 @@ This roadmap supersedes the earlier single-stream implementation plan. It makes 
 
 ## Progress Snapshot
 
-**Updated:** 2026-08-21
+**Updated:** 2026-08-22
 
 | Workstream | Status | Evidence / next action |
 | --- | --- | --- |
-| Phase 0 — Database Foundation | Live baseline healthy; source/live drift | Verified 2026-08-22: CNPG healthy, 20 GiB PVC, migrator-owned schema, controller DML allowed / DDL denied, `postgres.connection`+`postgres.schema` healthy. Gaps: live Secrets/Job still use pre-ADR names (`…-migration`, no backup role/Secret); migration Job is shell/`psql` without checksum ledger; this clone’s OpenTofu state only tracks the namespace (Helm releases exist in-cluster). |
+| Phase 0 — Database Foundation | Acceptance gates passed; status-probe rollout pending privileged image import | Roles, checksum migration, least privilege, scheduled backup, and disposable restore passed locally on 2026-08-22. Rebuild/import the controller image with host sudo to expose backup freshness in live `platform status`. |
 | Phase 1 — Host and Observability Foundation | Acceptance gate passed | K3s services are deployed and the bounded smoke test located correlated logs, metrics, and traces. Further telemetry ergonomics are checkpointed on `feature/complete-telemetry` and intentionally paused. |
 | Phase 2 — Control Plane and Sandbox Lifecycle | In progress | CLI create/inspect/list/destroy and scoped logs query are wired to the controller API. Expiry controller and traces/metrics query adapters remain. |
 | Phase 3 — Mock Infrastructure Fixtures | In progress, pre-gate development only | The first Sandtrap-owned HTTP/API fixture is implemented with OTLP telemetry and bounded manifests; controller provisioning, isolation validation, digest admission, and teardown remain gated by Phase 2. |
@@ -17,35 +17,30 @@ This roadmap supersedes the earlier single-stream implementation plan. It makes 
 
 ## Phase 0 — Database Foundation (blocker)
 
-**Status:** Operational baseline deployed; live verification run 2026-08-22 (source/live drift remains)
+**Status:** Database, migration, privilege, backup, and restore gates passed in the local K3s acceptance environment on 2026-08-22. The backup-freshness status probe is implemented and tested; its live controller rollout still requires privileged K3s image import.
 
-**Goal:** establish PostgreSQL as the platform metadata system of record (roles, migrations, persistence) before treating the control plane as database-backed.
+**Goal:** establish PostgreSQL as the platform metadata system of record before treating the control plane as database-backed.
 
-1. **Complete:** Create ADR 0002 for PostgreSQL delivery, access, backup/restore, migrations, and retention. Early design consulted InfraBuilder's PostgreSQL scaffold as a non-binding reference only; Sandtrap's CloudNativePG release and secret-outside-state boundary are owned in this repository.
-2. **Complete in source; deployment verification pending:** Define the platform database boundary:
-   - database name: `sandtrap_control`;
-   - migration role: schema creation and migration execution only;
-   - controller role: least-privilege read/write access to platform tables, with no schema changes;
-   - no raw logs, traces, or metrics in PostgreSQL.
-3. **Complete in source; deployment verification pending:** Replace the administrator/application-owner deployment with independent migrator, controller, and backup Kubernetes Secrets created outside OpenTofu state. CloudNativePG retains a separate generated emergency credential that is not injected into application workloads.
-4. **Complete in source; deployment verification pending:** Run append-only migrations through a checksum-addressed, non-root Kubernetes Job with an advisory lock and atomic `schema_migrations` ledger updates. Bootstrap waits for that exact Job before rolling the controller and no longer executes application SQL with `kubectl exec`.
-5. **Deferred / not for platform bootstrap:** Do not integrate InfraBuilder's PostgreSQL scaffold into Sandtrap's control-plane delivery. That project is Terraform- and Go-script oriented and better suited later as consumer scaffolding. Platform PostgreSQL already conflicts with its disabled persistence and plaintext password inputs; keep delivery on Sandtrap's OpenTofu + CloudNativePG path.
-6. **Complete for Phase 0:** PostgreSQL uses a 20 GiB local persistent volume and bootstrap requires `--backup-confirmed` for `/var/lib/rancher/k3s`.
-7. **Deferred to later (after durable metadata exists):** Logical backup automation and a disposable restore drill with verified schema plus controller-role connection. Host-volume backup confirmation is enough until the control plane writes inventory worth recovering; a near-empty schema does not justify a Phase 0 restore gate.
+1. **Complete:** ADR 0002 defines PostgreSQL delivery, access, migrations, backup/recovery, and retention.
+2. **Complete and deployed:** `sandtrap_migrator`, `sandtrap_controller`, and `sandtrap_backup` are distinct declarative roles backed by independent Secrets outside OpenTofu state. The emergency credential is not injected into workloads.
+3. **Complete and deployed:** append-only migrations run through a checksum-addressed, non-root Job with advisory locking and atomic ledger updates. The deployed legacy ledger was adopted and now records the checked-in SHA-256 checksum.
+4. **Complete and deployed:** a fresh controller-credential Job verifies required DML while prohibiting database/schema creation, role administration, object ownership, dangerous table privileges, and migration-ledger writes.
+5. **Complete and deployed:** a daily custom-format logical backup CronJob writes validated artifacts and checksums to a separate 5 GiB PVC, retaining seven days. Bootstrap proves an initial backup before controller rollout.
+6. **Complete and evidenced:** the restore drill mounts the latest artifact read-only, restores into a same-major disposable PostgreSQL process, verifies the ledger/schema/index/foreign-key and controller-role contracts, and writes sanitized evidence under `docs/operations/postgres-restore-drills/`.
+7. **Complete in source:** platform status degrades on a missing or older-than-26-hours successful backup Job. Unit coverage and read-only batch RBAC are present; importing the rebuilt controller image into local K3s is the only outstanding live rollout step because the host containerd socket requires sudo.
 
-**Phase 0 verification (2026-08-22):**
-- **Pass:** Cluster/CNPG healthy; `sandtrap-postgresql-1` Ready; PVC `sandtrap-postgresql-1` Bound 20 Gi; DB `sandtrap_control` owned by `sandtrap_migrator`; platform tables present with FKs/indexes; ledger row `0001_platform_metadata`.
-- **Pass:** Controller Secret identity is `sandtrap_controller`; DML probe succeeded (rolled back); `CREATE TABLE` / `ALTER TABLE` / `DROP TABLE` / `CREATE ROLE` denied; controller Deployment uses only `sandtrap-controller-database` (not migrator/emergency); `/readyz` reports `postgres.connection` and `postgres.schema` healthy.
-- **Pass:** Local OpenTofu state in this clone contains no database passwords/URIs (also contains almost no managed resources—see gap).
-- **Gap:** Live Secrets are `sandtrap-postgresql-migration` + `sandtrap-postgresql-controller`; source expects `…-migrator` + `…-backup`. No `sandtrap_backup` role or `sandtrap-postgresql-backup` Secret on the cluster.
-- **Gap:** Completed Job `sandtrap-migration-0001` is the older shell/`psql` runner (CNPG image, no bundle checksum annotations, no `checksum` column). Source expects the checksum-addressed controller `migrate` Job.
-- **Gap:** Bootstrap still uses `kubectl exec` for emergency `role-contract.sql` only; application SQL on the live host was applied by the old Job, not the current runner.
-- **Gap:** Re-bootstrap from this WSL clone failed to adopt existing Helm releases (`cannot re-use a name that is still in use`); `tofu state` currently lists only `kubernetes_namespace_v1.platform`.
+**Phase 0 acceptance evidence (2026-08-22):**
 
-**Phase 0 remaining:** reconcile live cluster to current Secret names / backup role / checksum migration runner, or import existing Helm releases into OpenTofu state and re-run the current bootstrap path. Restore drill remains deferred.
+- OpenTofu imported the two existing Helm releases and applied `0 added, 2 changed, 0 destroyed`; all three managed roles report reconciled.
+- Migration Job `sandtrap-migrate-f114c92e3798e3ea` completed and reported `0001_platform_metadata already applied` after checksum-ledger adoption.
+- Privilege Job `sandtrap-db-privileges-c891a8907b9df8c6-20260822044747` passed using only the controller Secret.
+- Backup `sandtrap_control-20260822T044803Z.dump` passed format validation with SHA-256 `a914ed1adf312fa34d321a469b79f9d09118c462e3b77d11a29ac9fae9d14400`.
+- Restore evidence: `docs/operations/postgres-restore-drills/20260822T044818Z.md`.
+- Focused Go tests, shell syntax, Kubernetes client dry-run, OpenTofu formatting/validation, and repository whitespace checks pass.
 
-**Gate:** do not describe the control plane as matching the current ADR/source boundary until the Secret/Job drift above is closed. Functional DB-backed controller use is already possible on the live baseline. Restore-drill evidence is not required to exit Phase 0.
+Host backup coverage for `/var/lib/rancher/k3s` remains an operator precondition asserted with `--backup-confirmed`; repository automation cannot prove an external backup system is configured.
 
+**Gate:** passed for database use in the local acceptance environment. Do not claim host-level recoverability on another machine until that host's backup coverage is confirmed and its own restore drill succeeds.
 ## Phase 1 — Host and Observability Foundation
 
 **Status:** Acceptance gate passed; optional telemetry hardening paused

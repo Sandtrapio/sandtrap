@@ -37,7 +37,7 @@ The default K3s `local-path` storage class is the v1 persistence mechanism. Do n
 
 ### Automated bootstrap
 
-After OpenTofu, Helm, Docker, and K3s host access are available, run the bootstrap script from the repository root. It performs the namespace bootstrap, secret creation, OpenTofu apply, migration, local controller-image import, and controller deployment in order.
+After OpenTofu, Helm, Docker, and K3s host access are available, run the bootstrap script from the repository root. It performs namespace/operator staging, secret creation, OpenTofu apply, role hardening, checksum migration, controller privilege verification, an initial scheduled-backup proof, local image import, and controller deployment in that order.
 
 ```bash
 scripts/bootstrap-control-plane.sh --backup-confirmed
@@ -108,6 +108,28 @@ scripts/run-postgres-migrations.sh --runner-id "$runner_id"
 ```
 
 The command exits successfully for an already completed matching Job. It retains and reports an incomplete or failed Job instead of replacing its evidence. Inspect failures with the printed `kubectl describe` and `kubectl logs` commands; correct them with a forward migration, producing a new checksum-addressed Job. Do not edit `schema_migrations` or an applied SQL file.
+After migrations, verify the deployed controller credential itself:
+
+```bash
+scripts/verify-postgres-privileges.sh
+```
+
+The command creates a fresh, non-mutating Job on every invocation. It exits
+nonzero if controller DML is missing or if database/schema creation, role
+administration, object ownership, migration-ledger writes, or dangerous table
+privileges are present. Bootstrap stops before controller rollout on failure.
+
+Apply the daily backup schedule and prove one artifact:
+
+```bash
+scripts/run-postgres-backup.sh
+```
+
+The 5 GiB `sandtrap-postgresql-backups` PVC is separate from the live database
+PVC. The daily CronJob retains seven days of custom-format dumps and SHA-256
+sidecars. The command exits only after both `pg_dump` and `pg_restore --list`
+succeed and prints no row data or credentials.
+
 
 ## 4. Build and start the control-plane shell
 
@@ -251,13 +273,30 @@ Metric names and label normalization must be confirmed from `/api/v1/label/__nam
 
 ## 7. Retention, backups, and failure response
 
-- PostgreSQL, Loki, Tempo, and Prometheus use local persistent volumes and retain data for seven days.
-- Verify the host backup process includes K3s persistent-volume data and PostgreSQL data before creating any sandbox.
-- Test restoration on a disposable host. A backup is not accepted until PostgreSQL tables can be queried and Loki, Tempo, and Prometheus can start against the restored volumes.
+Run a disposable restore drill after migrations, after material schema changes,
+and at least as often as the host backup policy requires:
+
+```bash
+scripts/verify-postgres-restore.sh
+```
+
+The drill mounts the newest backup read-only, checks its SHA-256 sidecar,
+restores into a same-major PostgreSQL process backed by `emptyDir`, verifies
+the migration ledger, representative schema objects, foreign keys, indexes, and
+the controller privilege contract, then writes sanitized evidence under
+`docs/operations/postgres-restore-drills/`. It never connects to or modifies
+the live database. Use `--evidence-dir <path>`, `--namespace <name>`, or
+`--timeout <duration>` when the defaults do not fit the target host.
+
+`platform status` reports `kubernetes.postgresql_backup` as degraded when no
+successful labeled backup Job exists or the latest completion is older than 26
+hours. The check is operationally important but not readiness-critical.
+
+- PostgreSQL, Loki, Tempo, and Prometheus use local persistent volumes. The logical database backup schedule retains seven daily artifacts; telemetry retention remains seven days.
+- Verify the host backup process includes `/var/lib/rancher/k3s`, including both live and backup PVCs, before creating any sandbox.
+- A logical restore drill supplements but does not replace a full disposable-host restore of all K3s persistent volumes.
 - If disk pressure occurs, stop new sandbox creation, inspect PVC and host disk consumption, and reduce workload telemetry before expanding disk. Do not delete PostgreSQL data or telemetry directories manually.
-- A single host failure is expected to interrupt POCs and telemetry availability. Restore the host/volumes, then verify K3s, the OpenTofu-managed services, and the controller shell in that order.
-
-
+- A single host failure is expected to interrupt POCs and telemetry availability. Restore the host/volumes, then verify K3s, PostgreSQL, the restore evidence, observability backends, and the controller in that order.
 
 ## 8. What must be completed before platform use
 

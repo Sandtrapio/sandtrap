@@ -2,6 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-08-21
+- Acceptance evidence: local database/recovery gates passed 2026-08-22; live backup-status rollout and restored-controller readiness remain before Accepted
 - Supersedes: the administrator/application-role migration procedure in the initial bootstrap implementation
 - Related: [ADR 0001](0001-single-node-infrastructure-and-telemetry.md)
 
@@ -15,6 +16,9 @@ ADR 0001 selects PostgreSQL as Sandtrap's transactional metadata system of recor
 - Migrations execute imperatively through `kubectl exec` instead of a versioned Kubernetes Job.
 - Host-backup confirmation exists, but repeatable database restore evidence is not recorded.
 
+The bullets above describe the pre-decision baseline. Role separation,
+checksum-ledger adoption, scheduled logical backup, and disposable restore
+evidence are now implemented; remaining acceptance work is tracked above.
 That arrangement is acceptable only as a foundation checkpoint. The controller now performs lifecycle writes on behalf of API clients, so its runtime identity must not be capable of modifying schemas, roles, or databases. Migration execution and recovery must also become repeatable before the platform is described as ready for delegated use.
 
 This ADR is normative: **MUST**, **MUST NOT**, **SHOULD**, and **MAY** describe implementation requirements.
