@@ -14,7 +14,7 @@ This roadmap supersedes the earlier single-stream implementation plan. It makes 
 | Phase 0 — Database Foundation | Complete (operator image import in Go) | Roles, checksum migration, least privilege, scheduled backup, restore drill, and backup-freshness probe are in source. On the Ubuntu host run `go run ./cmd/sandtrap-ops image import` (or `sandtrap-ops bootstrap`) so live `platform status` exposes `kubernetes.postgresql_backup`. |
 | Phase 1 — Host and Observability Foundation | Acceptance gate passed | K3s services are deployed and the bounded smoke test located correlated logs, metrics, and traces. Further telemetry ergonomics are checkpointed on `feature/complete-telemetry` and intentionally paused. |
 | Phase 2 — Control Plane and Sandbox Lifecycle | Complete in repository; host gate proof remains | Lifecycle API/CLI, scoped logs/traces/metrics, and five-minute idle expiry are wired. On the Ubuntu host, run `go run ./cmd/sandtrap-ops image import`, then the gate procedure below. |
-| Phase 3 — Mock Infrastructure Fixtures | In progress, pre-gate development only | The first Sandtrap-owned HTTP/API fixture is implemented with OTLP telemetry and bounded manifests; controller provisioning, isolation validation, digest admission, and teardown remain gated by Phase 2. |
+| Phase 3 — Mock Infrastructure Fixtures | In progress | `http_api_fixture` catalog entry + namespace-neutral bounded manifests landed. Next domain PR: controller digest admission and resource provision/teardown through the Sandtrap resource contract; then a second fixture. |
 | Maintainer mock-image discovery | Not started | Can proceed independently, but catalog admission remains gated by Phase 3 checks. |
 | Post-phase WSL-native checkout relocation | Nearly complete | WSL-native clone is the active Cursor workspace. LF git config and Go validation passed. Archive or delete the Windows tree when no unique files remain; retarget `origin` afterward. |
 
@@ -126,10 +126,11 @@ After importing the rebuilt controller image:
 Own fixtures in-tree under `fixtures/`. Do not wire InfraBuilder (Terraform + Go local-service CLI) into platform bootstrap or Phase 0–2 delivery. Revisit InfraBuilder later only as an optional consumer scaffold once the platform contract is stable.
 
 1. **Complete:** Land the Sandtrap-owned `fixtures/http-api` workload (early constraint ideas drawn from InfraBuilder's sample-app manifests, without copying Terraform state, k3d context, ingress, ArgoCD configuration, `.env.local`, or generated state). Runnable application source is Sandtrap-owned.
-2. **Complete:** Add OTel SDK/exporter configuration and a synthetic request mode to the fixture.
-3. **Partial:** Finish a namespace-neutral, resource-bounded Sandtrap manifest and versioned local image for the first fixture. Immutable digest admission, platform-created quota/NetworkPolicy integration, and deployment through the Sandtrap resource contract remain blocked on the Phase 2 host gate.
-4. Add a second fixture only after the first validates the contract: a dependency emulator or synthetic worker that exercises logs, metrics, traces, and bounded failure behavior.
-5. Record each fixture as a supported catalog resource with inputs, limits, telemetry attributes, lifecycle behavior, and teardown ownership.
+2. **Complete:** Add OTel SDK/exporter configuration and a synthetic request mode to the fixture (same component as the workload).
+3. **Complete (fixture domain):** Namespace-neutral, resource-bounded manifests under `fixtures/http-api/k8s` and versioned local image tag `sandtrap/http-api-fixture:0.1.0`, with machine-readable contract in `fixtures/http-api/catalog.json` (`internal/catalog`).
+4. **Next (controller domain — one PR):** Immutable digest admission, apply Deployment/Service into the platform-created namespace (quota/NetworkPolicy already from sandbox create), `metadata.CreateResource`, and CLI/API to provision/teardown the catalog kind. Keep any controller metrics/tracing for that path in the same PR.
+5. Add a second fixture only after the first validates through the controller contract: a dependency emulator or synthetic worker that exercises logs, metrics, traces, and bounded failure behavior (OTel in the same fixture PR).
+6. Record each additional fixture as a supported catalog resource with inputs, limits, telemetry attributes, lifecycle behavior, and teardown ownership (`catalog.json` per fixture).
 
 **Gate:** the fixture can be provisioned, emit correlated telemetry, be destroyed idempotently, and be recreated from its declared specification.
 

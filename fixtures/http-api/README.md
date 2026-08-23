@@ -43,4 +43,13 @@ kubectl -n "$SANDBOX_NAMESPACE" apply -k fixtures/http-api/k8s
 kubectl -n "$SANDBOX_NAMESPACE" rollout status deployment/sandtrap-http-fixture --timeout=2m
 ```
 
-Direct application is a maintainer development path, not the final resource contract. Digest pinning and controller-owned provisioning/teardown remain required before catalog admission.
+Direct application is a maintainer development path, not the final resource contract.
+
+## Catalog entry
+
+[`catalog.json`](catalog.json) is the finite resource-type contract for this fixture (kind `http_api_fixture`). It records inputs, CPU/memory limits, the OTLP telemetry surface (`fixture.kind`, `fixture.work`, `sandtrap.fixture.*`), lifecycle ownership, and `admission.require_digest=true`.
+
+- **Local maintainer path:** build/import `sandtrap/http-api-fixture:0.1.0` (tag + `imagePullPolicy: Never`) as above.
+- **Controller admission (separate domain):** the controller must rewrite the image to `repository@sha256:…` from `catalog.json` before apply. Leave `image.digest` empty until a content digest is recorded after an immutable build; catalog tests fail admission readiness until then.
+
+Platform-created ResourceQuota / NetworkPolicy and controller-owned provision/teardown are enforced by the control plane, not by these manifests.

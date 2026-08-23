@@ -4,6 +4,7 @@ on:
   push:
     branches: [master, main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   unit:
@@ -28,6 +29,55 @@ jobs:
 
       - name: Run fixture tests
         run: (cd fixtures/http-api && go test ./...)
+
+  # Domain check for fixture/catalog PRs (Phase 3 fixture slice and later fixtures).
+  catalog:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Catalog package tests
+        run: |
+          if [ -d internal/catalog ]; then
+            go test ./internal/catalog/...
+          else
+            echo "internal/catalog not present yet; skipping package tests"
+          fi
+
+      - name: HTTP/API fixture module tests
+        run: (cd fixtures/http-api && go test ./...)
+
+      - name: Catalog entry present for http-api
+        run: |
+          if [ -f fixtures/http-api/catalog.json ]; then
+            python3 -c 'import json,sys; json.load(open("fixtures/http-api/catalog.json")); print("catalog.json OK")'
+          else
+            echo "fixtures/http-api/catalog.json not present yet; skipping"
+          fi
+
+  # Domain check for controller lifecycle / resource-admission PRs.
+  controller:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Controller domain tests
+        run: |
+          go test ./internal/controller/... \
+            ./internal/kubernetes/... \
+            ./internal/controllerclient/... \
+            ./cmd/sandtrap/...
+
+      - name: Controller race tests
+        run: go test -race ./internal/controller/... ./internal/kubernetes/...
 
   postgres-integration:
     runs-on: ubuntu-latest

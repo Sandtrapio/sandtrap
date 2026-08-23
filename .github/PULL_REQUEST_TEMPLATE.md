@@ -18,7 +18,9 @@
 
 ## Test plan
 
+- [ ] CI: `unit`, `catalog`, `controller`, `postgres-integration`
 - [ ] `go test ./...`
+- [ ] Domain focus (as applicable): `go test ./internal/catalog/...` or `go test ./internal/controller/... ./internal/kubernetes/...`
 - [ ] `(cd fixtures/http-api && go test ./...)`
 - [ ] Postgres integration path exercised (or N/A)
 - [ ] Manual / host steps (or N/A): <!-- brief -->

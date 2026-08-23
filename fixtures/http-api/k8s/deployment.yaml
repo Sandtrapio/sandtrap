@@ -24,6 +24,8 @@ spec:
           type: RuntimeDefault
       containers:
         - name: http-api
+          # Local-dev tag only. Controller admission replaces this with
+          # repository@sha256 from fixtures/http-api/catalog.json.
           image: sandtrap/http-api-fixture:0.1.0
           imagePullPolicy: Never
           ports:

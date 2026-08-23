@@ -1,0 +1,62 @@
+{
+  "kind": "http_api_fixture",
+  "version": "0.1.0",
+  "display_name": "HTTP/API mock fixture",
+  "description": "Bounded non-root HTTP API workload that emits correlated OTLP logs, metrics, and traces for sandbox lifecycle and telemetry exercises.",
+  "image": {
+    "repository": "sandtrap/http-api-fixture",
+    "tag": "0.1.0",
+    "digest": ""
+  },
+  "manifests": {
+    "path": "fixtures/http-api/k8s"
+  },
+  "inputs": [
+    {
+      "name": "SYNTHETIC_INTERVAL",
+      "description": "Optional Go duration for continuous successful work emission. Values below 1s are rejected.",
+      "default": "30s",
+      "required": false
+    },
+    {
+      "name": "OTEL_EXPORTER_OTLP_ENDPOINT",
+      "description": "OTLP HTTP collector endpoint. Platform sandbox namespaces inject the in-cluster collector.",
+      "default": "http://otel-collector.sandtrap-system.svc.cluster.local:4318",
+      "required": true
+    }
+  ],
+  "limits": {
+    "cpu_request": "25m",
+    "cpu_limit": "100m",
+    "memory_request": "32Mi",
+    "memory_limit": "96Mi",
+    "replicas": 1
+  },
+  "telemetry": {
+    "origin": "sandbox",
+    "resource_attributes": [
+      "service.name",
+      "service.version",
+      "fixture.kind",
+      "actor.type"
+    ],
+    "spans": [
+      "fixture.work"
+    ],
+    "metrics": [
+      "sandtrap.fixture.requests",
+      "sandtrap.fixture.request.duration"
+    ],
+    "logs": [
+      "fixture request completed"
+    ]
+  },
+  "lifecycle": {
+    "provisioner": "controller",
+    "teardown": "namespace_delete",
+    "ownership": "platform"
+  },
+  "admission": {
+    "require_digest": true
+  }
+}

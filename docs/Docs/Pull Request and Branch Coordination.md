@@ -54,9 +54,11 @@ Workflow: `.github/workflows/test.yml`
 Required status checks to configure on `master`:
 
 - `unit`
+- `catalog` — fixture / `internal/catalog` domain
+- `controller` — controller / Kubernetes / CLI domain
 - `postgres-integration`
 
-Job names are the check names GitHub shows. Renaming jobs breaks the protection rule until you update Settings.
+Job names are the check names GitHub shows. Renaming jobs breaks the protection rule until you update Settings. Domain jobs always run so stacked PRs each get a named check (catalog-focused PRs still run `controller`, and vice versa; failures stay visible).
 
 ## Maintainer checklist before merging
 
@@ -111,7 +113,7 @@ Leave “Allow suggestions from Copilot / Allow auto-merge” only if those cont
   - Dismiss stale pull request approvals when new commits are pushed: On if you use approvals later
 - Require status checks to pass before merging: **On**
   - Require branches to be up to date before merging: **On**
-  - Status checks to add: `unit`, `postgres-integration`
+  - Status checks to add: `unit`, `catalog`, `controller`, `postgres-integration`
     - Tip: open any PR once so the checks appear in the search box, then add them here
 - Require conversation resolution before merging: **On**
 - Do not allow bypassing the above settings: On if you want no admin bypass (solo maintainers often leave bypass available for emergencies)

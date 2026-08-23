@@ -280,13 +280,14 @@ go run ./cmd/sandtrap-ops postgres migrate --runner-id "$runner_id"
 
 ## Fixtures
 
-`fixtures/http-api` is the Phase 3 mock workload: `/healthz`, `/readyz`, successful or failing `/api/work`, optional synthetic traffic, and correlated OTLP logs, metrics, and traces.
+`fixtures/http-api` is the Phase 3 mock workload: `/healthz`, `/readyz`, successful or failing `/api/work`, optional synthetic traffic, and correlated OTLP logs, metrics, and traces. The finite resource-type contract lives in [`fixtures/http-api/catalog.json`](fixtures/http-api/catalog.json); `internal/catalog` loads and validates entries (`LoadFile`, `ReadyForAdmission`, `AdmittedImageRef`).
 
 ```bash
 docker build -t sandtrap/http-api-fixture:0.1.0 fixtures/http-api
+go test ./internal/catalog/...
 ```
 
-HTTP/environment contracts and the maintainer-only K3s import procedure: [fixtures/http-api/README.md](fixtures/http-api/README.md). Controller-owned deployment and immutable digest admission remain pending.
+HTTP/environment contracts and the maintainer-only K3s import procedure: [fixtures/http-api/README.md](fixtures/http-api/README.md). Controller-owned deployment and immutable digest admission are the next controller-domain change.
 
 ---
 
