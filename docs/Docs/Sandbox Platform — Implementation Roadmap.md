@@ -215,3 +215,5 @@ Retire Bash ops shims (ADR 0003 Phase 6)
 ```
 
 Cross-cutting: all new maintainer automation lands in Go (`sandtrap-ops`) with tests—not Bash. The database track remains first for ownership, idempotency, lifecycle history, and telemetry authorization. InfraBuilder stays last and consumer-scoped.
+
+**Deferred (not sequenced):** agent-accessible external k3s lab for Cloud Agent testing — see [Agent-Accessible K3s Test Environment — Plan](Agent-Accessible%20K3s%20Test%20Environment%20%E2%80%94%20Plan.md). Host gates stay on the dedicated Ubuntu + K3s machine until that plan is un-tabled.
