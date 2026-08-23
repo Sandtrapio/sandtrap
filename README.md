@@ -6,7 +6,7 @@ Sandtrap is the first implementation of the Sandbox Platform: a single-node K3s 
 
 **Local development:** Ubuntu WSL with a checkout on the Linux filesystem (for example `~/projects/sandtrap`), not `/mnt/c/...`. Docker Desktop WSL integration is the usual Docker path.
 
-Primary design sources: [PRD](docs/Docs/Sandbox%20Platform%20%E2%80%94%20Product%20Requirements%20Document.md), [ADR 0001](docs/Docs/adr/0001-single-node-infrastructure-and-telemetry.md), [ADR 0002](docs/Docs/adr/0002-postgresql-delivery-access-migrations-and-recovery.md).
+Primary design sources: [PRD](docs/Docs/Sandbox%20Platform%20%E2%80%94%20Product%20Requirements%20Document.md), [ADR 0001](docs/Docs/adr/0001-single-node-infrastructure-and-telemetry.md), [ADR 0002](docs/Docs/adr/0002-postgresql-delivery-access-migrations-and-recovery.md), [ADR 0003](docs/Docs/adr/0003-migrate-ops-scripts-to-go.md) (Go maintainer ops standard).
 
 ---
 
@@ -331,7 +331,9 @@ Image, migration, privilege, backup, and restore commands preserve
 `--image`. Migration requires `--runner-id`. Image import also accepts
 `--skip-build` and `--skip-deploy`; restore accepts `--evidence-dir`; bootstrap
 accepts `--backup-confirmed`, `--yes`, and `--skip-controller`. The legacy
-`scripts/*.sh` entrypoints remain thin forwarding shims during the transition.
+`scripts/*.sh` entrypoints remain thin forwarding shims during the transition
+(ADR 0003 Phase 6 will delete them). Prefer `go run ./cmd/sandtrap-ops …`
+everywhere; do not add new Bash maintainer logic.
 
 ### Maintainer operation packages
 
@@ -412,3 +414,4 @@ The controller ServiceAccount needs namespace, ServiceAccount, ResourceQuota, an
 | [Implementation Roadmap](docs/Docs/Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md) | Phase status and remaining gates |
 | [ADR 0001](docs/Docs/adr/0001-single-node-infrastructure-and-telemetry.md) | Single-node infra and telemetry decisions |
 | [ADR 0002](docs/Docs/adr/0002-postgresql-delivery-access-migrations-and-recovery.md) | PostgreSQL delivery, roles, migrations, recovery |
+| [ADR 0003](docs/Docs/adr/0003-migrate-ops-scripts-to-go.md) | Go maintainer ops standard (`sandtrap-ops`) |

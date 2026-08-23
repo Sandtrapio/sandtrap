@@ -2,18 +2,21 @@
 
 This roadmap supersedes the earlier single-stream implementation plan. It makes the database a prerequisite workstream, builds the platform foundation with Sandtrap-owned OpenTofu/Helm and fixtures, and records the maintainer-owned mock-app image discovery task. InfraBuilder remains a later, consumer-facing scaffolding option—not a dependency for bringing the platform itself up.
 
+**Engineering standard:** first-party maintainer operations are implemented in Go (`cmd/sandtrap-ops`, `internal/ops/...`) with injectable runners and coverage gates. Bash under `scripts/` is limited to thin compatibility shims that `exec` the Go CLI. New host/bootstrap/Job automation MUST NOT be added as shell logic—see [ADR 0003](adr/0003-migrate-ops-scripts-to-go.md).
+
 ## Progress Snapshot
 
 **Updated:** 2026-08-23
 
 | Workstream | Status | Evidence / next action |
 | --- | --- | --- |
-| Phase 0 — Database Foundation | Complete (operator import script landed) | Roles, checksum migration, least privilege, scheduled backup, restore drill, and backup-freshness probe are in source. Backup Jobs now carry the probe selector label. On the Ubuntu host run `go run ./cmd/sandtrap-ops image import` (or full bootstrap) so live `platform status` exposes `kubernetes.postgresql_backup`. |
+| Maintainer ops in Go (ADR 0003) | Complete except shim retirement | `sandtrap-ops` covers host, secrets, image, postgres, and bootstrap with package tests and CI coverage/race gates. `scripts/*.sh` are forwarding shims only—delete them once no call sites remain (ADR 0003 Phase 6). |
+| Phase 0 — Database Foundation | Complete (operator image import in Go) | Roles, checksum migration, least privilege, scheduled backup, restore drill, and backup-freshness probe are in source. On the Ubuntu host run `go run ./cmd/sandtrap-ops image import` (or `sandtrap-ops bootstrap`) so live `platform status` exposes `kubernetes.postgresql_backup`. |
 | Phase 1 — Host and Observability Foundation | Acceptance gate passed | K3s services are deployed and the bounded smoke test located correlated logs, metrics, and traces. Further telemetry ergonomics are checkpointed on `feature/complete-telemetry` and intentionally paused. |
-| Phase 2 — Control Plane and Sandbox Lifecycle | In progress | CLI create/inspect/list/destroy and scoped logs/traces/metrics queries are wired to the controller API. `ExpireIdle` exists but is not scheduled every five minutes. |
+| Phase 2 — Control Plane and Sandbox Lifecycle | In progress | CLI create/inspect/list/destroy and scoped logs/traces/metrics queries are wired. Idle-expiry scheduler and descriptive Phase 2 execution plan land via follow-on PR; host gate still uses `sandtrap-ops image import` after controller changes. |
 | Phase 3 — Mock Infrastructure Fixtures | In progress, pre-gate development only | The first Sandtrap-owned HTTP/API fixture is implemented with OTLP telemetry and bounded manifests; controller provisioning, isolation validation, digest admission, and teardown remain gated by Phase 2. |
 | Maintainer mock-image discovery | Not started | Can proceed independently, but catalog admission remains gated by Phase 3 checks. |
-| Post-phase WSL-native checkout relocation | Nearly complete | WSL-native clone is the active Cursor workspace. LF git config and Go/shell validation passed. Archive or delete the Windows tree when no unique files remain; retarget `origin` afterward. |
+| Post-phase WSL-native checkout relocation | Nearly complete | WSL-native clone is the active Cursor workspace. LF git config and Go validation passed. Archive or delete the Windows tree when no unique files remain; retarget `origin` afterward. |
 
 ## Phase 0 — Database Foundation (blocker)
 
@@ -36,7 +39,7 @@ This roadmap supersedes the earlier single-stream implementation plan. It makes 
 - Privilege Job `sandtrap-db-privileges-c891a8907b9df8c6-20260822044747` passed using only the controller Secret.
 - Backup `sandtrap_control-20260822T044803Z.dump` passed format validation with SHA-256 `a914ed1adf312fa34d321a469b79f9d09118c462e3b77d11a29ac9fae9d14400`.
 - Restore evidence: `docs/operations/postgres-restore-drills/20260822T044818Z.md`.
-- Focused Go tests, shell syntax, Kubernetes client dry-run, OpenTofu formatting/validation, and repository whitespace checks pass.
+- Focused Go tests (including `internal/ops` / `sandtrap-ops` coverage), Kubernetes client dry-run, OpenTofu formatting/validation, and repository whitespace checks pass.
 
 Host backup coverage for `/var/lib/rancher/k3s` remains an operator precondition asserted with `--backup-confirmed`; repository automation cannot prove an external backup system is configured.
 
@@ -111,12 +114,38 @@ Select only images that run without privileged mode, do not require production c
 3. **Complete:** Inventoried ignored local-only state. Copied `.obsidian/` into the WSL clone. Skipped regenerable caches (`.gocache`, `.gomodcache`, `.tmp`). No secrets or kube/tofu notes required migration.
 4. **Complete:** Retired the Windows path as the active workspace. Maintainer tooling runs from `/home/bulme/projects/sandtrap`; Cursor is open against the WSL tree.
 5. **Complete:** LF contract on the WSL clone: `core.autocrlf=false`, `core.eol=lf`, `core.filemode=true`.
-6. **Complete (partial OpenTofu):** From `/home/bulme/projects/sandtrap`: clean `git status`, LF working tree, `git diff --check`, shell syntax, `gofmt`, and `go test ./...` passed with Go 1.24.13. OpenTofu `fmt -check` is available; `tofu validate` still needs a provider init in this clone (`tofu init` under `infra/`).
+6. **Complete (partial OpenTofu):** From `/home/bulme/projects/sandtrap`: clean `git status`, LF working tree, `git diff --check`, `gofmt`, and `go test ./...` passed with Go 1.24.13. OpenTofu `fmt -check` is available; `tofu validate` still needs a provider init in this clone (`tofu init` under `infra/`).
 7. **Deferred:** Archive or delete `C:\Users\bulme\Projects\sandtrap` only after Cursor is opened on the WSL path and no unique Windows-only files remain.
 
 **Note:** The WSL clone's `origin` currently points at `/mnt/c/Users/bulme/Projects/sandtrap`. After the Windows tree is retired, retarget `origin` to the real hosting remote (or leave it unset until one exists).
 
 **Gate:** Linux-targeted maintainer commands run from a WSL-native path with no DrvFS cross-filesystem warnings. Windows remains optional for editing only through the WSL path.
+
+## Engineering standard — Go maintainer operations
+
+**Status:** Accepted practice ([ADR 0003](adr/0003-migrate-ops-scripts-to-go.md)). Migration Phases 0–5 are landed; Phase 6 (delete Bash shims) remains.
+
+**Why:** Bash maintainer scripts are historically hard to unit-test (heavy shell-outs, host/cluster mutation, inline checksum/templating contracts). Product surfaces were already Go with injectable runners. Ops now matches that model so CI can enforce coverage and race checks on bring-up logic.
+
+**How to execute new work:**
+
+1. Put new maintainer behavior in `internal/ops/<area>/` with a `commandRunner` (and narrow host readers) so unit tests assert argv sequences and payloads without a live cluster.
+2. Expose it from `cmd/sandtrap-ops` with stable flags/exit codes; document the command in README in the same change (`document-new-interfaces`).
+3. Prefer `go run ./cmd/sandtrap-ops …` in runbooks and agent instructions. Do not grow `scripts/*.sh` beyond a one-line `exec` shim—and do not add new shims for net-new commands.
+4. Meet ADR 0003 coverage thresholds (`internal/ops` ≥ 80%, `cmd/sandtrap-ops` ≥ 70%) and keep `go test -race` green for those packages.
+5. Keep third-party installers under `infra/` and skill scaffolding scripts out of scope; they are not Sandtrap maintainer logic.
+
+**Operator map (authoritative):**
+
+| Operation | Command |
+| --- | --- |
+| Host preflight / K3s / WSL mount fix | `sandtrap-ops host preflight` · `install-k3s` · `ensure-wsl-docker-mount` |
+| Password generation | `sandtrap-ops secrets gen-password` |
+| Controller image import/rollout | `sandtrap-ops image import` |
+| Migrations / privileges / backup / restore drill | `sandtrap-ops postgres …` |
+| Full foundation bring-up | `sandtrap-ops bootstrap --backup-confirmed` |
+
+**Remaining:** retire `scripts/*.sh` shims (ADR 0003 Phase 6) once docs and automation reference only Go; grep the tree for stale `scripts/*.sh` maintainer paths before deleting.
 
 ## Sequencing Summary
 
@@ -133,7 +162,9 @@ Curated mock-app image catalog
         ↓
 WSL-native checkout relocation
         ↓
+Retire Bash ops shims (ADR 0003 Phase 6)
+        ↓
 (optional later) InfraBuilder as consumer scaffolding
 ```
 
-The database track is intentionally first: it is the prerequisite for reliable ownership, idempotency, lifecycle history, telemetry authorization, and a future CMDB projection. InfraBuilder is intentionally last and consumer-scoped so foundation work does not depend on its Terraform/Go tooling.
+Cross-cutting: all new maintainer automation lands in Go (`sandtrap-ops`) with tests—not Bash. The database track remains first for ownership, idempotency, lifecycle history, and telemetry authorization. InfraBuilder stays last and consumer-scoped.

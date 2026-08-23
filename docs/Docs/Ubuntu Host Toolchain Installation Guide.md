@@ -166,6 +166,6 @@ Use the normal non-root WSL user for Linux-targeted commands. Prefer native Linu
 
 ## Notes for the actual platform host
 
-- WSL is useful for validating scripts. The production-like Sandbox Platform target remains a dedicated Ubuntu 24.04 host, not a laptop WSL instance.
+- WSL is useful for validating `sandtrap-ops` and Go tests. The production-like Sandbox Platform target remains a dedicated Ubuntu 24.04 host, not a laptop WSL instance.
 - K3s provides `kubectl` after its installation. Do not install a separate client unless you need one before K3s is present.
 - The deployment downloads Helm charts and container images. An air-gapped/private-registry deployment requires a separate image and chart mirroring plan.
