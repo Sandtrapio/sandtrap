@@ -22,8 +22,9 @@ Pick the path that matches what you are doing:
 | Exercise telemetry with the mock HTTP workload | [Fixtures](#fixtures) |
 | Diagnose Docker, WSL, or Kubernetes locally | [Environment diagnostics](#environment-diagnostics) |
 | Look up roles, adapters, or command contracts | [Reference](#reference) |
+| Coordinate parallel PRs / branch protection | [PR and branch coordination](docs/Docs/Pull%20Request%20and%20Branch%20Coordination.md) |
 
-Day-to-day maintainers: after the host is installed, use the [Maintainer Runbook](docs/Docs/Maintainer%20Runbook%20%E2%80%94%20Control%20Plane%20and%20Telemetry.md). Phased status lives in the [Implementation Roadmap](docs/Docs/Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md).
+Day-to-day maintainers: after the host is installed, use the [Maintainer Runbook](docs/Docs/Maintainer%20Runbook%20%E2%80%94%20Control%20Plane%20and%20Telemetry.md). Phased status lives in the [Implementation Roadmap](docs/Docs/Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md). Parallel PR and GitHub Settings guidance: [PR and branch coordination](docs/Docs/Pull%20Request%20and%20Branch%20Coordination.md).
 
 ---
 
@@ -352,6 +353,7 @@ The controller ServiceAccount needs namespace, ServiceAccount, ResourceQuota, an
 | [Ubuntu Host Toolchain Installation Guide](docs/Docs/Ubuntu%20Host%20Toolchain%20Installation%20Guide.md) | First-time tool install on Ubuntu / WSL |
 | [infra/README.md](infra/README.md) | OpenTofu init, PostgreSQL-only spin-up, destroy |
 | [Maintainer Runbook](docs/Docs/Maintainer%20Runbook%20%E2%80%94%20Control%20Plane%20and%20Telemetry.md) | Host ops, secrets, backups, telemetry queries |
+| [PR and branch coordination](docs/Docs/Pull%20Request%20and%20Branch%20Coordination.md) | Parallel PRs, labels, branch protection Settings |
 | [Implementation Roadmap](docs/Docs/Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md) | Phase status and remaining gates |
 | [ADR 0001](docs/Docs/adr/0001-single-node-infrastructure-and-telemetry.md) | Single-node infra and telemetry decisions |
 | [ADR 0002](docs/Docs/adr/0002-postgresql-delivery-access-migrations-and-recovery.md) | PostgreSQL delivery, roles, migrations, recovery |
