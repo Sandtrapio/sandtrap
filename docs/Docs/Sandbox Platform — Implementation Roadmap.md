@@ -4,13 +4,13 @@ This roadmap supersedes the earlier single-stream implementation plan. It makes 
 
 ## Progress Snapshot
 
-**Updated:** 2026-08-22
+**Updated:** 2026-08-23
 
 | Workstream | Status | Evidence / next action |
 | --- | --- | --- |
 | Phase 0 — Database Foundation | Acceptance gates passed; status-probe rollout pending privileged image import | Roles, checksum migration, least privilege, scheduled backup, and disposable restore passed locally on 2026-08-22. Rebuild/import the controller image with host sudo to expose backup freshness in live `platform status`. |
 | Phase 1 — Host and Observability Foundation | Acceptance gate passed | K3s services are deployed and the bounded smoke test located correlated logs, metrics, and traces. Further telemetry ergonomics are checkpointed on `feature/complete-telemetry` and intentionally paused. |
-| Phase 2 — Control Plane and Sandbox Lifecycle | In progress | CLI create/inspect/list/destroy and scoped logs query are wired to the controller API. Expiry controller and traces/metrics query adapters remain. |
+| Phase 2 — Control Plane and Sandbox Lifecycle | In progress | CLI create/inspect/list/destroy and scoped logs query are wired to the controller API. `ExpireIdle` exists but is not scheduled every five minutes; traces/metrics query adapters remain. |
 | Phase 3 — Mock Infrastructure Fixtures | In progress, pre-gate development only | The first Sandtrap-owned HTTP/API fixture is implemented with OTLP telemetry and bounded manifests; controller provisioning, isolation validation, digest admission, and teardown remain gated by Phase 2. |
 | Maintainer mock-image discovery | Not started | Can proceed independently, but catalog admission remains gated by Phase 3 checks. |
 | Post-phase WSL-native checkout relocation | Nearly complete | WSL-native clone is the active Cursor workspace. LF git config and Go/shell validation passed. Archive or delete the Windows tree when no unique files remain; retarget `origin` afterward. |
@@ -63,7 +63,7 @@ Host backup coverage for `/var/lib/rancher/k3s` remains an operator precondition
 1. **Complete:** Implement PostgreSQL repository adapters for sandbox, resource, lifecycle-operation, event, and telemetry-reference records.
 2. **Complete:** Implement Kubernetes adapters that create and delete a namespace, service account, resource quota, default-deny policy, and required telemetry/DNS egress rules per sandbox.
 3. **Complete:** Wire CLI commands to the controller API: create, inspect, list, destroy, and scoped telemetry query (logs via Loki; traces/metrics adapters still pending under item 5).
-4. Run the expiry controller every five minutes. It must claim an idempotent expiry operation, delete namespace-owned resources, record the lifecycle event, and preserve metadata/telemetry for seven days.
+4. **Partial:** `ExpireIdle` claims an idempotent expiry, deletes the namespace, and records teardown in repository/unit tests, but the controller process does not yet run it every five minutes. Wire the five-minute scheduler and prove idle teardown retains metadata/telemetry for seven days.
 5. Restrict direct Loki, Tempo, and Prometheus access to maintainers; finish traces/metrics query adapters so only metadata-authorized, sandbox-scoped queries go through the CLI.
 
 **Gate:** two owners can create isolated sandboxes, cannot retrieve each other’s telemetry, and one idle sandbox tears down without deleting its retained record.

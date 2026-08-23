@@ -1,4 +1,6 @@
-# Sandbox Platform — PRD
+# Sandbox Platform — PRD (early draft)
+
+**Superseded as the working product brief.** Use [Sandbox Platform — Product Requirements Document](Sandbox%20Platform%20%E2%80%94%20Product%20Requirements%20Document.md) for product intent and [Sandbox Platform — Implementation Roadmap](Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md) for phased status. This note is retained only as early philosophy scratch; decisions such as PostgreSQL (not Supabase) and OpenTofu/Helm on single-node K3s are recorded in ADR 0001 / ADR 0002.
 
 ## 1. Core Philosophy & Scope
 

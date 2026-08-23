@@ -1,8 +1,8 @@
 # Maintainer Runbook — Control Plane and Telemetry
 
-This runbook operates the initial, single-node Sandbox Platform described in [ADR 0001](adr/0001-single-node-infrastructure-and-telemetry.md). The proposed [ADR 0002](adr/0002-postgresql-delivery-access-migrations-and-recovery.md) guides the implemented database-role boundary and the remaining migration/backup hardening. It targets a dedicated Ubuntu 24.04 host with K3s, local persistent storage, and an existing host-level backup process. Install host prerequisites first using [Ubuntu Host Toolchain Installation Guide](Ubuntu%20Host%20Toolchain%20Installation%20Guide.md).
+This runbook operates the initial, single-node Sandbox Platform described in [ADR 0001](adr/0001-single-node-infrastructure-and-telemetry.md). [ADR 0002](adr/0002-postgresql-delivery-access-migrations-and-recovery.md) remains Proposed until the live backup-status controller image is imported; its role, migration, backup, and restore requirements are already implemented. Phased status and remaining gates live in the [Implementation Roadmap](Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md). Install host prerequisites first using [Ubuntu Host Toolchain Installation Guide](Ubuntu%20Host%20Toolchain%20Installation%20Guide.md).
 
-> The Go controller now wires PostgreSQL metadata and Kubernetes namespace-lifecycle adapters into maintainer-only create, inspect, list, and destroy HTTP endpoints. The `sandtrap` CLI still validates sandbox commands without calling those endpoints, and expiry scheduling and scoped backend query proxying remain pending. Use the direct telemetry procedures below until those later steps are implemented.
+> The controller and `sandtrap` CLI expose maintainer-only create, inspect, list, destroy, and ownership-scoped log queries. Expiry still needs a five-minute scheduler in the controller process, and traces/metrics query adapters are not wired yet—use the direct Tempo/Prometheus procedures below for those signals. Catalog provisioning of fixtures remains Phase 3 work gated by the Phase 2 gate.
 
 
 
@@ -166,15 +166,18 @@ The default controller URL is `http://127.0.0.1:8080`. Override it with `--contr
 
 Prometheus scrapes `/metrics` and evaluates the `sandtrap-platform` rules. Alertmanager is intentionally disabled, so inspect active alerts through the maintainer-only Prometheus UI/API until external routing is introduced.
 
-The controller has PostgreSQL repository and Kubernetes namespace lifecycle adapters. It is not feature-complete until CLI lifecycle calls, expiry scheduling, catalog provisioning, and scoped telemetry queries are implemented.
+The controller has PostgreSQL repository and Kubernetes namespace lifecycle adapters, CLI-backed create/inspect/list/destroy, and Loki-backed log queries. Remaining before the Phase 2 gate: schedule idle expiry every five minutes, finish traces/metrics query adapters, and keep direct backend access maintainer-only. Catalog provisioning is Phase 3.
 
-Build and inspect the maintainer CLI locally:
+Build and exercise the maintainer CLI locally (with the controller port-forward from above):
 
 ```bash
 go test ./...
 go run ./cmd/sandtrap --help
+go run ./cmd/sandtrap sandbox create --id sbx-example --idempotency-key create-sbx-example-1
+go run ./cmd/sandtrap sandbox list
 go run ./cmd/sandtrap telemetry query \
   --sandbox sbx-example --signal logs --query '{service_name="example"}'
+go run ./cmd/sandtrap sandbox destroy --id sbx-example --idempotency-key destroy-sbx-example-1
 ```
 
 `telemetry query` calls `POST /api/v1/sandboxes/{id}/telemetry/query`. The controller checks ownership, injects the platform sandbox filter, and executes Loki queries when `LOKI_URL` is reachable from the controller. Traces and metrics still return not-configured until those adapters land; maintainers can keep using the direct backend procedures below for those signals.
@@ -300,13 +303,13 @@ hours. The check is operationally important but not readiness-critical.
 
 ## 8. What must be completed before platform use
 
-The following items are intentionally outside the current scaffold and are required before delegating sandbox access beyond a platform maintainer:
+Aligned with the [Implementation Roadmap](Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md). Already done for local acceptance: database roles/migrations/backup/restore (Phase 0 gates), host observability smoke (Phase 1), CLI lifecycle + Loki log query, and PostgreSQL/Kubernetes adapters. Remaining before delegating sandbox access beyond a platform maintainer:
 
-1. Implement PostgreSQL repository and Kubernetes namespace adapters for the Go controller.
-2. Implement real CLI calls for lifecycle operations and backend telemetry queries.
-3. Add the sandbox workload catalog through the controller. Namespace quotas, default-deny policies, and DNS/OTLP egress allow-lists are implemented by the lifecycle adapter.
-4. Add controller database-secret provisioning and migration automation.
-5. Validate Helm values and full OpenTofu apply on the dedicated Ubuntu host.
-6. Test backup and restoration of every local persistent volume.
+1. Import the rebuilt controller image into local K3s so live `platform status` exposes backup freshness (Phase 0 rollout remainder; requires host sudo for containerd).
+2. Schedule the idle-expiry reconciler every five minutes so claimed expiries delete namespace-owned resources, record the lifecycle event, and retain metadata/telemetry for seven days (Phase 2).
+3. Finish ownership-scoped traces and metrics query adapters; keep Loki, Tempo, and Prometheus direct access maintainer-only (Phase 2).
+4. Pass the Phase 2 gate: two owners create isolated sandboxes, cannot retrieve each other’s telemetry, and one idle sandbox tears down without deleting its retained record.
+5. Complete Phase 3 fixture admission: immutable digest, controller-owned provisioning/teardown, and catalog recording for `fixtures/http-api` (then optionally a second fixture).
+6. On each dedicated host: confirm `/var/lib/rancher/k3s` backup coverage and run that host’s own restore drill before claiming recoverability there.
 
-Until then, this is a maintainer-operated infrastructure foundation—not a self-service sandbox platform.
+Until the Phase 2 gate passes, this remains a maintainer-operated foundation—not a self-service sandbox platform.

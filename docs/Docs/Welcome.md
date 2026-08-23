@@ -1,5 +1,14 @@
-This is your new *vault*.
+# Sandtrap docs vault
 
-Make a note of something, [[create a link]], or try [the Importer](https://help.obsidian.md/Plugins/Importer)!
+Plan of record for remaining work: [[Sandbox Platform — Implementation Roadmap]].
 
-When you're ready, delete this note and make the vault your own.
+| Document | Role |
+| --- | --- |
+| [[Sandbox Platform — Implementation Roadmap]] | Phased status, gates, and outstanding work |
+| [[Sandbox Platform — Product Requirements Document]] | Product intent and success criteria |
+| [[Maintainer Runbook — Control Plane and Telemetry]] | Host bring-up, backups, telemetry ops |
+| [[Ubuntu Host Toolchain Installation Guide]] | Tool install on Ubuntu / WSL |
+| [[adr/0001-single-node-infrastructure-and-telemetry]] | Single-node infra and telemetry ADR |
+| [[adr/0002-postgresql-delivery-access-migrations-and-recovery]] | PostgreSQL delivery, roles, recovery ADR |
+
+The short [[sandbox-platform-prd]] note is an early draft and is superseded by the full PRD plus roadmap.
