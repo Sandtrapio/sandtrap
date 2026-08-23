@@ -203,6 +203,13 @@ The migration is complete when:
 
 Phase 6 retires shims only. Until the following are proven on a dedicated Ubuntu + K3s host, do not treat the Go ops migration as fully operator-accepted:
 
+**Still required on the Ubuntu + K3s host**
+
+1. `sandtrap-ops bootstrap --backup-confirmed` (or staged equivalent)
+2. Checksum migration + privilege Jobs
+3. Backup freshness + restore drill
+4. Phase 2 and Phase 3 fixture gates
+
 | Contract | How to verify |
 | --- | --- |
 | Full bootstrap post-conditions | `go run ./cmd/sandtrap-ops bootstrap --backup-confirmed` (or staged host/image/postgres commands) on a disposable host |
@@ -212,4 +219,4 @@ Phase 6 retires shims only. Until the following are proven on a dedicated Ubuntu
 | Phase 2 lifecycle gate | Two-owner isolation + idle expiry per Implementation Roadmap |
 | Phase 3 fixture gates | `fixture prepare` → provision → telemetry → teardown for `http_api_fixture`, then `dependency_emulator` |
 
-Unit tests and CI coverage are necessary but not sufficient for these contracts.
+Unit tests and CI coverage are necessary but not sufficient for these contracts. Canonical tracking lives in the [Implementation Roadmap](../Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md#still-required-on-the-ubuntu--k3s-host).

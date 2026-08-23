@@ -18,6 +18,15 @@ This roadmap supersedes the earlier single-stream implementation plan. It makes 
 | Maintainer mock-image discovery | Not started | Can proceed independently, but catalog admission remains gated by Phase 3 checks. |
 | Post-phase WSL-native checkout relocation | Nearly complete | WSL-native clone is the active Cursor workspace. LF git config and Go validation passed. Archive or delete the Windows tree when no unique files remain; retarget `origin` afterward. |
 
+### Still required on the Ubuntu + K3s host
+
+1. `sandtrap-ops bootstrap --backup-confirmed` (or staged equivalent)
+2. Checksum migration + privilege Jobs
+3. Backup freshness + restore drill
+4. Phase 2 and Phase 3 fixture gates
+
+Detail and status tracking: [Ops host contract verification](#ops-host-contract-verification-still-required).
+
 ## Phase 0 — Database Foundation (blocker)
 
 **Status:** Complete in repository. Local database/recovery gates passed 2026-08-22; backup Job labels and `go run ./cmd/sandtrap-ops image import` close the live freshness rollout path. On each host, run the import command (or bootstrap) after pulling this revision so the running controller includes the probe.
@@ -195,7 +204,16 @@ Select only images that run without privileged mode, do not require production c
 
 ### Ops host contract verification (still required)
 
-Deleting Bash shims does **not** close operator acceptance. CI unit/coverage tests fake runners; the following contracts must still be proven on a dedicated Ubuntu + K3s host:
+Deleting Bash shims does **not** close operator acceptance. CI unit/coverage tests fake runners; the following must still be proven on a dedicated Ubuntu + K3s host:
+
+**Still required on the Ubuntu + K3s host**
+
+1. `sandtrap-ops bootstrap --backup-confirmed` (or staged equivalent)
+2. Checksum migration + privilege Jobs
+3. Backup freshness + restore drill
+4. Phase 2 and Phase 3 fixture gates
+
+Expanded tracking:
 
 | # | Contract | Command / procedure | Status |
 | --- | --- | --- | --- |
