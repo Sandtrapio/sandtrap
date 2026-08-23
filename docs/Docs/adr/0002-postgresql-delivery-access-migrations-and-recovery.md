@@ -2,7 +2,7 @@
 
 - Status: Accepted for v1 single-node delivery
 - Date: 2026-08-21
-- Acceptance evidence: local database/recovery gates passed 2026-08-22; backup Job selector labels and `scripts/import-controller-image.sh` complete the live backup-status rollout path (2026-08-23)
+- Acceptance evidence: local database/recovery gates passed 2026-08-22; backup Job selector labels and `go run ./cmd/sandtrap-ops image import` complete the live backup-status rollout path (2026-08-23)
 - Supersedes: the administrator/application-role migration procedure in the initial bootstrap implementation
 - Related: [ADR 0001](0001-single-node-infrastructure-and-telemetry.md)
 
@@ -82,7 +82,7 @@ Migration and controller credentials MUST be independent Kubernetes Secrets crea
 - The controller Deployment MUST never receive the migration or bootstrap credential.
 - Migration pods MUST never receive the controller credential.
 - Passwords and database URLs MUST NOT appear in command arguments, checked-in files, generated `*.tfvars`, OpenTofu plan/state, logs, events, status APIs, or lifecycle error messages.
-- Secret values SHOULD be generated with `scripts/gen-password.sh` or an equivalent cryptographically secure generator and passed without shell-history exposure.
+- Secret values SHOULD be generated with `go run ./cmd/sandtrap-ops secrets gen-password` (or the `scripts/gen-password.sh` shim) or an equivalent cryptographically secure generator and passed without shell-history exposure.
 - Secret manifests containing values MUST NOT be written to the repository or a general-purpose temporary directory.
 
 Credential rotation MUST support overlap: create or update the database role password, update the matching Kubernetes Secret, roll the consumer, verify connectivity, and only then invalidate the prior credential. Controller and migration credentials MUST rotate independently.

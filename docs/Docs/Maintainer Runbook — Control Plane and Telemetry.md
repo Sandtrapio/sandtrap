@@ -14,11 +14,11 @@ Copy this repository to the host, then run:
 
 ```bash
 cd /path/to/sandtrap
-sudo scripts/preflight.sh
-sudo scripts/install-k3s.sh
+sudo go run ./cmd/sandtrap-ops host preflight
+sudo go run ./cmd/sandtrap-ops host install-k3s
 ```
 
-Run the commands as a non-root Ubuntu user with `sudo`, or as root. The bootstrap script supports both modes; a minimal Ubuntu image that has neither root access nor `sudo` cannot install K3s.
+Run the commands as a non-root Ubuntu user with `sudo`, or as root. Bootstrap supports both modes; a minimal Ubuntu image that has neither root access nor `sudo` cannot install K3s. Legacy `scripts/*.sh` paths remain thin shims to `sandtrap-ops`.
 
 Install OpenTofu, Helm, Docker or Podman, and PostgreSQL client tools on the host. Add platform maintainers to the `k3s` group, then start a new shell so they can read `/etc/rancher/k3s/k3s.yaml`.
 
@@ -37,13 +37,13 @@ The default K3s `local-path` storage class is the v1 persistence mechanism. Do n
 
 ### Automated bootstrap
 
-After OpenTofu, Helm, Docker, and K3s host access are available, run the bootstrap script from the repository root. It performs namespace/operator staging, secret creation, OpenTofu apply, role hardening, checksum migration, controller privilege verification, an initial scheduled-backup proof, local image import, and controller deployment in that order.
+After OpenTofu, Helm, Docker, and K3s host access are available, run bootstrap from the repository root. It performs namespace/operator staging, secret creation, OpenTofu apply, role hardening, checksum migration, controller privilege verification, an initial scheduled-backup proof, local image import, and controller deployment in that order.
 
 ```bash
-scripts/bootstrap-control-plane.sh --backup-confirmed
+go run ./cmd/sandtrap-ops bootstrap --backup-confirmed
 ```
 
-The script requires a host backup covering `/var/lib/rancher/k3s` and refuses to run without `--backup-confirmed`. It prompts before making changes; add `--yes` only for a reviewed, non-interactive run. Use `--skip-controller` when preparing only the database and observability foundation. It creates independent `sandtrap-postgresql-migrator`, `sandtrap-postgresql-controller`, and `sandtrap-postgresql-backup` basic-auth Secrets directly in Kubernetes, then reuses them on later runs. No database password is accepted through an argument, environment variable, OpenTofu variable, plan, or state.
+Bootstrap requires a host backup covering `/var/lib/rancher/k3s` and refuses to run without `--backup-confirmed`. It prompts before making changes; add `--yes` only for a reviewed, non-interactive run. Use `--skip-controller` when preparing only the database and observability foundation. It creates independent `sandtrap-postgresql-migrator`, `sandtrap-postgresql-controller`, and `sandtrap-postgresql-backup` basic-auth Secrets directly in Kubernetes, then reuses them on later runs. No database password is accepted through an argument, environment variable, OpenTofu variable, plan, or state.
 
 CloudNativePG reconciles the corresponding login roles. The migrator owns the database and application objects, the controller receives DML only, and the backup identity receives read-only access. The operator-generated `sandtrap-postgresql-superuser` Secret is used during bootstrap only to transfer ownership from a legacy controller-owned database and is never injected into a workload.
 
@@ -86,7 +86,7 @@ The bootstrap applies `deploy/postgres/role-contract.sql` with the emergency ide
 
 ```bash
 cd /path/to/sandtrap
-scripts/bootstrap-control-plane.sh --backup-confirmed --skip-controller
+go run ./cmd/sandtrap-ops bootstrap --backup-confirmed --skip-controller
 ```
 
 Confirm ownership and grants without printing Secret values:
@@ -104,14 +104,14 @@ To rerun the current immutable bundle without performing the full bootstrap:
 
 ```bash
 runner_id=$(docker image inspect --format '{{.Id}}' sandtrap-controller:0.1.0)
-scripts/run-postgres-migrations.sh --runner-id "$runner_id"
+go run ./cmd/sandtrap-ops postgres migrate --runner-id "$runner_id"
 ```
 
 The command exits successfully for an already completed matching Job. It retains and reports an incomplete or failed Job instead of replacing its evidence. Inspect failures with the printed `kubectl describe` and `kubectl logs` commands; correct them with a forward migration, producing a new checksum-addressed Job. Do not edit `schema_migrations` or an applied SQL file.
 After migrations, verify the deployed controller credential itself:
 
 ```bash
-scripts/verify-postgres-privileges.sh
+go run ./cmd/sandtrap-ops postgres verify-privileges
 ```
 
 The command creates a fresh, non-mutating Job on every invocation. It exits
@@ -122,7 +122,7 @@ privileges are present. Bootstrap stops before controller rollout on failure.
 Apply the daily backup schedule and prove one artifact:
 
 ```bash
-scripts/run-postgres-backup.sh
+go run ./cmd/sandtrap-ops postgres backup
 ```
 
 The 5 GiB `sandtrap-postgresql-backups` PVC is separate from the live database
@@ -137,7 +137,7 @@ The controller image is deliberately local. After a Phase 0 controller/status ch
 
 ```bash
 cd /path/to/sandtrap
-scripts/import-controller-image.sh
+go run ./cmd/sandtrap-ops image import
 ```
 
 Equivalent manual steps (bootstrap uses the same import path):
@@ -294,7 +294,7 @@ Run a disposable restore drill after migrations, after material schema changes,
 and at least as often as the host backup policy requires:
 
 ```bash
-scripts/verify-postgres-restore.sh
+go run ./cmd/sandtrap-ops postgres restore-drill
 ```
 
 The drill mounts the newest backup read-only, checks its SHA-256 sidecar,
@@ -309,9 +309,9 @@ the live database. Use `--evidence-dir <path>`, `--namespace <name>`, or
 successful labeled backup Job (`app.kubernetes.io/name=sandtrap-postgresql-backup`
 with `succeeded >= 1`) exists or the latest completion is older than 26 hours.
 The check is operationally important but not readiness-critical. Re-apply
-`deploy/postgres/backup.yaml` (or rerun `scripts/run-postgres-backup.sh`) so
+`deploy/postgres/backup.yaml` (or rerun `go run ./cmd/sandtrap-ops postgres backup`) so
 CronJob-created Jobs carry that label, then roll the controller with
-`scripts/import-controller-image.sh` if the running image predates the probe.
+`go run ./cmd/sandtrap-ops image import` if the running image predates the probe.
 
 - PostgreSQL, Loki, Tempo, and Prometheus use local persistent volumes. The logical database backup schedule retains seven daily artifacts; telemetry retention remains seven days.
 - Verify the host backup process includes `/var/lib/rancher/k3s`, including both live and backup PVCs, before creating any sandbox.
@@ -321,7 +321,7 @@ CronJob-created Jobs carry that label, then roll the controller with
 
 ## 8. What must be completed before platform use
 
-Aligned with the [Implementation Roadmap](Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md). Phase 0 and Phase 1 gates are complete in repository form; on each host run `scripts/import-controller-image.sh` (or full bootstrap) so live `platform status` includes backup freshness. Remaining before delegating sandbox access beyond a platform maintainer:
+Aligned with the [Implementation Roadmap](Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md). Phase 0 and Phase 1 gates are complete in repository form; on each host run `go run ./cmd/sandtrap-ops image import` (or full bootstrap) so live `platform status` includes backup freshness. Remaining before delegating sandbox access beyond a platform maintainer:
 
 1. Schedule the idle-expiry reconciler every five minutes so claimed expiries delete namespace-owned resources, record the lifecycle event, and retain metadata/telemetry for seven days (Phase 2).
 2. Pass the Phase 2 gate: two owners create isolated sandboxes, cannot retrieve each other’s telemetry, and one idle sandbox tears down without deleting its retained record.

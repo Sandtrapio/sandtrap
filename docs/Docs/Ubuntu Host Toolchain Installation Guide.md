@@ -1,6 +1,6 @@
 # Ubuntu Host Toolchain Installation Guide
 
-Install these tools **inside the Ubuntu environment that will run** `scripts/bootstrap-control-plane.sh`. Installing `tofu`, Helm, or Docker on Windows does not make them available to the Ubuntu shell.
+Install these tools **inside the Ubuntu environment that will run** `go run ./cmd/sandtrap-ops bootstrap`. Installing `tofu`, Helm, or Docker on Windows does not make them available to the Ubuntu shell.
 
 This is an installation guide only. After all verification commands pass, continue with [Maintainer Runbook — Control Plane and Telemetry](Maintainer%20Runbook%20%E2%80%94%20Control%20Plane%20and%20Telemetry.md).
 
@@ -87,10 +87,10 @@ docker run --rm hello-world
 
 This is the simplest Docker path for validating the bootstrap in WSL.
 
-**WSL + Docker Desktop + K3s caveat:** enabling WSL integration mounts `/Docker/host` with an unescaped space in `/proc/mounts` (`path=C:\Program Files\Docker\Docker\resources`). Kubelet’s mount parser expects exactly six fields per line and fails ContainerManager with `wrong number of fields (expected 6, got 7)`. `scripts/install-k3s.sh` installs a systemd drop-in that lazy-unmounts `/Docker/host` before each K3s start. On an already-installed cluster, run:
+**WSL + Docker Desktop + K3s caveat:** enabling WSL integration mounts `/Docker/host` with an unescaped space in `/proc/mounts` (`path=C:\Program Files\Docker\Docker\resources`). Kubelet’s mount parser expects exactly six fields per line and fails ContainerManager with `wrong number of fields (expected 6, got 7)`. `sandtrap-ops host install-k3s` installs a systemd drop-in that lazy-unmounts `/Docker/host` before each K3s start. On an already-installed cluster, run:
 
 ```bash
-sudo scripts/ensure-k3s-wsl-docker-mount-compat.sh
+sudo go run ./cmd/sandtrap-ops host ensure-wsl-docker-mount
 ```
 
 The Docker CLI over the Desktop socket keeps working; only the malformed 9p resources share is removed from the mount table K3s sees.
@@ -141,13 +141,14 @@ go version
 tofu version
 helm version
 docker version
-bash -n scripts/preflight.sh scripts/install-k3s.sh scripts/bootstrap-control-plane.sh
+go test ./internal/ops/... ./cmd/sandtrap-ops/...
+go run ./cmd/sandtrap-ops --help
 ```
 
 Then continue with:
 
 ```bash
-bash scripts/bootstrap-control-plane.sh --backup-confirmed
+go run ./cmd/sandtrap-ops bootstrap --backup-confirmed
 ```
 
 ### WSL-native checkout

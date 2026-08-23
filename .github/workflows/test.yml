@@ -18,6 +18,14 @@ jobs:
       - name: Run unit tests
         run: go test ./...
 
+      - name: Run ops race tests
+        run: go test -race ./internal/ops/... ./cmd/sandtrap-ops/...
+
+      - name: Enforce ops coverage
+        run: |
+          go test -covermode=atomic -coverprofile=/tmp/ops.cover ./internal/ops/... ./cmd/sandtrap-ops/...
+          go run ./cmd/check-ops-coverage -profile /tmp/ops.cover
+
       - name: Run fixture tests
         run: (cd fixtures/http-api && go test ./...)
 

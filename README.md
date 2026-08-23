@@ -34,12 +34,13 @@ Day-to-day maintainers: after the host is installed, use the [Maintainer Runbook
 | --- | --- |
 | `cmd/sandtrap` | Main CLI (`migrate`, `platform status`, sandbox commands) |
 | `cmd/sandtrap-check` | Bounded local Docker / WSL / Kubernetes / file diagnostics |
+| `cmd/sandtrap-ops` | Maintainer CLI for host setup, credentials, images, PostgreSQL jobs, and bootstrap |
 | `internal` | Lifecycle, metadata, Kubernetes, migration, and identity logic |
 | `migrations` | Append-only PostgreSQL schema for `sandtrap_control` |
 | `infra` | OpenTofu + Helm platform deployment |
 | `deploy` | Controller, PostgreSQL role-contract, and OTel Collector manifests |
 | `fixtures` | Bounded mock workloads for lifecycle and telemetry checks |
-| `scripts` | Host bootstrap, controller image import into K3s, plus migration, privilege, backup, and restore verification |
+| `scripts` | Compatibility shims that forward maintainer operations to `sandtrap-ops` |
 | `docs/Docs` | PRD, ADRs, toolchain guide, runbook, roadmap |
 
 ---
@@ -71,8 +72,8 @@ Do this on the **dedicated Ubuntu 24.04 host** (or a disposable Ubuntu environme
 2. **Preflight and K3s** — from the repository root:
 
    ```bash
-   sudo scripts/preflight.sh
-   sudo scripts/install-k3s.sh
+   sudo go run ./cmd/sandtrap-ops host preflight
+   sudo go run ./cmd/sandtrap-ops host install-k3s
    ```
 
    Add operators to the `k3s` group and open a new shell so `kubectl` can read `/etc/rancher/k3s/k3s.yaml`.
@@ -80,21 +81,26 @@ Do this on the **dedicated Ubuntu 24.04 host** (or a disposable Ubuntu environme
    On WSL with Docker Desktop, if K3s crash-loops with `wrong number of fields (expected 6, got 7)`, the `/Docker/host` mount has an unescaped space in `/proc/mounts`. Fix with:
 
    ```bash
-   sudo scripts/ensure-k3s-wsl-docker-mount-compat.sh
+   sudo go run ./cmd/sandtrap-ops host ensure-wsl-docker-mount
    ```
 
 3. **Bootstrap the control plane** — requires an existing host backup covering `/var/lib/rancher/k3s` and explicit confirmation:
 
    ```bash
-   scripts/bootstrap-control-plane.sh --backup-confirmed
+   go run ./cmd/sandtrap-ops bootstrap --backup-confirmed
    ```
 
-   The script stages the namespace and operators, creates migrator/controller/backup Secrets in Kubernetes (not in OpenTofu state), applies the reviewed OpenTofu plan, establishes database ownership/grants, runs the checksum-addressed migration and controller-privilege Jobs, proves the backup CronJob with an initial backup, and only then deploys the controller. It refuses to run without Ubuntu 24.04, required tools, K3s access, and `--backup-confirmed`.
+   Bootstrap validates Ubuntu 24.04 and required tools, installs K3s when
+   needed, applies the OpenTofu foundation, creates or validates database role
+   Secrets, runs the role contract, migrations, privilege verification, and a
+   proof backup, then deploys the controller. Declining the interactive prompt
+   prints `Cancelled.` and exits successfully without applying changes.
 
 | Flag | Effect |
 | --- | --- |
+| `--backup-confirmed` | Required confirmation that host backups cover `/var/lib/rancher/k3s` |
 | `--yes` | Reviewed non-interactive apply |
-| `--skip-controller` | Stop after infrastructure and metadata initialization |
+| `--skip-controller` | Skip the final controller image import and rollout |
 
 Existing role Secrets are reused after username validation, so reruns do not rotate credentials.
 
@@ -104,25 +110,25 @@ The bootstrap runs the first two commands automatically. Run them directly
 when validating a database change without a controller rollout:
 
 ```bash
-scripts/verify-postgres-privileges.sh
-scripts/run-postgres-backup.sh
-scripts/verify-postgres-restore.sh
+go run ./cmd/sandtrap-ops postgres verify-privileges
+go run ./cmd/sandtrap-ops postgres backup
+go run ./cmd/sandtrap-ops postgres restore-drill
 ```
 
-`verify-postgres-privileges.sh [--namespace <name>] [--image <reference>]
+`sandtrap-ops postgres verify-privileges [--namespace <name>] [--image <reference>]
 [--timeout <duration>]` creates a fresh, non-mutating Kubernetes Job using the
 controller Secret. It exits nonzero unless required table/sequence access is
 present and database creation, schema DDL, role administration, ledger writes,
 and ownership remain prohibited.
 
-`run-postgres-backup.sh [--namespace <name>] [--timeout <duration>]` applies
+`sandtrap-ops postgres backup [--namespace <name>] [--timeout <duration>]` applies
 the dedicated 5 GiB backup PVC and daily CronJob, starts one manual backup Job,
 and exits only after `pg_dump --format=custom` plus `pg_restore --list`
 succeed. Its output is limited to the artifact name and SHA-256 checksum. The
 PVC is separate from the live PostgreSQL volume but still requires host backup
 coverage for `/var/lib/rancher/k3s`.
 
-`verify-postgres-restore.sh [--namespace <name>] [--timeout <duration>]
+`sandtrap-ops postgres restore-drill [--namespace <name>] [--timeout <duration>]
 [--evidence-dir <path>]` mounts the newest backup read-only, restores it into a
 same-major disposable PostgreSQL process backed by `emptyDir`, verifies schema
 objects, ledger checksums, foreign keys/indexes, and the controller privilege
@@ -135,10 +141,10 @@ After controller or status-probe changes, rebuild and import without a full
 bootstrap:
 
 ```bash
-scripts/import-controller-image.sh
+go run ./cmd/sandtrap-ops image import
 ```
 
-`import-controller-image.sh [--image <reference>] [--namespace <name>]
+`sandtrap-ops image import [--image <reference>] [--namespace <name>]
 [--timeout <duration>] [--skip-build] [--skip-deploy]` builds the local
 controller tag (unless `--skip-build`), imports it into K3s containerd with
 root/sudo, applies `deploy/controller`, and restarts the Deployment so
@@ -244,7 +250,7 @@ curl -fsS -X DELETE http://127.0.0.1:8080/api/v1/sandboxes/sbx-example \
 
 The non-critical `kubernetes.postgresql_backup` check degrades when no successful
 labeled backup Job (`succeeded >= 1`) is recorded or the latest completion is
-older than 26 hours. On an existing host, run `scripts/import-controller-image.sh`
+older than 26 hours. On an existing host, run `go run ./cmd/sandtrap-ops image import`
 after pulling Phase 0 probe changes, and ensure backup Jobs carry
 `app.kubernetes.io/name=sandtrap-postgresql-backup` (re-apply
 `deploy/postgres/backup.yaml` if needed).
@@ -261,10 +267,10 @@ Maintainers normally materialize and wait for the migration Job with the immutab
 
 ```bash
 runner_id=$(docker image inspect --format '{{.Id}}' sandtrap-controller:0.1.0)
-scripts/run-postgres-migrations.sh --runner-id "$runner_id"
+go run ./cmd/sandtrap-ops postgres migrate --runner-id "$runner_id"
 ```
 
-`scripts/run-postgres-migrations.sh` accepts `--image`, `--namespace`, and `--timeout`. It creates an immutable ConfigMap and Job named from the migration-content and runner-image checksum, reuses an already successful Job, retains a failed Job for diagnosis, prints bounded sanitized runner logs, and exits nonzero unless the exact bundle completes.
+`sandtrap-ops postgres migrate` accepts `--image`, `--namespace`, and `--timeout`. It creates an immutable ConfigMap and Job named from the migration-content and runner-image checksum, reuses an already successful Job, retains a failed Job for diagnosis, prints bounded sanitized runner logs, and exits nonzero unless the exact bundle completes.
 
 ---
 
@@ -299,11 +305,60 @@ go run ./cmd/sandtrap-check file README.md
 
 ## Reference
 
+### `sandtrap-ops`
+
+`go run ./cmd/sandtrap-ops --help` lists all maintainer operations. Commands
+return `0` on success, `1` when an operation fails, and `2` for invalid
+arguments. Run host commands on the dedicated Ubuntu 24.04 machine; image and
+PostgreSQL commands additionally require the local K3s cluster and their
+documented tools.
+
+```bash
+go run ./cmd/sandtrap-ops host preflight
+go run ./cmd/sandtrap-ops host install-k3s
+go run ./cmd/sandtrap-ops host ensure-wsl-docker-mount
+go run ./cmd/sandtrap-ops secrets gen-password 32
+go run ./cmd/sandtrap-ops image import
+go run ./cmd/sandtrap-ops postgres migrate --runner-id sha256:<64-hex-digits>
+go run ./cmd/sandtrap-ops postgres verify-privileges
+go run ./cmd/sandtrap-ops postgres backup
+go run ./cmd/sandtrap-ops postgres restore-drill
+go run ./cmd/sandtrap-ops bootstrap --backup-confirmed
+```
+
+Image, migration, privilege, backup, and restore commands preserve
+`--namespace` and `--timeout`; image and relevant PostgreSQL commands accept
+`--image`. Migration requires `--runner-id`. Image import also accepts
+`--skip-build` and `--skip-deploy`; restore accepts `--evidence-dir`; bootstrap
+accepts `--backup-confirmed`, `--yes`, and `--skip-controller`. The legacy
+`scripts/*.sh` entrypoints remain thin forwarding shims during the transition.
+
+### Maintainer operation packages
+
+The reusable Go operations below accept an injected `opexec.Runner`; callers
+should pass the repository root and forward stdout/stderr when operator output
+is required. Empty namespace, image, and timeout fields use the script-compatible
+defaults.
+
+| Function | Contract |
+| --- | --- |
+| `postgres.Migrate(ctx, MigrateOptions)` | Requires `RunnerID`; creates or verifies the immutable checksum-addressed migration ConfigMap and Job, reuses only an exact completed Job, and waits up to 3 minutes by default. |
+| `postgres.VerifyPrivileges(ctx, VerifyPrivilegesOptions)` | Creates a fresh timestamped controller privilege-check Job from an immutable SQL ConfigMap and waits up to 3 minutes. Set `Now` for deterministic orchestration. |
+| `postgres.Backup(ctx, BackupOptions)` | Applies `deploy/postgres/backup.yaml`, creates one manual Job from the CronJob, and waits up to 10 minutes. |
+| `postgres.RestoreDrill(ctx, RestoreDrillOptions)` | Runs an isolated restore Job, validates `RESTORE_EVIDENCE`, and writes sanitized Markdown evidence under `docs/operations/postgres-restore-drills` by default. |
+| `image.Import(ctx, ImportOptions)` | Optionally builds the controller image, imports `docker save` into K3s containerd (using sudo when requested), then applies and rolls out `deploy/controller`; supports `SkipBuild` and `SkipDeploy`. |
+| `image.SelectDocker(ctx, runner, desktopPath)` | Selects a reachable native Docker CLI, falling back to the supplied Docker Desktop path. |
+| `bootstrap.Run(ctx, Options)` | Performs the full Ubuntu 24.04 control-plane bootstrap; requires `BackupConfirmed`, returns `bootstrap.ErrCancelled` when the prompt is declined, and supports injected host/image/PostgreSQL steps for tests. |
+
+These package functions invoke external tools and return an error on validation,
+tool, apply, Job, evidence, or rollout failure. Unit tests use
+`opexec.FakeRunner`; no live cluster is required.
+
 ### `sandtrap migrate`
 
 Runs every ordered `NNNN_name.sql` file from `--dir` (default `/migrations`) using `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, and `PGSSLMODE`. Waits up to `--lock-timeout` (default `60s`) for the Sandtrap advisory lock, verifies SHA-256 checksums against `schema_migrations`, and commits each migration and ledger insertion atomically. Applied matching migrations are skipped; missing, altered, transaction-wrapped, or malformed migrations fail without exposing SQL or credentials.
 
-This is the non-interactive Job entrypoint. Prefer `scripts/run-postgres-migrations.sh` on the host (see [Rerun migrations only](#rerun-migrations-only)).
+This is the non-interactive Job entrypoint. Prefer `sandtrap-ops postgres migrate` on the host (see [Rerun migrations only](#rerun-migrations-only)).
 
 `internal/migration.Run(ctx, connectionConfig, config)` is the reusable runner behind the command. It copies the caller-provided `*pgx.ConnConfig`, requires a migration directory, defaults a non-positive programmatic lock timeout to 60 seconds, opens and closes its own connection, and returns sanitized errors without mutating caller-owned configuration.
 

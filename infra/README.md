@@ -14,7 +14,7 @@ Do this once on a new host. These steps download and install tools; they are not
 
    ```bash
    cd /path/to/sandtrap
-   sudo scripts/install-k3s.sh
+   sudo go run ./cmd/sandtrap-ops host install-k3s
    ```
 
    Add platform operators to the `k3s` group, then start a new shell so they can read `/etc/rancher/k3s/k3s.yaml`.
@@ -58,10 +58,10 @@ passwords and OpenTofu does not store them in its plan or state.
 
 ```bash
 cd /path/to/sandtrap
-scripts/bootstrap-control-plane.sh --backup-confirmed --skip-controller
+go run ./cmd/sandtrap-ops bootstrap --backup-confirmed --skip-controller
 ```
 
-The script prompts before mutation and presents the full OpenTofu plan before
+Bootstrap prompts before mutation and presents the full OpenTofu plan before
 applying it. Add `--yes` only for a reviewed non-interactive run. Wait until the
 release is ready:
 

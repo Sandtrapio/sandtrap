@@ -1,6 +1,6 @@
 # ADR 0003: Migrate Maintainer Ops Scripts from Bash to Go
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-08-23
 
 ## Context

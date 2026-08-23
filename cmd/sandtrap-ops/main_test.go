@@ -1,0 +1,343 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"reflect"
+	"strings"
+	"testing"
+
+	opsbootstrap "github.com/sandtrap/platform/internal/ops/bootstrap"
+)
+
+type dispatchState struct {
+	command string
+	options any
+}
+
+func fakeDependencies(state *dispatchState) dependencies {
+	return dependencies{
+		ctx:    context.Background(),
+		root:   "/repo",
+		stdout: io.Discard,
+		stderr: io.Discard,
+		preflight: func(context.Context) error {
+			state.command = "host preflight"
+			return nil
+		},
+		installK3s: func(context.Context) error {
+			state.command = "host install-k3s"
+			return nil
+		},
+		ensureWSLDockerMount: func(context.Context) error {
+			state.command = "host ensure-wsl-docker-mount"
+			return nil
+		},
+		generatePassword: func(length int) (string, error) {
+			state.command = "secrets gen-password"
+			state.options = length
+			return strings.Repeat("x", length), nil
+		},
+		imageImport: func(_ context.Context, opts imageImportOptions) error {
+			state.command = "image import"
+			state.options = opts
+			return nil
+		},
+		postgresMigrate: func(_ context.Context, opts postgresMigrateOptions) error {
+			state.command = "postgres migrate"
+			state.options = opts
+			return nil
+		},
+		postgresVerifyPrivileges: func(_ context.Context, opts postgresVerifyOptions) error {
+			state.command = "postgres verify-privileges"
+			state.options = opts
+			return nil
+		},
+		postgresBackup: func(_ context.Context, opts postgresBackupOptions) error {
+			state.command = "postgres backup"
+			state.options = opts
+			return nil
+		},
+		postgresRestoreDrill: func(_ context.Context, opts postgresRestoreOptions) error {
+			state.command = "postgres restore-drill"
+			state.options = opts
+			return nil
+		},
+		bootstrap: func(_ context.Context, opts bootstrapOptions) error {
+			state.command = "bootstrap"
+			state.options = opts
+			return nil
+		},
+	}
+}
+
+func TestRunShowsHelp(t *testing.T) {
+	for _, args := range [][]string{nil, {"--help"}, {"host", "--help"}} {
+		t.Run(strings.Join(args, "_"), func(t *testing.T) {
+			var stdout bytes.Buffer
+			deps := fakeDependencies(&dispatchState{})
+			deps.stdout = &stdout
+			if code := run(args, deps); code != 0 {
+				t.Fatalf("run() = %d, want 0", code)
+			}
+			for _, command := range []string{
+				"host preflight",
+				"secrets gen-password",
+				"image import",
+				"postgres migrate",
+				"postgres verify-privileges",
+				"postgres backup",
+				"postgres restore-drill",
+				"bootstrap",
+			} {
+				if !strings.Contains(stdout.String(), command) {
+					t.Errorf("help does not list %q:\n%s", command, stdout.String())
+				}
+			}
+		})
+	}
+}
+
+func TestRunRejectsUnknownCommand(t *testing.T) {
+	var stderr bytes.Buffer
+	deps := fakeDependencies(&dispatchState{})
+	deps.stderr = &stderr
+	if code := run([]string{"unknown"}, deps); code != 2 {
+		t.Fatalf("run() = %d, want 2", code)
+	}
+	if !strings.Contains(stderr.String(), `unknown command "unknown"`) {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
+}
+
+func TestRunDispatchesEverySubcommandAndPreservesFlags(t *testing.T) {
+	runnerID := "sha256:" + strings.Repeat("a", 64)
+	tests := []struct {
+		name        string
+		args        []string
+		wantCommand string
+		wantOptions any
+	}{
+		{name: "preflight", args: []string{"host", "preflight"}, wantCommand: "host preflight"},
+		{name: "install k3s", args: []string{"host", "install-k3s"}, wantCommand: "host install-k3s"},
+		{name: "WSL mount", args: []string{"host", "ensure-wsl-docker-mount"}, wantCommand: "host ensure-wsl-docker-mount"},
+		{name: "password", args: []string{"secrets", "gen-password", "40"}, wantCommand: "secrets gen-password", wantOptions: 40},
+		{
+			name:        "image",
+			args:        []string{"image", "import", "--image", "example/controller:v2", "--namespace", "other-system", "--timeout", "9m", "--skip-build", "--skip-deploy"},
+			wantCommand: "image import",
+			wantOptions: imageImportOptions{Image: "example/controller:v2", Namespace: "other-system", Timeout: "9m", SkipBuild: true, SkipDeploy: true},
+		},
+		{
+			name:        "migrate",
+			args:        []string{"postgres", "migrate", "--runner-id", runnerID, "--image", "example/runner:v2", "--namespace", "other-system", "--timeout", "8m"},
+			wantCommand: "postgres migrate",
+			wantOptions: postgresMigrateOptions{RunnerID: runnerID, Image: "example/runner:v2", Namespace: "other-system", Timeout: "8m"},
+		},
+		{
+			name:        "verify privileges",
+			args:        []string{"postgres", "verify-privileges", "--image", "example/postgres:17", "--namespace", "other-system", "--timeout", "7m"},
+			wantCommand: "postgres verify-privileges",
+			wantOptions: postgresVerifyOptions{Image: "example/postgres:17", Namespace: "other-system", Timeout: "7m"},
+		},
+		{
+			name:        "backup",
+			args:        []string{"postgres", "backup", "--namespace", "other-system", "--timeout", "20m"},
+			wantCommand: "postgres backup",
+			wantOptions: postgresBackupOptions{Namespace: "other-system", Timeout: "20m"},
+		},
+		{
+			name:        "restore",
+			args:        []string{"postgres", "restore-drill", "--namespace", "other-system", "--timeout", "30m", "--evidence-dir", "/tmp/evidence"},
+			wantCommand: "postgres restore-drill",
+			wantOptions: postgresRestoreOptions{Namespace: "other-system", Timeout: "30m", EvidenceDir: "/tmp/evidence"},
+		},
+		{
+			name:        "bootstrap",
+			args:        []string{"bootstrap", "--backup-confirmed", "--yes", "--skip-controller"},
+			wantCommand: "bootstrap",
+			wantOptions: bootstrapOptions{
+				BackupConfirmed: true, AssumeYes: true, SkipController: true,
+				OriginalArgs: []string{"--backup-confirmed", "--yes", "--skip-controller"},
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			state := &dispatchState{}
+			if code := run(test.args, fakeDependencies(state)); code != 0 {
+				t.Fatalf("run() = %d, want 0", code)
+			}
+			if state.command != test.wantCommand {
+				t.Fatalf("command = %q, want %q", state.command, test.wantCommand)
+			}
+			if !reflect.DeepEqual(state.options, test.wantOptions) {
+				t.Fatalf("options = %#v, want %#v", state.options, test.wantOptions)
+			}
+		})
+	}
+}
+
+func TestDefaultValuesMatchScripts(t *testing.T) {
+	runnerID := "sha256:" + strings.Repeat("b", 64)
+	tests := []struct {
+		args []string
+		want any
+	}{
+		{
+			args: []string{"image", "import"},
+			want: imageImportOptions{Image: defaultControllerImage, Namespace: defaultNamespace, Timeout: "2m"},
+		},
+		{
+			args: []string{"postgres", "migrate", "--runner-id", runnerID},
+			want: postgresMigrateOptions{RunnerID: runnerID, Image: defaultControllerImage, Namespace: defaultNamespace, Timeout: "3m"},
+		},
+		{
+			args: []string{"postgres", "verify-privileges"},
+			want: postgresVerifyOptions{Image: defaultPostgresImage, Namespace: defaultNamespace, Timeout: "3m"},
+		},
+		{
+			args: []string{"postgres", "backup"},
+			want: postgresBackupOptions{Namespace: defaultNamespace, Timeout: "10m"},
+		},
+		{
+			args: []string{"postgres", "restore-drill"},
+			want: postgresRestoreOptions{
+				Namespace: defaultNamespace, Timeout: "15m",
+				EvidenceDir: "/repo/docs/operations/postgres-restore-drills",
+			},
+		},
+	}
+	for _, test := range tests {
+		state := &dispatchState{}
+		if code := run(test.args, fakeDependencies(state)); code != 0 {
+			t.Fatalf("run(%v) = %d, want 0", test.args, code)
+		}
+		if !reflect.DeepEqual(state.options, test.want) {
+			t.Errorf("run(%v) options = %#v, want %#v", test.args, state.options, test.want)
+		}
+	}
+}
+
+func TestInvalidArgumentsReturnUsageExitCode(t *testing.T) {
+	runnerID := "sha256:" + strings.Repeat("c", 64)
+	tests := [][]string{
+		{"host"},
+		{"host", "unknown"},
+		{"host", "preflight", "extra"},
+		{"secrets"},
+		{"secrets", "unknown"},
+		{"secrets", "gen-password", "zero", "extra"},
+		{"secrets", "gen-password", "0"},
+		{"image"},
+		{"image", "unknown"},
+		{"image", "import", "--image", "bad image"},
+		{"image", "import", "--namespace", "Bad"},
+		{"image", "import", "--timeout", "soon"},
+		{"image", "import", "extra"},
+		{"postgres"},
+		{"postgres", "unknown"},
+		{"postgres", "migrate"},
+		{"postgres", "migrate", "--runner-id", "latest"},
+		{"postgres", "migrate", "--runner-id", runnerID, "extra"},
+		{"postgres", "verify-privileges", "extra"},
+		{"postgres", "backup", "--namespace", "Bad"},
+		{"postgres", "backup", "--timeout", "0m"},
+		{"postgres", "restore-drill", "--evidence-dir="},
+		{"bootstrap", "extra"},
+		{"bootstrap", "--unknown"},
+	}
+	for _, args := range tests {
+		t.Run(strings.Join(args, "_"), func(t *testing.T) {
+			if code := run(args, fakeDependencies(&dispatchState{})); code != 2 {
+				t.Fatalf("run(%v) = %d, want 2", args, code)
+			}
+		})
+	}
+}
+
+func TestCommandHelpReturnsSuccessWithoutDispatch(t *testing.T) {
+	tests := [][]string{
+		{"host", "preflight", "--help"},
+		{"secrets", "gen-password", "--help"},
+		{"image", "import", "--help"},
+		{"postgres", "migrate", "--help"},
+		{"postgres", "verify-privileges", "--help"},
+		{"postgres", "backup", "--help"},
+		{"postgres", "restore-drill", "--help"},
+		{"bootstrap", "--help"},
+	}
+	for _, args := range tests {
+		state := &dispatchState{}
+		if code := run(args, fakeDependencies(state)); code != 0 {
+			t.Errorf("run(%v) = %d, want 0", args, code)
+		}
+		if state.command != "" {
+			t.Errorf("run(%v) dispatched %q", args, state.command)
+		}
+	}
+}
+
+func TestOperationFailureReturnsOne(t *testing.T) {
+	deps := fakeDependencies(&dispatchState{})
+	deps.preflight = func(context.Context) error { return errors.New("host unavailable") }
+	var stderr bytes.Buffer
+	deps.stderr = &stderr
+
+	if code := run([]string{"host", "preflight"}, deps); code != 1 {
+		t.Fatalf("run() = %d, want 1", code)
+	}
+	if !strings.Contains(stderr.String(), "host unavailable") {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
+}
+
+func TestPasswordGenerationFailureReturnsOne(t *testing.T) {
+	deps := fakeDependencies(&dispatchState{})
+	deps.generatePassword = func(int) (string, error) { return "", errors.New("random source failed") }
+	if code := run([]string{"secrets", "gen-password"}, deps); code != 1 {
+		t.Fatalf("run() = %d, want 1", code)
+	}
+}
+
+func TestBootstrapCancellationReturnsSuccessWithoutFailure(t *testing.T) {
+	deps := fakeDependencies(&dispatchState{})
+	deps.bootstrap = func(context.Context, bootstrapOptions) error {
+		return opsbootstrap.ErrCancelled
+	}
+	var stderr bytes.Buffer
+	deps.stderr = &stderr
+	if code := run([]string{"bootstrap", "--backup-confirmed"}, deps); code != 0 {
+		t.Fatalf("run() = %d, want 0", code)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
+}
+
+func TestLiveDependenciesWireRequiredBoundaries(t *testing.T) {
+	deps := liveDependencies(io.Discard, io.Discard)
+	values := []any{
+		deps.preflight,
+		deps.installK3s,
+		deps.ensureWSLDockerMount,
+		deps.generatePassword,
+		deps.imageImport,
+		deps.postgresMigrate,
+		deps.postgresVerifyPrivileges,
+		deps.postgresBackup,
+		deps.postgresRestoreDrill,
+		deps.bootstrap,
+	}
+	for i, value := range values {
+		if value == nil {
+			t.Fatalf("dependency %d is nil", i)
+		}
+	}
+	if deps.root == "" {
+		t.Fatal("repository root is empty")
+	}
+}

@@ -8,7 +8,7 @@ This roadmap supersedes the earlier single-stream implementation plan. It makes 
 
 | Workstream | Status | Evidence / next action |
 | --- | --- | --- |
-| Phase 0 — Database Foundation | Complete (operator import script landed) | Roles, checksum migration, least privilege, scheduled backup, restore drill, and backup-freshness probe are in source. Backup Jobs now carry the probe selector label. On the Ubuntu host run `scripts/import-controller-image.sh` (or full bootstrap) so live `platform status` exposes `kubernetes.postgresql_backup`. |
+| Phase 0 — Database Foundation | Complete (operator import script landed) | Roles, checksum migration, least privilege, scheduled backup, restore drill, and backup-freshness probe are in source. Backup Jobs now carry the probe selector label. On the Ubuntu host run `go run ./cmd/sandtrap-ops image import` (or full bootstrap) so live `platform status` exposes `kubernetes.postgresql_backup`. |
 | Phase 1 — Host and Observability Foundation | Acceptance gate passed | K3s services are deployed and the bounded smoke test located correlated logs, metrics, and traces. Further telemetry ergonomics are checkpointed on `feature/complete-telemetry` and intentionally paused. |
 | Phase 2 — Control Plane and Sandbox Lifecycle | In progress | CLI create/inspect/list/destroy and scoped logs/traces/metrics queries are wired to the controller API. `ExpireIdle` exists but is not scheduled every five minutes. |
 | Phase 3 — Mock Infrastructure Fixtures | In progress, pre-gate development only | The first Sandtrap-owned HTTP/API fixture is implemented with OTLP telemetry and bounded manifests; controller provisioning, isolation validation, digest admission, and teardown remain gated by Phase 2. |
@@ -17,7 +17,7 @@ This roadmap supersedes the earlier single-stream implementation plan. It makes 
 
 ## Phase 0 — Database Foundation (blocker)
 
-**Status:** Complete in repository. Local database/recovery gates passed 2026-08-22; backup Job labels and `scripts/import-controller-image.sh` close the live freshness rollout path. On each host, run the import script (or bootstrap) after pulling this revision so the running controller includes the probe.
+**Status:** Complete in repository. Local database/recovery gates passed 2026-08-22; backup Job labels and `go run ./cmd/sandtrap-ops image import` close the live freshness rollout path. On each host, run the import command (or bootstrap) after pulling this revision so the running controller includes the probe.
 
 **Goal:** establish PostgreSQL as the platform metadata system of record before treating the control plane as database-backed.
 
@@ -27,7 +27,7 @@ This roadmap supersedes the earlier single-stream implementation plan. It makes 
 4. **Complete and deployed:** a fresh controller-credential Job verifies required DML while prohibiting database/schema creation, role administration, object ownership, dangerous table privileges, and migration-ledger writes.
 5. **Complete and deployed:** a daily custom-format logical backup CronJob writes validated artifacts and checksums to a separate 5 GiB PVC, retaining seven days. Bootstrap proves an initial backup before controller rollout. Job and pod templates both label `app.kubernetes.io/name=sandtrap-postgresql-backup` so status can select successful Jobs.
 6. **Complete and evidenced:** the restore drill mounts the latest artifact read-only, restores into a same-major disposable PostgreSQL process, verifies the ledger/schema/index/foreign-key and controller-role contracts, and writes sanitized evidence under `docs/operations/postgres-restore-drills/`.
-7. **Complete:** platform status degrades on a missing or older-than-26-hours successful backup Job (`succeeded >= 1`). Unit coverage and read-only batch RBAC are present. `scripts/import-controller-image.sh` builds, imports into K3s with sudo/root, applies manifests, and restarts the Deployment so `IfNotPresent` picks up the new layers. Bootstrap calls the same script.
+7. **Complete:** platform status degrades on a missing or older-than-26-hours successful backup Job (`succeeded >= 1`). Unit coverage and read-only batch RBAC are present. `go run ./cmd/sandtrap-ops image import` builds, imports into K3s with sudo/root, applies manifests, and restarts the Deployment so `IfNotPresent` picks up the new layers. Bootstrap calls the same operation.
 
 **Phase 0 acceptance evidence (2026-08-22):**
 
@@ -40,7 +40,7 @@ This roadmap supersedes the earlier single-stream implementation plan. It makes 
 
 Host backup coverage for `/var/lib/rancher/k3s` remains an operator precondition asserted with `--backup-confirmed`; repository automation cannot prove an external backup system is configured.
 
-**Gate:** passed for database use in the local acceptance environment. Live backup freshness requires running `scripts/import-controller-image.sh` (or bootstrap) on the host and at least one successful labeled backup Job. Do not claim host-level recoverability on another machine until that host's backup coverage is confirmed and its own restore drill succeeds.
+**Gate:** passed for database use in the local acceptance environment. Live backup freshness requires running `go run ./cmd/sandtrap-ops image import` (or bootstrap) on the host and at least one successful labeled backup Job. Do not claim host-level recoverability on another machine until that host's backup coverage is confirmed and its own restore drill succeeds.
 ## Phase 1 — Host and Observability Foundation
 
 **Status:** Acceptance gate passed; optional telemetry hardening paused
