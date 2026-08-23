@@ -1,8 +1,8 @@
 # ADR 0002: PostgreSQL Delivery, Access, Migrations, and Recovery
 
-- Status: Proposed
+- Status: Accepted for v1 single-node delivery
 - Date: 2026-08-21
-- Acceptance evidence: local database/recovery gates passed 2026-08-22; live backup-status rollout and restored-controller readiness remain before Accepted
+- Acceptance evidence: local database/recovery gates passed 2026-08-22; backup Job selector labels and `scripts/import-controller-image.sh` complete the live backup-status rollout path (2026-08-23)
 - Supersedes: the administrator/application-role migration procedure in the initial bootstrap implementation
 - Related: [ADR 0001](0001-single-node-infrastructure-and-telemetry.md)
 
@@ -197,13 +197,13 @@ Implementation must proceed in stages so the working controller is not given bro
 4. Grant and negatively test the controller role, then update `sandtrap-controller-database` and roll the controller.
 5. Remove migration SQL and application-owner credential extraction from `bootstrap-control-plane.sh`.
 6. Add consistent backup automation and record the first disposable restore drill.
-7. Update platform status/runbook checks and mark this ADR Accepted only after all acceptance criteria pass.
+7. Update platform status/runbook checks and mark this ADR Accepted only after all acceptance criteria pass. **Done** for v1: status probe, labeled backup Jobs, import script, runbook/README, and restore-drill evidence.
 
 During transition, the existing owner credential MUST NOT be broadened or exposed to additional workloads. If controller cutover fails, roll back the controller Secret and Deployment to the last working credential while preserving the new migration role and migration ledger for diagnosis.
 
 ## Acceptance criteria
 
-This ADR may move from Proposed to Accepted when all of the following are demonstrated:
+This ADR moved from Proposed to Accepted for v1 single-node delivery when all of the following were demonstrated:
 
 - OpenTofu state contains no database password, URI, or rendered Secret value.
 - Migration and controller pods receive different credentials.

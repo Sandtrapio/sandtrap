@@ -117,6 +117,7 @@ func (k *KubernetesClient) Probes() []Probe {
 	probes = append(probes, Probe{Name: "kubernetes.postgresql_backup", Critical: false, Run: func(ctx context.Context) error {
 		type job struct {
 			Status struct {
+				Succeeded      int32      `json:"succeeded"`
 				CompletionTime *time.Time `json:"completionTime"`
 			} `json:"status"`
 		}
@@ -130,7 +131,10 @@ func (k *KubernetesClient) Probes() []Probe {
 		}
 		var latest time.Time
 		for _, candidate := range result.Items {
-			if candidate.Status.CompletionTime != nil && candidate.Status.CompletionTime.After(latest) {
+			if candidate.Status.Succeeded < 1 || candidate.Status.CompletionTime == nil {
+				continue
+			}
+			if candidate.Status.CompletionTime.After(latest) {
 				latest = candidate.Status.CompletionTime.UTC()
 			}
 		}

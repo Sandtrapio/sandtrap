@@ -287,8 +287,7 @@ run_psql_file "$emergency_username" "$emergency_password" \
 unset emergency_password
 
 cd "$root_dir"
-"${docker_cmd[@]}" build -t "$controller_image" .
-"${docker_cmd[@]}" save "$controller_image" | "${privileged[@]}" k3s ctr images import -
+"$root_dir/scripts/import-controller-image.sh" --image "$controller_image" --namespace "$namespace" --skip-deploy
 runner_id=$("${docker_cmd[@]}" image inspect --format '{{.Id}}' "$controller_image")
 "$root_dir/scripts/run-postgres-migrations.sh" \
   --namespace "$namespace" \
@@ -313,9 +312,10 @@ kubectl -n "$namespace" create secret generic "$controller_secret" \
 rm -f -- "$controller_url_file"
 
 if ! "$skip_controller"; then
-  cd "$root_dir"
-  kubectl apply -k deploy/controller
-  kubectl -n "$namespace" rollout status deployment/sandtrap-controller --timeout=2m
+  "$root_dir/scripts/import-controller-image.sh" \
+    --image "$controller_image" \
+    --namespace "$namespace" \
+    --skip-build
 fi
 
 echo
@@ -324,4 +324,4 @@ echo "Check services: kubectl -n ${namespace} get pods,pvc,svc"
 echo "Inspect platform status: kubectl -n ${namespace} port-forward deployment/sandtrap-controller 8080:8080"
 echo "Then run: go run ./cmd/sandtrap platform status"
 echo "Read telemetry access: docs/Docs/Maintainer Runbook — Control Plane and Telemetry.md"
-echo "Controller lifecycle APIs are available; CLI lifecycle and scoped backend-query wiring remain."
+echo "CLI lifecycle and Loki log query are wired; expiry scheduling and traces/metrics adapters remain (Phase 2)."

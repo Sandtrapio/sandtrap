@@ -38,7 +38,7 @@ Day-to-day maintainers: after the host is installed, use the [Maintainer Runbook
 | `infra` | OpenTofu + Helm platform deployment |
 | `deploy` | Controller, PostgreSQL role-contract, and OTel Collector manifests |
 | `fixtures` | Bounded mock workloads for lifecycle and telemetry checks |
-| `scripts` | Host bootstrap plus migration, privilege, backup, and restore verification |
+| `scripts` | Host bootstrap, controller image import into K3s, plus migration, privilege, backup, and restore verification |
 | `docs/Docs` | PRD, ADRs, toolchain guide, runbook, roadmap |
 
 ---
@@ -128,6 +128,23 @@ objects, ledger checksums, foreign keys/indexes, and the controller privilege
 contract, then records sanitized Markdown evidence. Evidence defaults to
 `docs/operations/postgres-restore-drills/`; no live database data is changed.
 
+### Refresh the controller image in local K3s
+
+After controller or status-probe changes, rebuild and import without a full
+bootstrap:
+
+```bash
+scripts/import-controller-image.sh
+```
+
+`import-controller-image.sh [--image <reference>] [--namespace <name>]
+[--timeout <duration>] [--skip-build] [--skip-deploy]` builds the local
+controller tag (unless `--skip-build`), imports it into K3s containerd with
+root/sudo, applies `deploy/controller`, and restarts the Deployment so
+`IfNotPresent` loads the new layers. `--skip-deploy` is for bootstrap's early
+import before migrations. Confirm `kubernetes.postgresql_backup` with
+`go run ./cmd/sandtrap platform status` after a successful labeled backup Job.
+
 OpenTofu-only and tear-down sequences: [infra/README.md](infra/README.md). Ongoing operations, backups, and telemetry access: [Maintainer Runbook](docs/Docs/Maintainer%20Runbook%20%E2%80%94%20Control%20Plane%20and%20Telemetry.md).
 
 ---
@@ -203,7 +220,11 @@ curl -fsS -X DELETE http://127.0.0.1:8080/api/v1/sandboxes/sbx-example \
 ### Platform health
 
 The non-critical `kubernetes.postgresql_backup` check degrades when no successful
-backup Job is recorded or the latest completion is older than 26 hours.
+labeled backup Job (`succeeded >= 1`) is recorded or the latest completion is
+older than 26 hours. On an existing host, run `scripts/import-controller-image.sh`
+after pulling Phase 0 probe changes, and ensure backup Jobs carry
+`app.kubernetes.io/name=sandtrap-postgresql-backup` (re-apply
+`deploy/postgres/backup.yaml` if needed).
 ```bash
 go run ./cmd/sandtrap platform status
 go run ./cmd/sandtrap platform status --output json

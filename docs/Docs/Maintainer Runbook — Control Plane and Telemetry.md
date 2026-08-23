@@ -1,6 +1,6 @@
 # Maintainer Runbook — Control Plane and Telemetry
 
-This runbook operates the initial, single-node Sandbox Platform described in [ADR 0001](adr/0001-single-node-infrastructure-and-telemetry.md). [ADR 0002](adr/0002-postgresql-delivery-access-migrations-and-recovery.md) remains Proposed until the live backup-status controller image is imported; its role, migration, backup, and restore requirements are already implemented. Phased status and remaining gates live in the [Implementation Roadmap](Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md). Install host prerequisites first using [Ubuntu Host Toolchain Installation Guide](Ubuntu%20Host%20Toolchain%20Installation%20Guide.md).
+This runbook operates the initial, single-node Sandbox Platform described in [ADR 0001](adr/0001-single-node-infrastructure-and-telemetry.md). [ADR 0002](adr/0002-postgresql-delivery-access-migrations-and-recovery.md) is Accepted for v1 single-node delivery. Phased status and remaining gates live in the [Implementation Roadmap](Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md). Install host prerequisites first using [Ubuntu Host Toolchain Installation Guide](Ubuntu%20Host%20Toolchain%20Installation%20Guide.md).
 
 > The controller and `sandtrap` CLI expose maintainer-only create, inspect, list, destroy, and ownership-scoped log queries. Expiry still needs a five-minute scheduler in the controller process, and traces/metrics query adapters are not wired yet—use the direct Tempo/Prometheus procedures below for those signals. Catalog provisioning of fixtures remains Phase 3 work gated by the Phase 2 gate.
 
@@ -133,15 +133,25 @@ succeed and prints no row data or credentials.
 
 ## 4. Build and start the control-plane shell
 
-The controller image is deliberately local. Build it on the host and import it into the K3s container runtime:
+The controller image is deliberately local. After a Phase 0 controller/status change, rebuild, import into K3s, apply manifests, and restart the Deployment so `imagePullPolicy: IfNotPresent` loads the new layers:
+
+```bash
+cd /path/to/sandtrap
+scripts/import-controller-image.sh
+```
+
+Equivalent manual steps (bootstrap uses the same import path):
 
 ```bash
 cd /path/to/sandtrap
 docker build -t sandtrap-controller:0.1.0 .
 docker save sandtrap-controller:0.1.0 | sudo k3s ctr images import -
 kubectl apply -k deploy/controller
+kubectl -n sandtrap-system rollout restart deployment/sandtrap-controller
 kubectl -n sandtrap-system rollout status deployment/sandtrap-controller
 ```
+
+Flags: `--skip-build` imports an already-built local tag; `--skip-deploy` only imports (bootstrap uses this before migrations); `--image`, `--namespace`, and `--timeout` override defaults.
 
 Check its liveness and dependency-aware platform status:
 
@@ -292,8 +302,12 @@ the live database. Use `--evidence-dir <path>`, `--namespace <name>`, or
 `--timeout <duration>` when the defaults do not fit the target host.
 
 `platform status` reports `kubernetes.postgresql_backup` as degraded when no
-successful labeled backup Job exists or the latest completion is older than 26
-hours. The check is operationally important but not readiness-critical.
+successful labeled backup Job (`app.kubernetes.io/name=sandtrap-postgresql-backup`
+with `succeeded >= 1`) exists or the latest completion is older than 26 hours.
+The check is operationally important but not readiness-critical. Re-apply
+`deploy/postgres/backup.yaml` (or rerun `scripts/run-postgres-backup.sh`) so
+CronJob-created Jobs carry that label, then roll the controller with
+`scripts/import-controller-image.sh` if the running image predates the probe.
 
 - PostgreSQL, Loki, Tempo, and Prometheus use local persistent volumes. The logical database backup schedule retains seven daily artifacts; telemetry retention remains seven days.
 - Verify the host backup process includes `/var/lib/rancher/k3s`, including both live and backup PVCs, before creating any sandbox.
@@ -303,13 +317,12 @@ hours. The check is operationally important but not readiness-critical.
 
 ## 8. What must be completed before platform use
 
-Aligned with the [Implementation Roadmap](Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md). Already done for local acceptance: database roles/migrations/backup/restore (Phase 0 gates), host observability smoke (Phase 1), CLI lifecycle + Loki log query, and PostgreSQL/Kubernetes adapters. Remaining before delegating sandbox access beyond a platform maintainer:
+Aligned with the [Implementation Roadmap](Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md). Phase 0 and Phase 1 gates are complete in repository form; on each host run `scripts/import-controller-image.sh` (or full bootstrap) so live `platform status` includes backup freshness. Remaining before delegating sandbox access beyond a platform maintainer:
 
-1. Import the rebuilt controller image into local K3s so live `platform status` exposes backup freshness (Phase 0 rollout remainder; requires host sudo for containerd).
-2. Schedule the idle-expiry reconciler every five minutes so claimed expiries delete namespace-owned resources, record the lifecycle event, and retain metadata/telemetry for seven days (Phase 2).
-3. Finish ownership-scoped traces and metrics query adapters; keep Loki, Tempo, and Prometheus direct access maintainer-only (Phase 2).
-4. Pass the Phase 2 gate: two owners create isolated sandboxes, cannot retrieve each other’s telemetry, and one idle sandbox tears down without deleting its retained record.
-5. Complete Phase 3 fixture admission: immutable digest, controller-owned provisioning/teardown, and catalog recording for `fixtures/http-api` (then optionally a second fixture).
-6. On each dedicated host: confirm `/var/lib/rancher/k3s` backup coverage and run that host’s own restore drill before claiming recoverability there.
+1. Schedule the idle-expiry reconciler every five minutes so claimed expiries delete namespace-owned resources, record the lifecycle event, and retain metadata/telemetry for seven days (Phase 2).
+2. Finish ownership-scoped traces and metrics query adapters; keep Loki, Tempo, and Prometheus direct access maintainer-only (Phase 2).
+3. Pass the Phase 2 gate: two owners create isolated sandboxes, cannot retrieve each other’s telemetry, and one idle sandbox tears down without deleting its retained record.
+4. Complete Phase 3 fixture admission: immutable digest, controller-owned provisioning/teardown, and catalog recording for `fixtures/http-api` (then optionally a second fixture).
+5. On each dedicated host: confirm `/var/lib/rancher/k3s` backup coverage and run that host’s own restore drill before claiming recoverability there.
 
 Until the Phase 2 gate passes, this remains a maintainer-operated foundation—not a self-service sandbox platform.

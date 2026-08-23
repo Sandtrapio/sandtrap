@@ -17,7 +17,7 @@ func TestKubernetesProbeHealthyPods(t *testing.T) {
 			return
 		}
 		if strings.HasSuffix(r.URL.Path, "/jobs") {
-			_, _ = w.Write([]byte(`{"items":[{"status":{"completionTime":"2026-08-22T04:48:00Z"}}]}`))
+			_, _ = w.Write([]byte(`{"items":[{"status":{"succeeded":1,"completionTime":"2026-08-22T04:48:00Z"}}]}`))
 			return
 		}
 		if !strings.Contains(r.URL.RawQuery, "labelSelector") {
@@ -64,7 +64,7 @@ func TestKubernetesBackupProbeFresh(t *testing.T) {
 	now := time.Date(2026, 8, 22, 4, 50, 0, 0, time.UTC)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/jobs") {
-			_, _ = w.Write([]byte(`{"items":[{"status":{"completionTime":"2026-08-22T04:48:00Z"}}]}`))
+			_, _ = w.Write([]byte(`{"items":[{"status":{"succeeded":1,"completionTime":"2026-08-22T04:48:00Z"}}]}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}`))
@@ -73,6 +73,26 @@ func TestKubernetesBackupProbeFresh(t *testing.T) {
 	k := &KubernetesClient{BaseURL: server.URL, Namespace: "sandtrap-system", HTTP: server.Client(), Now: func() time.Time { return now }}
 	if err := backupProbe(k).Run(context.Background()); err != nil {
 		t.Fatalf("fresh backup probe failed: %v", err)
+	}
+}
+
+func TestKubernetesBackupProbeIgnoresUnsuccessfulJobs(t *testing.T) {
+	now := time.Date(2026, 8, 22, 4, 50, 0, 0, time.UTC)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/jobs") {
+			_, _ = w.Write([]byte(`{"items":[
+				{"status":{"succeeded":0,"completionTime":"2026-08-22T04:48:00Z"}},
+				{"status":{"succeeded":1}}
+			]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}`))
+	}))
+	defer server.Close()
+	k := &KubernetesClient{BaseURL: server.URL, Namespace: "sandtrap-system", HTTP: server.Client(), Now: func() time.Time { return now }}
+	err := backupProbe(k).Run(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "no successful PostgreSQL backup") {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }
 
@@ -89,7 +109,7 @@ func TestKubernetesProbeStale(t *testing.T) {
 	now := time.Date(2026, 8, 22, 4, 50, 0, 0, time.UTC)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/jobs") {
-			_, _ = w.Write([]byte(`{"items":[{"status":{"completionTime":"2026-08-20T04:48:00Z"}}]}`))
+			_, _ = w.Write([]byte(`{"items":[{"status":{"succeeded":1,"completionTime":"2026-08-20T04:48:00Z"}}]}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}`))
