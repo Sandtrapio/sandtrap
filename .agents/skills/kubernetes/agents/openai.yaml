@@ -1,0 +1,6 @@
+interface:
+  display_name: "Kubernetes"
+  short_description: "Cloud-native Kubernetes standards and patterns"
+  default_prompt: "Use $kubernetes for production-ready Kubernetes configuration, security, and troubleshooting."
+policy:
+  allow_implicit_invocation: true

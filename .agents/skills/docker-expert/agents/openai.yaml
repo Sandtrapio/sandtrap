@@ -1,0 +1,6 @@
+interface:
+  display_name: "Docker Expert"
+  short_description: "Dockerfile, Compose, security, and image optimization"
+  default_prompt: "Use $docker-expert for Dockerfile optimization, container security, Compose, and image issues."
+policy:
+  allow_implicit_invocation: true
