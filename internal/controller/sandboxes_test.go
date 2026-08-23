@@ -251,6 +251,140 @@ func TestSandboxHandlerRequiresActorAndIdempotency(t *testing.T) {
 	}
 }
 
+func TestSandboxServiceCreateReplaysSucceededIdempotencyKey(t *testing.T) {
+	repository := newSandboxRepositoryFake()
+	repository.sandboxes["sbx-1"] = metadata.Sandbox{ID: "sbx-1", OwnerID: "owner-1", Namespace: "sbx-1", State: "draft"}
+	repository.operations["create:request-1"] = metadata.Operation{
+		ID: "op-1", SandboxID: "sbx-1", Type: "create", IdempotencyKey: "create:request-1", State: "succeeded",
+	}
+	namespaces := &namespaceManagerFake{}
+	service := testSandboxService(repository, namespaces)
+
+	view, created, err := service.Create(context.Background(), "owner-1", "sbx-1", "", "request-1")
+	if err != nil || created {
+		t.Fatalf("replay Create() = created:%v err:%v", created, err)
+	}
+	if view.Sandbox.ID != "sbx-1" || len(namespaces.ensured) != 0 {
+		t.Fatalf("view=%#v ensures=%d", view, len(namespaces.ensured))
+	}
+}
+
+func TestSandboxServiceCreateOnRunningSandboxSkipsProvision(t *testing.T) {
+	repository := newSandboxRepositoryFake()
+	repository.sandboxes["sbx-1"] = metadata.Sandbox{ID: "sbx-1", OwnerID: "owner-1", Namespace: "sbx-1", State: "running"}
+	namespaces := &namespaceManagerFake{}
+	service := testSandboxService(repository, namespaces)
+
+	view, created, err := service.Create(context.Background(), "owner-1", "sbx-1", "", "request-1")
+	if err != nil || created {
+		t.Fatalf("Create() on running sandbox = created:%v err:%v", created, err)
+	}
+	if view.Sandbox.State != "running" || len(namespaces.ensured) != 0 {
+		t.Fatalf("view=%#v ensures=%d", view, len(namespaces.ensured))
+	}
+}
+
+func TestSandboxServiceCreateRejectsNamespaceChange(t *testing.T) {
+	repository := newSandboxRepositoryFake()
+	repository.sandboxes["sbx-1"] = metadata.Sandbox{ID: "sbx-1", OwnerID: "owner-1", Namespace: "sbx-1", State: "running"}
+	service := testSandboxService(repository, &namespaceManagerFake{})
+
+	_, _, err := service.Create(context.Background(), "owner-1", "sbx-1", "other-ns", "request-1")
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("Create() error = %v, want ErrConflict", err)
+	}
+}
+
+func TestSandboxServiceCreateRejectsFailedIdempotencyKeyReuse(t *testing.T) {
+	repository := newSandboxRepositoryFake()
+	repository.sandboxes["sbx-1"] = metadata.Sandbox{ID: "sbx-1", OwnerID: "owner-1", Namespace: "sbx-1", State: "failed"}
+	repository.operations["create:request-1"] = metadata.Operation{
+		ID: "op-1", SandboxID: "sbx-1", Type: "create", IdempotencyKey: "create:request-1", State: "failed",
+	}
+	service := testSandboxService(repository, &namespaceManagerFake{})
+
+	_, _, err := service.Create(context.Background(), "owner-1", "sbx-1", "", "request-1")
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("Create() error = %v, want ErrConflict", err)
+	}
+}
+
+func TestSandboxServiceCreateRejectsTornDownSandbox(t *testing.T) {
+	repository := newSandboxRepositoryFake()
+	repository.sandboxes["sbx-1"] = metadata.Sandbox{ID: "sbx-1", OwnerID: "owner-1", Namespace: "sbx-1", State: "torn_down"}
+	service := testSandboxService(repository, &namespaceManagerFake{})
+
+	_, _, err := service.Create(context.Background(), "owner-1", "sbx-1", "", "request-1")
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("Create() error = %v, want ErrConflict", err)
+	}
+}
+
+func TestSandboxServiceCreateRejectsInvalidRequest(t *testing.T) {
+	service := testSandboxService(newSandboxRepositoryFake(), &namespaceManagerFake{})
+
+	_, _, err := service.Create(context.Background(), "owner-1", "INVALID", "", "request-1")
+	if !errors.Is(err, ErrInvalid) {
+		t.Fatalf("invalid sandbox ID error = %v, want ErrInvalid", err)
+	}
+	_, _, err = service.Create(context.Background(), "owner-1", "sbx-1", "INVALID", "request-1")
+	if !errors.Is(err, ErrInvalid) {
+		t.Fatalf("invalid namespace error = %v, want ErrInvalid", err)
+	}
+	_, _, err = service.Create(context.Background(), "owner-1", "sbx-1", "", "")
+	if !errors.Is(err, ErrInvalid) {
+		t.Fatalf("missing idempotency key error = %v, want ErrInvalid", err)
+	}
+}
+
+func TestSandboxServiceDestroyReplaysSucceededIdempotencyKey(t *testing.T) {
+	repository := newSandboxRepositoryFake()
+	repository.sandboxes["sbx-1"] = metadata.Sandbox{ID: "sbx-1", OwnerID: "owner-1", Namespace: "sbx-1", State: "tearing_down"}
+	repository.operations["destroy:request-1"] = metadata.Operation{
+		ID: "op-1", SandboxID: "sbx-1", Type: "destroy", IdempotencyKey: "destroy:request-1", State: "succeeded",
+	}
+	namespaces := &namespaceManagerFake{}
+	service := testSandboxService(repository, namespaces)
+
+	view, err := service.Destroy(context.Background(), "owner-1", "sbx-1", "request-1")
+	if err != nil || view.Sandbox.State != "tearing_down" {
+		t.Fatalf("replay Destroy() = %#v err:%v", view, err)
+	}
+	if len(namespaces.deleted) != 0 {
+		t.Fatalf("replay should not delete namespace again, got %d deletes", len(namespaces.deleted))
+	}
+}
+
+func TestSandboxServiceDestroyOnTornDownSandboxIsIdempotent(t *testing.T) {
+	repository := newSandboxRepositoryFake()
+	now := time.Date(2026, 8, 21, 12, 0, 0, 0, time.UTC)
+	repository.sandboxes["sbx-1"] = metadata.Sandbox{ID: "sbx-1", OwnerID: "owner-1", Namespace: "sbx-1", State: "torn_down", TornDownAt: &now}
+	namespaces := &namespaceManagerFake{}
+	service := testSandboxService(repository, namespaces)
+
+	view, err := service.Destroy(context.Background(), "owner-1", "sbx-1", "request-1")
+	if err != nil || view.Sandbox.State != "torn_down" {
+		t.Fatalf("Destroy() on torn_down sandbox = %#v err:%v", view, err)
+	}
+	if len(namespaces.deleted) != 0 {
+		t.Fatalf("Destroy() on torn_down sandbox should not delete namespace")
+	}
+}
+
+func TestSandboxServiceDestroyRejectsFailedIdempotencyKeyReuse(t *testing.T) {
+	repository := newSandboxRepositoryFake()
+	repository.sandboxes["sbx-1"] = metadata.Sandbox{ID: "sbx-1", OwnerID: "owner-1", Namespace: "sbx-1", State: "running"}
+	repository.operations["destroy:request-1"] = metadata.Operation{
+		ID: "op-1", SandboxID: "sbx-1", Type: "destroy", IdempotencyKey: "destroy:request-1", State: "failed",
+	}
+	service := testSandboxService(repository, &namespaceManagerFake{})
+
+	_, err := service.Destroy(context.Background(), "owner-1", "sbx-1", "request-1")
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("Destroy() error = %v, want ErrConflict", err)
+	}
+}
+
 func TestSandboxHandlerUnavailableDependenciesReturn503(t *testing.T) {
 	mux := http.NewServeMux()
 	SandboxHandler{}.Register(mux)

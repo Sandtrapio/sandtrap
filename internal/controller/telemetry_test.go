@@ -53,6 +53,84 @@ func TestSandboxServiceQueryTelemetryRequiresOwnershipAndScopesLogs(t *testing.T
 	}
 }
 
+func TestLokiLogQuerierQueryLogsBuildsRequestAndReturnsJSON(t *testing.T) {
+	start := time.Date(2026, 8, 22, 4, 0, 0, 0, time.UTC)
+	end := start.Add(15 * time.Minute)
+	var sawQuery, sawLimit string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/loki/api/v1/query_range" {
+			t.Fatalf("path = %s", r.URL.Path)
+		}
+		sawQuery = r.URL.Query().Get("query")
+		sawLimit = r.URL.Query().Get("limit")
+		_, _ = w.Write([]byte(`{"status":"success"}`))
+	}))
+	t.Cleanup(server.Close)
+
+	querier := LokiLogQuerier{BaseURL: server.URL, HTTPClient: server.Client()}
+	body, err := querier.QueryLogs(context.Background(), `{app="demo"}`, start, end, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sawQuery != `{app="demo"}` || sawLimit != "100" || string(body) != `{"status":"success"}` {
+		t.Fatalf("query=%q limit=%q body=%s", sawQuery, sawLimit, body)
+	}
+}
+
+func TestLokiLogQuerierRejectsMissingBaseURL(t *testing.T) {
+	_, err := LokiLogQuerier{}.QueryLogs(context.Background(), "{}", time.Now(), time.Now(), 10)
+	if !errors.Is(err, ErrInvalid) {
+		t.Fatalf("error = %v, want ErrInvalid", err)
+	}
+}
+
+func TestLokiLogQuerierSurfacesHTTPError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "bad query", http.StatusBadRequest)
+	}))
+	t.Cleanup(server.Close)
+
+	_, err := LokiLogQuerier{BaseURL: server.URL, HTTPClient: server.Client()}.QueryLogs(
+		context.Background(), "{}", time.Now(), time.Now(), 10,
+	)
+	if err == nil || !strings.Contains(err.Error(), "HTTP 400") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestLokiLogQuerierRejectsNonJSONResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("not json"))
+	}))
+	t.Cleanup(server.Close)
+
+	_, err := LokiLogQuerier{BaseURL: server.URL, HTTPClient: server.Client()}.QueryLogs(
+		context.Background(), "{}", time.Now(), time.Now(), 10,
+	)
+	if err == nil || !strings.Contains(err.Error(), "non-JSON") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestSandboxServiceQueryTelemetryRejectsUnconfiguredSignals(t *testing.T) {
+	repository := newSandboxRepositoryFake()
+	service := testSandboxService(repository, &namespaceManagerFake{})
+	if _, _, err := service.Create(context.Background(), "owner-1", "sbx-1", "", "create-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, signal := range []string{"traces", "metrics"} {
+		_, err := service.QueryTelemetry(context.Background(), "owner-1", "sbx-1", signal, `{}`)
+		if !errors.Is(err, ErrInvalid) {
+			t.Fatalf("%s error = %v, want ErrInvalid", signal, err)
+		}
+	}
+	_, err := service.QueryTelemetry(context.Background(), "owner-1", "sbx-1", "logs", `{}`)
+	if !errors.Is(err, ErrInvalid) {
+		t.Fatalf("logs without backend error = %v, want ErrInvalid", err)
+	}
+}
+
 func TestSandboxHandlerTelemetryQueryContract(t *testing.T) {
 	repository := newSandboxRepositoryFake()
 	service := testSandboxService(repository, &namespaceManagerFake{})

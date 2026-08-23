@@ -1,0 +1,53 @@
+name: Test
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Run unit tests
+        run: go test ./...
+
+      - name: Run fixture tests
+        run: (cd fixtures/http-api && go test ./...)
+
+  postgres-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: sandtrap
+          POSTGRES_PASSWORD: sandtrap
+          POSTGRES_DB: sandtrap_control
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sandtrap -d sandtrap_control"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      SANDTRAP_TEST_POSTGRES: postgres://sandtrap:sandtrap@localhost:5432/sandtrap_control?sslmode=disable
+      PGUSER: sandtrap
+      PGPASSWORD: sandtrap
+      PGDATABASE: sandtrap_control
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Run PostgreSQL integration tests
+        run: go test ./internal/migration/ ./internal/metadata/ -run 'Integration|PostgresIntegration'

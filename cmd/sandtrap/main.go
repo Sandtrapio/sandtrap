@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -192,18 +193,22 @@ func platformStatus(args []string) {
 		data, _ := json.MarshalIndent(report, "", "  ")
 		fmt.Println(string(data))
 	} else {
-		fmt.Printf("Platform: %s  Checked: %s  Controller: %s\n", strings.ToUpper(string(report.Status)), report.CheckedAt.Format(time.RFC3339), report.ControllerVersion)
-		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(w, "COMPONENT\tSTATUS\tCRITICAL\tLATENCY\tMESSAGE")
-		sort.SliceStable(report.Checks, func(i, j int) bool { return report.Checks[i].Name < report.Checks[j].Name })
-		for _, c := range report.Checks {
-			fmt.Fprintf(w, "%s\t%s\t%t\t%dms\t%s\n", c.Name, c.Status, c.Critical, c.LatencyMS, c.Message)
-		}
-		_ = w.Flush()
+		renderPlatformStatusTable(os.Stdout, report)
 	}
 	if report.Status != platformstatus.Healthy {
 		os.Exit(1)
 	}
+}
+
+func renderPlatformStatusTable(w io.Writer, report platformstatus.Report) {
+	fmt.Fprintf(w, "Platform: %s  Checked: %s  Controller: %s\n", strings.ToUpper(string(report.Status)), report.CheckedAt.Format(time.RFC3339), report.ControllerVersion)
+	tab := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tab, "COMPONENT\tSTATUS\tCRITICAL\tLATENCY\tMESSAGE")
+	sort.SliceStable(report.Checks, func(i, j int) bool { return report.Checks[i].Name < report.Checks[j].Name })
+	for _, c := range report.Checks {
+		fmt.Fprintf(tab, "%s\t%s\t%t\t%dms\t%s\n", c.Name, c.Status, c.Critical, c.LatencyMS, c.Message)
+	}
+	_ = tab.Flush()
 }
 
 
