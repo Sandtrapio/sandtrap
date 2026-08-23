@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sandtrap/platform/internal/platformstatus"
+	controllerapi "github.com/sandtrap/platform/internal/controller"
 )
 
 func TestValueParsesFlagPairs(t *testing.T) {
@@ -55,6 +56,21 @@ func TestEnvOrReturnsFallback(t *testing.T) {
 	t.Setenv("SANDTRAP_TEST_ENV", "")
 	if got := envOr("SANDTRAP_TEST_ENV", "fallback"); got != "fallback" {
 		t.Fatalf("envOr(fallback) = %q", got)
+	}
+}
+
+func TestExpiryIntervalDefaultsAndOverrides(t *testing.T) {
+	t.Setenv("SANDTRAP_EXPIRY_INTERVAL", "")
+	if got := expiryInterval(); got != controllerapi.DefaultExpiryInterval {
+		t.Fatalf("default = %s", got)
+	}
+	t.Setenv("SANDTRAP_EXPIRY_INTERVAL", "30s")
+	if got := expiryInterval(); got != 30*time.Second {
+		t.Fatalf("override = %s", got)
+	}
+	t.Setenv("SANDTRAP_EXPIRY_INTERVAL", "nope")
+	if got := expiryInterval(); got != controllerapi.DefaultExpiryInterval {
+		t.Fatalf("invalid = %s", got)
 	}
 }
 

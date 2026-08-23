@@ -2,7 +2,7 @@
 
 This runbook operates the initial, single-node Sandbox Platform described in [ADR 0001](adr/0001-single-node-infrastructure-and-telemetry.md). [ADR 0002](adr/0002-postgresql-delivery-access-migrations-and-recovery.md) is Accepted for v1 single-node delivery. Phased status and remaining gates live in the [Implementation Roadmap](Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md). Install host prerequisites first using [Ubuntu Host Toolchain Installation Guide](Ubuntu%20Host%20Toolchain%20Installation%20Guide.md).
 
-> The controller and `sandtrap` CLI expose maintainer-only create, inspect, list, destroy, and ownership-scoped telemetry queries for logs, traces, and metrics. Expiry still needs a five-minute scheduler in the controller process. Catalog provisioning of fixtures remains Phase 3 work gated by the Phase 2 gate. Direct Tempo/Prometheus port-forwards below are for deep debugging only.
+> The controller and `sandtrap` CLI expose maintainer-only create, inspect, list, destroy, and ownership-scoped telemetry queries for logs, traces, and metrics. The controller also runs idle expiry every five minutes (claim → delete namespace → retain `torn_down` metadata). Catalog provisioning of fixtures remains Phase 3 work gated by the Phase 2 host gate. Direct Tempo/Prometheus port-forwards below are for deep debugging only.
 
 
 
@@ -176,7 +176,9 @@ The default controller URL is `http://127.0.0.1:8080`. Override it with `--contr
 
 Prometheus scrapes `/metrics` and evaluates the `sandtrap-platform` rules. Alertmanager is intentionally disabled, so inspect active alerts through the maintainer-only Prometheus UI/API until external routing is introduced.
 
-The controller has PostgreSQL repository and Kubernetes namespace lifecycle adapters, CLI-backed create/inspect/list/destroy, and ownership-scoped Loki/Tempo/Prometheus queries. Remaining before the Phase 2 gate: schedule idle expiry every five minutes. Catalog provisioning is Phase 3. Keep direct backend access maintainer-only for deep debugging.
+The controller has PostgreSQL repository and Kubernetes namespace lifecycle adapters, CLI-backed create/inspect/list/destroy, ownership-scoped Loki/Tempo/Prometheus queries, and a five-minute idle-expiry scheduler. Catalog provisioning is Phase 3. Keep direct backend access maintainer-only for deep debugging.
+
+Idle expiry: on start and every five minutes the controller lists sandboxes with `expires_at <= now`, atomically claims `expire:<id>`, deletes the sandbox namespace, and marks the row `torn_down` without deleting metadata or telemetry references. Override the interval with `SANDTRAP_EXPIRY_INTERVAL` (Go duration, for example `30s`) only on disposable test deployments. After pulling controller changes, run `go run ./cmd/sandtrap-ops image import` so the live Deployment includes the scheduler.
 
 Build and exercise the maintainer CLI locally (with the controller port-forward from above):
 
@@ -321,11 +323,10 @@ CronJob-created Jobs carry that label, then roll the controller with
 
 ## 8. What must be completed before platform use
 
-Aligned with the [Implementation Roadmap](Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md). Phase 0 and Phase 1 gates are complete in repository form; on each host run `go run ./cmd/sandtrap-ops image import` (or full bootstrap) so live `platform status` includes backup freshness. Remaining before delegating sandbox access beyond a platform maintainer:
+Aligned with the [Implementation Roadmap](Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md). Phase 0–2 are complete in repository form. On each host: run `go run ./cmd/sandtrap-ops image import` (or full bootstrap) so live `platform status` includes backup freshness and the expiry scheduler, then prove the Phase 2 gate before delegating sandbox access beyond a platform maintainer:
 
-1. Schedule the idle-expiry reconciler every five minutes so claimed expiries delete namespace-owned resources, record the lifecycle event, and retain metadata/telemetry for seven days (Phase 2).
-2. Pass the Phase 2 gate: two owners create isolated sandboxes, cannot retrieve each other’s telemetry, and one idle sandbox tears down without deleting its retained record.
-3. Complete Phase 3 fixture admission: immutable digest, controller-owned provisioning/teardown, and catalog recording for `fixtures/http-api` (then optionally a second fixture).
-4. On each dedicated host: confirm `/var/lib/rancher/k3s` backup coverage and run that host’s own restore drill before claiming recoverability there.
+1. Pass the Phase 2 gate procedure (two owners, cross-owner telemetry denied, idle expiry retains `torn_down` metadata) documented in the Implementation Roadmap.
+2. Complete Phase 3 fixture admission: immutable digest, controller-owned provisioning/teardown, and catalog recording for `fixtures/http-api` (then optionally a second fixture).
+3. On each dedicated host: confirm `/var/lib/rancher/k3s` backup coverage and run that host’s own restore drill before claiming recoverability there.
 
-Until the Phase 2 gate passes, this remains a maintainer-operated foundation—not a self-service sandbox platform.
+Until the Phase 2 host gate passes, this remains a maintainer-operated foundation—not a self-service sandbox platform.

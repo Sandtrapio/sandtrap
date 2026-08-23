@@ -113,6 +113,9 @@ func runMigrations(args []string) {
 }
 
 func runController() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	checker := &platformstatus.Checker{Version: version, PerCheckTimeout: 2 * time.Second, OverallTimeout: 8 * time.Second}
 	checker.Probes = append(checker.Probes, platformstatus.Probe{Name: "controller.process", Critical: true, Run: func(context.Context) error { return nil }})
 	databaseURL := os.Getenv("DATABASE_URL")
@@ -143,13 +146,19 @@ func runController() {
 		pool, err = pgxpool.New(context.Background(), databaseURL)
 		if err == nil {
 			if namespaces, kubeErr := kubernetes.NewInCluster(); kubeErr == nil {
+				store := metadata.NewStore(pool)
 				sandboxService = &controllerapi.SandboxService{
-					Repository: metadata.NewStore(pool),
+					Repository: store,
 					Namespaces: namespaces,
 					Logs:       controllerapi.LokiLogQuerier{BaseURL: envOr("LOKI_URL", "http://loki-gateway"), HTTPClient: client},
 					Traces:     controllerapi.TempoTraceQuerier{BaseURL: envOr("TEMPO_URL", "http://tempo:3200"), HTTPClient: client},
 					Metrics:    controllerapi.PrometheusMetricsQuerier{BaseURL: envOr("PROMETHEUS_URL", "http://prometheus-server"), HTTPClient: client},
 				}
+				go controllerapi.ExpiryScheduler{
+					Reconciler: controllerapi.Reconciler{Repository: store, Namespaces: namespaces, Now: time.Now},
+					Interval:   expiryInterval(),
+					Logf:       func(format string, values ...any) { fmt.Printf(format+"\n", values...) },
+				}.Run(ctx)
 			} else {
 				fmt.Println("sandbox API disabled: Kubernetes service account is unavailable")
 			}
@@ -162,10 +171,30 @@ func runController() {
 	}
 	controllerapi.SandboxHandler{Service: sandboxService}.Register(mux)
 
+	server := &http.Server{Addr: ":8080", Handler: mux}
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = server.Shutdown(shutdownCtx)
+	}()
 	fmt.Println("controller listening on :8080")
-	if err := http.ListenAndServe(":8080", mux); err != nil {
+	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		fatal(err.Error())
 	}
+}
+
+func expiryInterval() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("SANDTRAP_EXPIRY_INTERVAL"))
+	if raw == "" {
+		return controllerapi.DefaultExpiryInterval
+	}
+	interval, err := time.ParseDuration(raw)
+	if err != nil || interval <= 0 {
+		fmt.Printf("ignoring invalid SANDTRAP_EXPIRY_INTERVAL %q; using %s\n", raw, controllerapi.DefaultExpiryInterval)
+		return controllerapi.DefaultExpiryInterval
+	}
+	return interval
 }
 
 func platformStatus(args []string) {

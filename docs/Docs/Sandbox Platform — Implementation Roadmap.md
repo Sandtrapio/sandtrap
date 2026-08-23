@@ -13,7 +13,7 @@ This roadmap supersedes the earlier single-stream implementation plan. It makes 
 | Maintainer ops in Go (ADR 0003) | Complete except shim retirement | `sandtrap-ops` covers host, secrets, image, postgres, and bootstrap with package tests and CI coverage/race gates. `scripts/*.sh` are forwarding shims only—delete them once no call sites remain (ADR 0003 Phase 6). |
 | Phase 0 — Database Foundation | Complete (operator image import in Go) | Roles, checksum migration, least privilege, scheduled backup, restore drill, and backup-freshness probe are in source. On the Ubuntu host run `go run ./cmd/sandtrap-ops image import` (or `sandtrap-ops bootstrap`) so live `platform status` exposes `kubernetes.postgresql_backup`. |
 | Phase 1 — Host and Observability Foundation | Acceptance gate passed | K3s services are deployed and the bounded smoke test located correlated logs, metrics, and traces. Further telemetry ergonomics are checkpointed on `feature/complete-telemetry` and intentionally paused. |
-| Phase 2 — Control Plane and Sandbox Lifecycle | In progress | CLI create/inspect/list/destroy and scoped logs/traces/metrics queries are wired. Idle-expiry scheduler and descriptive Phase 2 execution plan land via follow-on PR; host gate still uses `sandtrap-ops image import` after controller changes. |
+| Phase 2 — Control Plane and Sandbox Lifecycle | Complete in repository; host gate proof remains | Lifecycle API/CLI, scoped logs/traces/metrics, and five-minute idle expiry are wired. On the Ubuntu host, run `go run ./cmd/sandtrap-ops image import`, then the gate procedure below. |
 | Phase 3 — Mock Infrastructure Fixtures | In progress, pre-gate development only | The first Sandtrap-owned HTTP/API fixture is implemented with OTLP telemetry and bounded manifests; controller provisioning, isolation validation, digest admission, and teardown remain gated by Phase 2. |
 | Maintainer mock-image discovery | Not started | Can proceed independently, but catalog admission remains gated by Phase 3 checks. |
 | Post-phase WSL-native checkout relocation | Nearly complete | WSL-native clone is the active Cursor workspace. LF git config and Go validation passed. Archive or delete the Windows tree when no unique files remain; retarget `origin` afterward. |
@@ -59,21 +59,67 @@ Host backup coverage for `/var/lib/rancher/k3s` remains an operator precondition
 
 ## Phase 2 — Control Plane and Sandbox Lifecycle
 
-**Status:** In progress
+**Status:** Complete in repository. Host gate proof remains after controller image import.
 
-**Goal:** convert the current Go contracts into an operable platform service.
+**Goal:** turn the Go contracts into an operable single-node control plane: owners create and destroy isolated sandboxes through the CLI, query only their own telemetry, and idle sandboxes tear down automatically while retaining metadata and telemetry.
 
-1. **Complete:** Implement PostgreSQL repository adapters for sandbox, resource, lifecycle-operation, event, and telemetry-reference records.
-2. **Complete:** Implement Kubernetes adapters that create and delete a namespace, service account, resource quota, default-deny policy, and required telemetry/DNS egress rules per sandbox.
-3. **Complete:** Wire CLI commands to the controller API: create, inspect, list, destroy, and scoped telemetry query (logs via Loki, traces via Tempo TraceQL search, metrics via Prometheus `query_range`).
-4. **Partial:** `ExpireIdle` claims an idempotent expiry, deletes the namespace, and records teardown in repository/unit tests, but the controller process does not yet run it every five minutes. Wire the five-minute scheduler and prove idle teardown retains metadata/telemetry for seven days.
-5. **Complete:** Restrict direct Loki, Tempo, and Prometheus access to maintainers; ownership-scoped, sandbox-filtered queries for logs, traces, and metrics go through the CLI/controller. Direct backend port-forwards remain for deep debugging only.
+### Approach
+
+Execute Phase 2 as four sequenced tracks. Do not start a later track until the previous track’s contracts are callable from the controller process. InfraBuilder and fixture catalog admission stay out of this phase; they consume the stable lifecycle and telemetry contracts afterward.
+
+```text
+Track A  Metadata + Kubernetes isolation adapters
+    ↓
+Track B  HTTP API + CLI operator surface (create/inspect/list/destroy)
+    ↓
+Track C  Ownership-scoped telemetry (logs → traces → metrics)
+    ↓
+Track D  Idle expiry loop (claim → delete namespace → retain metadata)
+    ↓
+Gate     Two-owner isolation + idle teardown retention proof on the host
+```
+
+**Execution rules:**
+
+1. **Metadata first.** Every mutating lifecycle path writes PostgreSQL before or atomically with Kubernetes side effects; idempotency keys prevent double-create/double-destroy.
+2. **Namespace is the isolation boundary.** Quotas, default-deny NetworkPolicy, and DNS/OTLP egress are applied by the controller, not by callers.
+3. **Telemetry is never a raw backend hop for owners.** The CLI calls the controller; the controller checks ownership, injects sandbox filters, then queries Loki/Tempo/Prometheus.
+4. **Expiry is claim-then-delete.** Only one worker may claim `expire:<sandbox-id>`; namespace deletion is idempotent; `torn_down` retains the sandbox row and related history.
+5. **Prove on the dedicated host.** Unit tests cover adapters and the scheduler; the Phase 2 gate is a maintainer procedure against the live K3s control plane after `go run ./cmd/sandtrap-ops image import`.
+
+### Tracks and checklist
+
+#### Track A — Persistence and isolation
+
+1. **Complete:** PostgreSQL repository adapters for sandbox, resource, lifecycle-operation, event, and telemetry-reference records.
+2. **Complete:** Kubernetes adapters that create and delete a namespace, service account, resource quota, default-deny policy, and required telemetry/DNS egress rules per sandbox.
+
+#### Track B — Operator surface
+
+3. **Complete:** Wire CLI commands to the controller API: create, inspect, list, destroy. Actor identity is provisional via `X-Sandtrap-Actor-ID` / `--owner` (maintainer-only, not delegated auth).
+
+#### Track C — Authorized telemetry
+
+4. **Complete:** Scoped telemetry query for logs (Loki), traces (Tempo TraceQL search), and metrics (Prometheus `query_range`). Required filter: `telemetry.origin="sandbox"` and `sandbox.id=<id>` (backend-specific label/attribute forms). Direct backend port-forwards remain maintainer debugging only.
+
+#### Track D — Idle expiry
+
+5. **Complete:** `ExpireIdle` claims an idempotent expiry, deletes the namespace-owned compute, records `sandbox_torn_down`, and leaves the metadata row in `torn_down` (telemetry backends retain seven days independently).
+6. **Complete:** Controller process runs `ExpiryScheduler` immediately on start and every five minutes (`SANDTRAP_EXPIRY_INTERVAL` overrides for diagnostics). Failures are logged; the HTTP server continues serving.
+
+### Gate procedure (host)
+
+After importing the rebuilt controller image:
+
+1. As owner A: `sandbox create`, emit fixture or sample telemetry, `telemetry query` for logs/traces/metrics — succeed.
+2. As owner B: create a second sandbox; attempt `telemetry query` and `inspect` against A’s sandbox ID — expect forbidden / not listed.
+3. Force or wait for idle expiry on one sandbox (`expires_at` in the past, or shortened `SANDTRAP_EXPIRY_INTERVAL` in a disposable test deployment): namespace gone; `inspect` still returns `torn_down` metadata; telemetry references remain queryable within retention.
 
 **Gate:** two owners can create isolated sandboxes, cannot retrieve each other’s telemetry, and one idle sandbox tears down without deleting its retained record.
 
 ## Phase 3 — Mock Infrastructure Fixtures
 
-**Status:** In progress; fixture development only until the Phase 2 gate passes
+**Status:** In progress; fixture development only until the Phase 2 host gate is proven
 
 **Goal:** make repeatable, telemetry-rich mock environments easy to launch without admitting arbitrary infrastructure.
 
@@ -81,7 +127,7 @@ Own fixtures in-tree under `fixtures/`. Do not wire InfraBuilder (Terraform + Go
 
 1. **Complete:** Land the Sandtrap-owned `fixtures/http-api` workload (early constraint ideas drawn from InfraBuilder's sample-app manifests, without copying Terraform state, k3d context, ingress, ArgoCD configuration, `.env.local`, or generated state). Runnable application source is Sandtrap-owned.
 2. **Complete:** Add OTel SDK/exporter configuration and a synthetic request mode to the fixture.
-3. **Partial:** Finish a namespace-neutral, resource-bounded Sandtrap manifest and versioned local image for the first fixture. Immutable digest admission, platform-created quota/NetworkPolicy integration, and deployment through the Sandtrap resource contract remain blocked on Phase 2.
+3. **Partial:** Finish a namespace-neutral, resource-bounded Sandtrap manifest and versioned local image for the first fixture. Immutable digest admission, platform-created quota/NetworkPolicy integration, and deployment through the Sandtrap resource contract remain blocked on the Phase 2 host gate.
 4. Add a second fixture only after the first validates the contract: a dependency emulator or synthetic worker that exercises logs, metrics, traces, and bounded failure behavior.
 5. Record each fixture as a supported catalog resource with inputs, limits, telemetry attributes, lifecycle behavior, and teardown ownership.
 

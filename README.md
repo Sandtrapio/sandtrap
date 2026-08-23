@@ -181,6 +181,10 @@ go run ./cmd/sandtrap sandbox destroy --id sbx-example --idempotency-key destroy
 
 Create/inspect/destroy print JSON `SandboxView` payloads. List prints a table by default, or JSON with `--output json`.
 
+### Idle expiry
+
+When the controller process has PostgreSQL and in-cluster Kubernetes configured, it runs `ExpiryScheduler` once at start and then every five minutes. Each tick claims expired sandboxes (`expire:<id>`), deletes the namespace-owned compute, and marks the sandbox `torn_down` while retaining metadata and telemetry references (backends keep signals for seven days). Override the interval with `SANDTRAP_EXPIRY_INTERVAL` (Go duration) only for disposable diagnostics.
+
 ### CLI telemetry query
 
 ```bash
@@ -385,6 +389,8 @@ CloudNativePG reconciles the three named roles from `infra/main.tf`. Their `kube
 | Lifecycle event | `AppendEvent`, `EventsBySandbox` |
 | Telemetry reference | `AddTelemetryReference`, `TelemetryReferencesBySandbox` |
 | Expiry reconciliation | `ExpiredSandboxes`, `ClaimExpiry`, `MarkTornDown` |
+
+`controller.ExpiryScheduler` (default interval `5m`, overridable via `SANDTRAP_EXPIRY_INTERVAL`) calls `Reconciler.ExpireIdle` from the controller process. Claim happens before namespace deletion; `MarkTornDown` updates state and appends `sandbox_torn_down` without deleting the sandbox row.
 
 Single-record lookups return `metadata.ErrNotFound` when absent. `CreateOperation` returns `false` without an error when its idempotency key already exists. `ClaimExpiry` atomically creates the expiry operation and transitions the sandbox to `tearing_down`; `MarkTornDown` completes the sandbox and operation while recording the lifecycle event.
 
