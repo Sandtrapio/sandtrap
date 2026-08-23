@@ -27,6 +27,7 @@ type SandboxRepository interface {
 	CreateSandbox(context.Context, metadata.Sandbox) error
 	Sandbox(context.Context, string) (metadata.Sandbox, error)
 	SandboxesByOwner(context.Context, string) ([]metadata.Sandbox, error)
+	CreateResource(context.Context, metadata.Resource) error
 	ResourcesBySandbox(context.Context, string) ([]metadata.Resource, error)
 	EventsBySandbox(context.Context, string) ([]metadata.Event, error)
 	TelemetryReferencesBySandbox(context.Context, string) ([]metadata.TelemetryReference, error)
@@ -35,6 +36,7 @@ type SandboxRepository interface {
 	ClaimDestroy(context.Context, string, string, string, string) (bool, error)
 	CompleteLifecycleOperation(context.Context, string, string, string, string, string, time.Time) error
 	FailLifecycleOperation(context.Context, string, string, string, string, string, time.Time) error
+	FailOperation(context.Context, string, string, string, string, string, time.Time) error
 }
 
 type SandboxView struct {
@@ -47,6 +49,8 @@ type SandboxView struct {
 type SandboxService struct {
 	Repository SandboxRepository
 	Namespaces NamespaceManager
+	Workloads  WorkloadProvisioner
+	Catalog    CatalogLookup
 	Logs       LogQuerier
 	Traces     TraceQuerier
 	Metrics    MetricsQuerier

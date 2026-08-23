@@ -8,6 +8,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X main.version=
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/sandtrap /sandtrap
+COPY fixtures/http-api/catalog.json /catalog/http-api/catalog.json
+ENV SANDTRAP_CATALOG_ROOT=/catalog
 USER nonroot:nonroot
 ENTRYPOINT ["/sandtrap"]
 CMD ["controller"]

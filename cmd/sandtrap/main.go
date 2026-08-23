@@ -21,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sandtrap/platform/internal/catalog"
 	controllerapi "github.com/sandtrap/platform/internal/controller"
 	"github.com/sandtrap/platform/internal/controllerclient"
 	"github.com/sandtrap/platform/internal/kubernetes"
@@ -38,13 +39,16 @@ Usage:
   sandtrap sandbox inspect --id <sandbox-id> [--owner <owner-id>] [--controller-url <url>]
   sandtrap sandbox destroy --id <sandbox-id> [--owner <owner-id>] [--idempotency-key <key>] [--controller-url <url>]
   sandtrap sandbox list [--owner <owner-id>] [--controller-url <url>]
+  sandtrap resource create --sandbox <sandbox-id> --kind <catalog-kind> [--owner <owner-id>] [--idempotency-key <key>] [--controller-url <url>]
   sandtrap migrate [--dir /migrations] [--lock-timeout 60s]
   sandtrap platform status [--output json] [--controller-url <url>]
   sandtrap telemetry query --sandbox <sandbox-id> --signal <logs|traces|metrics> --query <query> [--owner <owner-id>] [--controller-url <url>]
 
-Sandbox and telemetry commands call the controller HTTP API. Set --controller-url or
-SANDTRAP_CONTROLLER_URL (default http://127.0.0.1:8080). Mutating sandbox calls accept
---idempotency-key; --owner overrides the local actor sent as X-Sandtrap-Actor-ID.`
+Sandbox, resource, and telemetry commands call the controller HTTP API. Set --controller-url or
+SANDTRAP_CONTROLLER_URL (default http://127.0.0.1:8080). Mutating calls accept
+--idempotency-key; --owner overrides the local actor sent as X-Sandtrap-Actor-ID.
+Catalog kinds require an immutable image digest (see fixtures/*/catalog.json and
+SANDTRAP_CATALOG_DIGEST_<kind>).`
 
 func main() {
 	args := os.Args[1:]
@@ -75,6 +79,8 @@ func main() {
 		sandboxDestroy(args, actor)
 	case "sandbox list":
 		sandboxList(args, actor)
+	case "resource create":
+		resourceCreate(args, actor)
 	default:
 		fatal("unknown command\n\n" + usage)
 	}
@@ -147,12 +153,23 @@ func runController() {
 		if err == nil {
 			if namespaces, kubeErr := kubernetes.NewInCluster(); kubeErr == nil {
 				store := metadata.NewStore(pool)
+				catalogRoot := envOr("SANDTRAP_CATALOG_ROOT", "fixtures")
+				registry, catalogErr := catalog.LoadRegistry(catalogRoot, catalog.DigestOverridesFromEnv())
+				if catalogErr != nil {
+					fmt.Printf("sandbox API enabled without catalog workloads: %v\n", catalogErr)
+				}
 				sandboxService = &controllerapi.SandboxService{
 					Repository: store,
 					Namespaces: namespaces,
+					Workloads:  namespaces,
+					Catalog:    registry,
 					Logs:       controllerapi.LokiLogQuerier{BaseURL: envOr("LOKI_URL", "http://loki-gateway"), HTTPClient: client},
 					Traces:     controllerapi.TempoTraceQuerier{BaseURL: envOr("TEMPO_URL", "http://tempo:3200"), HTTPClient: client},
 					Metrics:    controllerapi.PrometheusMetricsQuerier{BaseURL: envOr("PROMETHEUS_URL", "http://prometheus-server"), HTTPClient: client},
+				}
+				if catalogErr != nil {
+					sandboxService.Catalog = nil
+					sandboxService.Workloads = nil
 				}
 				go controllerapi.ExpiryScheduler{
 					Reconciler: controllerapi.Reconciler{Repository: store, Namespaces: namespaces, Now: time.Now},
@@ -310,6 +327,24 @@ func sandboxList(args []string, defaultActor string) {
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", sandbox.ID, sandbox.Namespace, sandbox.State, sandbox.OwnerID)
 	}
 	_ = w.Flush()
+}
+
+func resourceCreate(args []string, defaultActor string) {
+	sandboxID, kind := value(args, "--sandbox"), value(args, "--kind")
+	if sandboxID == "" || kind == "" {
+		fatal("resource create requires --sandbox and --kind")
+	}
+	client := controllerClient(args, actorFrom(args, defaultActor))
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	view, status, err := client.ProvisionResource(ctx, sandboxID, kind, idempotencyKey(args, "resource-"+kind))
+	if err != nil {
+		fatal(err.Error())
+	}
+	printJSON(view)
+	if status == http.StatusCreated {
+		fmt.Fprintf(os.Stderr, "provisioned %s in sandbox %s\n", kind, sandboxID)
+	}
 }
 
 func telemetryQuery(args []string, defaultActor string) {

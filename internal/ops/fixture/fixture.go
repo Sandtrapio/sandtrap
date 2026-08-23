@@ -1,0 +1,196 @@
+// Package fixture implements maintainer prepare/import for catalog fixtures.
+package fixture
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/sandtrap/platform/internal/ops/image"
+	"github.com/sandtrap/platform/internal/ops/opexec"
+	"github.com/sandtrap/platform/internal/ops/reporoot"
+	"github.com/sandtrap/platform/internal/ops/validate"
+)
+
+const (
+	defaultKind      = "http_api_fixture"
+	defaultTag       = "0.1.0"
+	defaultRepo      = "sandtrap/http-api-fixture"
+	defaultNamespace = "sandtrap-system"
+	defaultTimeout   = "2m"
+	fixtureContext   = "fixtures/http-api"
+)
+
+// PrepareOptions configures Prepare.
+type PrepareOptions struct {
+	Runner            opexec.Runner
+	Root              string
+	Kind              string
+	Repository        string
+	Tag               string
+	Namespace         string
+	Timeout           string
+	SkipBuild         bool
+	SkipImport        bool
+	SkipControllerEnv bool
+	EUID              int
+	DockerDesktopPath string
+	Stdout            io.Writer
+	Stderr            io.Writer
+}
+
+// Prepare builds the fixture image, records its content digest, imports it into
+// K3s, and prints the SANDTRAP_CATALOG_DIGEST_<kind> export for the controller.
+func Prepare(ctx context.Context, opts PrepareOptions) error {
+	runner := opts.Runner
+	if runner == nil {
+		runner = opexec.RealRunner{}
+	}
+	kind := opts.Kind
+	if kind == "" {
+		kind = defaultKind
+	}
+	repo := opts.Repository
+	if repo == "" {
+		repo = defaultRepo
+	}
+	tag := opts.Tag
+	if tag == "" {
+		tag = defaultTag
+	}
+	namespace := opts.Namespace
+	if namespace == "" {
+		namespace = defaultNamespace
+	}
+	timeout := opts.Timeout
+	if timeout == "" {
+		timeout = defaultTimeout
+	}
+	imageRef := repo + ":" + tag
+	if err := validate.Image(imageRef); err != nil {
+		return err
+	}
+	if err := validate.Namespace(namespace); err != nil {
+		return err
+	}
+	if err := validate.Timeout(timeout); err != nil {
+		return err
+	}
+	root, err := resolveRoot(opts.Root)
+	if err != nil {
+		return err
+	}
+	stdout := opts.Stdout
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	stderr := opts.Stderr
+	if stderr == nil {
+		stderr = io.Discard
+	}
+
+	if err := opexec.RequireCommand(runner, "k3s"); err != nil {
+		return err
+	}
+	if err := opexec.RequireCommand(runner, "kubectl"); err != nil {
+		return err
+	}
+	desktopPath := opts.DockerDesktopPath
+	if desktopPath == "" {
+		desktopPath = "/mnt/c/Program Files/Docker/Docker/resources/bin/docker.exe"
+	}
+	docker, err := image.SelectDocker(ctx, runner, desktopPath)
+	if err != nil {
+		return err
+	}
+	privileged, err := opexec.PrivilegedPrefix(runner, opts.EUID)
+	if err != nil {
+		return err
+	}
+
+	contextDir := filepath.Join(root, fixtureContext)
+	if !opts.SkipBuild {
+		fmt.Fprintf(stdout, "Building %s from %s.\n", imageRef, fixtureContext)
+		if err := runner.Run(ctx, opexec.Spec{
+			Name: docker, Args: []string{"build", "-t", imageRef, "."}, Dir: contextDir,
+			Stdout: stdout, Stderr: stderr,
+		}); err != nil {
+			return fmt.Errorf("build fixture image: %w", err)
+		}
+	}
+	if err := runner.Run(ctx, opexec.Spec{
+		Name: docker, Args: []string{"image", "inspect", imageRef}, Dir: root,
+		Stdout: io.Discard, Stderr: io.Discard,
+	}); err != nil {
+		return fmt.Errorf("local image %s was not found; build it first or omit --skip-build: %w", imageRef, err)
+	}
+
+	var digestBuf bytes.Buffer
+	if err := runner.Run(ctx, opexec.Spec{
+		Name: docker, Args: []string{"image", "inspect", "--format", "{{.Id}}", imageRef}, Dir: root,
+		Stdout: &digestBuf, Stderr: stderr,
+	}); err != nil {
+		return fmt.Errorf("inspect fixture digest: %w", err)
+	}
+	digest := strings.TrimSpace(digestBuf.String())
+	if !strings.HasPrefix(digest, "sha256:") || len(digest) != len("sha256:")+64 {
+		return fmt.Errorf("fixture image digest %q is not sha256:<64-hex>", digest)
+	}
+
+	if !opts.SkipImport {
+		fmt.Fprintf(stdout, "Importing %s into local K3s containerd.\n", imageRef)
+		importName, importArgs := opexec.Prefixed(privileged, "k3s", "ctr", "images", "import", "-")
+		if err := opexec.Pipe(ctx, runner,
+			opexec.Spec{Name: docker, Args: []string{"save", imageRef}, Dir: root, Stderr: stderr},
+			opexec.Spec{Name: importName, Args: importArgs, Dir: root, Stdout: stdout, Stderr: stderr},
+		); err != nil {
+			return fmt.Errorf("import fixture image into K3s: %w", err)
+		}
+	}
+
+	envName := "SANDTRAP_CATALOG_DIGEST_" + kind
+	if !opts.SkipControllerEnv {
+		fmt.Fprintf(stdout, "Setting controller env %s and waiting for rollout.\n", envName)
+		commands := [][]string{
+			{"-n", namespace, "set", "env", "deployment/sandtrap-controller", envName + "=" + digest},
+			{"-n", namespace, "rollout", "status", "deployment/sandtrap-controller", "--timeout=" + timeout},
+		}
+		for _, args := range commands {
+			if err := runner.Run(ctx, opexec.Spec{
+				Name: "kubectl", Args: args, Dir: root, Stdout: stdout, Stderr: stderr,
+			}); err != nil {
+				return fmt.Errorf("kubectl %s: %w", strings.Join(args[:2], " "), err)
+			}
+		}
+	}
+
+	fmt.Fprintln(stdout)
+	fmt.Fprintf(stdout, "Fixture ready: %s@%s\n", repo, digest)
+	fmt.Fprintf(stdout, "export %s=%s\n", envName, digest)
+	fmt.Fprintln(stdout, "Host gate next steps:")
+	fmt.Fprintln(stdout, "  1. go run ./cmd/sandtrap-ops image import   # controller with catalog support")
+	fmt.Fprintln(stdout, "  2. kubectl -n sandtrap-system port-forward deployment/sandtrap-controller 8080:8080")
+	fmt.Fprintln(stdout, "  3. go run ./cmd/sandtrap sandbox create --id sbx-fixture-gate --idempotency-key create-fixture-gate-1")
+	fmt.Fprintf(stdout, "  4. go run ./cmd/sandtrap resource create --sandbox sbx-fixture-gate --kind %s --idempotency-key resource-fixture-gate-1\n", kind)
+	fmt.Fprintln(stdout, "  5. go run ./cmd/sandtrap telemetry query --sandbox sbx-fixture-gate --signal traces --query 'name=\"fixture.work\"'")
+	fmt.Fprintln(stdout, "  6. go run ./cmd/sandtrap sandbox destroy --id sbx-fixture-gate --idempotency-key destroy-fixture-gate-1")
+	return nil
+}
+
+func resolveRoot(root string) (string, error) {
+	if root == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		root, err = reporoot.Find(wd)
+		if err != nil {
+			return "", err
+		}
+	}
+	return filepath.Abs(root)
+}

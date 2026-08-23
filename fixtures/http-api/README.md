@@ -50,6 +50,12 @@ Direct application is a maintainer development path, not the final resource cont
 [`catalog.json`](catalog.json) is the finite resource-type contract for this fixture (kind `http_api_fixture`). It records inputs, CPU/memory limits, the OTLP telemetry surface (`fixture.kind`, `fixture.work`, `sandtrap.fixture.*`), lifecycle ownership, and `admission.require_digest=true`.
 
 - **Local maintainer path:** build/import `sandtrap/http-api-fixture:0.1.0` (tag + `imagePullPolicy: Never`) as above.
-- **Controller admission (separate domain):** the controller must rewrite the image to `repository@sha256:…` from `catalog.json` before apply. Leave `image.digest` empty until a content digest is recorded after an immutable build; catalog tests fail admission readiness until then.
+- **Controller admission:** the controller rewrites the image to `repository@sha256:…` from `catalog.json` (or `SANDTRAP_CATALOG_DIGEST_http_api_fixture`) before apply. Leave `image.digest` empty in git until a content digest is recorded; set the env override on the host after `docker build` / `ctr images import`.
 
-Platform-created ResourceQuota / NetworkPolicy and controller-owned provision/teardown are enforced by the control plane, not by these manifests.
+Provision through the control plane:
+
+```bash
+go run ./cmd/sandtrap resource create --sandbox "$SANDBOX_ID" --kind http_api_fixture
+```
+
+Platform-created ResourceQuota / NetworkPolicy come from sandbox create. Teardown is sandbox destroy or idle expiry (namespace delete).

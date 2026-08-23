@@ -45,6 +45,11 @@ func fakeDependencies(state *dispatchState) dependencies {
 			state.options = opts
 			return nil
 		},
+		fixturePrepare: func(_ context.Context, opts fixturePrepareOptions) error {
+			state.command = "fixture prepare"
+			state.options = opts
+			return nil
+		},
 		postgresMigrate: func(_ context.Context, opts postgresMigrateOptions) error {
 			state.command = "postgres migrate"
 			state.options = opts
@@ -86,6 +91,7 @@ func TestRunShowsHelp(t *testing.T) {
 				"host preflight",
 				"secrets gen-password",
 				"image import",
+				"fixture prepare",
 				"postgres migrate",
 				"postgres verify-privileges",
 				"postgres backup",
@@ -129,6 +135,12 @@ func TestRunDispatchesEverySubcommandAndPreservesFlags(t *testing.T) {
 			args:        []string{"image", "import", "--image", "example/controller:v2", "--namespace", "other-system", "--timeout", "9m", "--skip-build", "--skip-deploy"},
 			wantCommand: "image import",
 			wantOptions: imageImportOptions{Image: "example/controller:v2", Namespace: "other-system", Timeout: "9m", SkipBuild: true, SkipDeploy: true},
+		},
+		{
+			name:        "fixture prepare",
+			args:        []string{"fixture", "prepare", "--kind", "http_api_fixture", "--tag", "0.2.0", "--namespace", "other-system", "--timeout", "3m", "--skip-build", "--skip-import", "--skip-controller-env"},
+			wantCommand: "fixture prepare",
+			wantOptions: fixturePrepareOptions{Kind: "http_api_fixture", Tag: "0.2.0", Namespace: "other-system", Timeout: "3m", SkipBuild: true, SkipImport: true, SkipControllerEnv: true},
 		},
 		{
 			name:        "migrate",

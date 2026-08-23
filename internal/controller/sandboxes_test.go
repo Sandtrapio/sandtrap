@@ -18,10 +18,16 @@ type sandboxRepositoryFake struct {
 	sandboxes  map[string]metadata.Sandbox
 	operations map[string]metadata.Operation
 	events     map[string][]metadata.Event
+	resources  map[string][]metadata.Resource
 }
 
 func newSandboxRepositoryFake() *sandboxRepositoryFake {
-	return &sandboxRepositoryFake{sandboxes: map[string]metadata.Sandbox{}, operations: map[string]metadata.Operation{}, events: map[string][]metadata.Event{}}
+	return &sandboxRepositoryFake{
+		sandboxes:  map[string]metadata.Sandbox{},
+		operations: map[string]metadata.Operation{},
+		events:     map[string][]metadata.Event{},
+		resources:  map[string][]metadata.Resource{},
+	}
 }
 
 func (f *sandboxRepositoryFake) UpsertActor(context.Context, metadata.Actor) error { return nil }
@@ -48,8 +54,12 @@ func (f *sandboxRepositoryFake) SandboxesByOwner(_ context.Context, ownerID stri
 	}
 	return result, nil
 }
-func (f *sandboxRepositoryFake) ResourcesBySandbox(context.Context, string) ([]metadata.Resource, error) {
-	return nil, nil
+func (f *sandboxRepositoryFake) CreateResource(_ context.Context, resource metadata.Resource) error {
+	f.resources[resource.SandboxID] = append(f.resources[resource.SandboxID], resource)
+	return nil
+}
+func (f *sandboxRepositoryFake) ResourcesBySandbox(_ context.Context, id string) ([]metadata.Resource, error) {
+	return f.resources[id], nil
 }
 func (f *sandboxRepositoryFake) EventsBySandbox(_ context.Context, id string) ([]metadata.Event, error) {
 	return f.events[id], nil
@@ -108,6 +118,14 @@ func (f *sandboxRepositoryFake) FailLifecycleOperation(_ context.Context, sandbo
 	sandbox := f.sandboxes[sandboxID]
 	sandbox.State = "failed"
 	f.sandboxes[sandboxID] = sandbox
+	operation := f.operations[key]
+	operation.State = "failed"
+	operation.ErrorMessage = &message
+	f.operations[key] = operation
+	f.events[sandboxID] = append(f.events[sandboxID], metadata.Event{SandboxID: sandboxID, Type: eventType, ActorID: &actorID, OccurredAt: at, Details: json.RawMessage(`{}`)})
+	return nil
+}
+func (f *sandboxRepositoryFake) FailOperation(_ context.Context, sandboxID, key, eventType, actorID, message string, at time.Time) error {
 	operation := f.operations[key]
 	operation.State = "failed"
 	operation.ErrorMessage = &message

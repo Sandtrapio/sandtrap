@@ -12,6 +12,7 @@ import (
 	"strconv"
 
 	opsbootstrap "github.com/sandtrap/platform/internal/ops/bootstrap"
+	opsfixture "github.com/sandtrap/platform/internal/ops/fixture"
 	"github.com/sandtrap/platform/internal/ops/host"
 	opsimage "github.com/sandtrap/platform/internal/ops/image"
 	"github.com/sandtrap/platform/internal/ops/opexec"
@@ -29,6 +30,7 @@ Usage:
   sandtrap-ops host ensure-wsl-docker-mount
   sandtrap-ops secrets gen-password [length]
   sandtrap-ops image import [--image <reference>] [--namespace <name>] [--timeout <duration>] [--skip-build] [--skip-deploy]
+  sandtrap-ops fixture prepare [--kind http_api_fixture] [--tag 0.1.0] [--namespace <name>] [--timeout <duration>] [--skip-build] [--skip-import] [--skip-controller-env]
   sandtrap-ops postgres migrate --runner-id <sha256:image-id> [--image <reference>] [--namespace <name>] [--timeout <duration>]
   sandtrap-ops postgres verify-privileges [--image <reference>] [--namespace <name>] [--timeout <duration>]
   sandtrap-ops postgres backup [--namespace <name>] [--timeout <duration>]
@@ -49,6 +51,16 @@ type imageImportOptions struct {
 	Timeout    string
 	SkipBuild  bool
 	SkipDeploy bool
+}
+
+type fixturePrepareOptions struct {
+	Kind              string
+	Tag               string
+	Namespace         string
+	Timeout           string
+	SkipBuild         bool
+	SkipImport        bool
+	SkipControllerEnv bool
 }
 
 type postgresMigrateOptions struct {
@@ -92,6 +104,7 @@ type dependencies struct {
 	ensureWSLDockerMount     func(context.Context) error
 	generatePassword         func(int) (string, error)
 	imageImport              func(context.Context, imageImportOptions) error
+	fixturePrepare           func(context.Context, fixturePrepareOptions) error
 	postgresMigrate          func(context.Context, postgresMigrateOptions) error
 	postgresVerifyPrivileges func(context.Context, postgresVerifyOptions) error
 	postgresBackup           func(context.Context, postgresBackupOptions) error
@@ -158,6 +171,13 @@ func liveDependencies(stdout, stderr io.Writer) dependencies {
 				SkipBuild: opts.SkipBuild, SkipDeploy: opts.SkipDeploy,
 			})
 		},
+		fixturePrepare: func(ctx context.Context, opts fixturePrepareOptions) error {
+			return opsfixture.Prepare(ctx, opsfixture.PrepareOptions{
+				Runner: runner, Root: root, EUID: euid, Stdout: stdout, Stderr: stderr,
+				Kind: opts.Kind, Tag: opts.Tag, Namespace: opts.Namespace, Timeout: opts.Timeout,
+				SkipBuild: opts.SkipBuild, SkipImport: opts.SkipImport, SkipControllerEnv: opts.SkipControllerEnv,
+			})
+		},
 		postgresMigrate: func(ctx context.Context, opts postgresMigrateOptions) error {
 			return opspostgres.Migrate(ctx, opspostgres.MigrateOptions{
 				Runner: runner, Root: root, Stdout: stdout, Stderr: stderr,
@@ -214,6 +234,8 @@ func run(args []string, deps dependencies) int {
 		return runSecrets(args[1:], deps)
 	case "image":
 		return runImage(args[1:], deps)
+	case "fixture":
+		return runFixture(args[1:], deps)
 	case "postgres":
 		return runPostgres(args[1:], deps)
 	case "bootstrap":
@@ -316,6 +338,43 @@ func runImage(args []string, deps dependencies) int {
 	return operationResult("image import", deps.imageImport(deps.ctx, imageImportOptions{
 		Image: *image, Namespace: *namespace, Timeout: *timeout,
 		SkipBuild: *skipBuild, SkipDeploy: *skipDeploy,
+	}), deps)
+}
+
+func runFixture(args []string, deps dependencies) int {
+	if groupHelp(args, deps) {
+		return 0
+	}
+	if len(args) == 0 {
+		return commandError(deps, "fixture requires a subcommand")
+	}
+	if args[0] != "prepare" {
+		return commandError(deps, fmt.Sprintf("unknown fixture subcommand %q", args[0]))
+	}
+
+	flags := commandFlagSet("fixture prepare", "sandtrap-ops fixture prepare [options]", deps)
+	kind := flags.String("kind", "http_api_fixture", "catalog kind")
+	tag := flags.String("tag", "0.1.0", "fixture image tag")
+	namespace := flags.String("namespace", defaultNamespace, "Kubernetes namespace")
+	timeout := flags.String("timeout", "2m", "controller rollout timeout")
+	skipBuild := flags.Bool("skip-build", false, "use an existing local fixture image")
+	skipImport := flags.Bool("skip-import", false, "skip K3s containerd import")
+	skipControllerEnv := flags.Bool("skip-controller-env", false, "skip setting SANDTRAP_CATALOG_DIGEST_<kind> on the controller")
+	if code, done := parseFlags(flags, args[1:]); done {
+		return code
+	}
+	if flags.NArg() != 0 {
+		return commandError(deps, "fixture prepare does not accept positional arguments")
+	}
+	if err := validate.Namespace(*namespace); err != nil {
+		return commandError(deps, err.Error())
+	}
+	if err := validate.Timeout(*timeout); err != nil {
+		return commandError(deps, err.Error())
+	}
+	return operationResult("fixture prepare", deps.fixturePrepare(deps.ctx, fixturePrepareOptions{
+		Kind: *kind, Tag: *tag, Namespace: *namespace, Timeout: *timeout,
+		SkipBuild: *skipBuild, SkipImport: *skipImport, SkipControllerEnv: *skipControllerEnv,
 	}), deps)
 }
 

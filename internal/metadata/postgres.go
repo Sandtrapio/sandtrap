@@ -249,6 +249,28 @@ FROM finished`, sandboxID, idempotencyKey, eventType, actorID, message, at)
 	return nil
 }
 
+// FailOperation marks a claimed operation failed and appends an event without
+// changing sandbox lifecycle state (used for in-sandbox resource provision).
+func (s *Store) FailOperation(ctx context.Context, sandboxID, idempotencyKey, eventType, actorID, message string, at time.Time) error {
+	tag, err := s.db.Exec(ctx, `
+WITH finished AS (
+    UPDATE lifecycle_operations
+    SET state = 'failed', error_message = $5, finished_at = $6
+    WHERE sandbox_id = $1 AND idempotency_key = $2 AND state IN ('pending', 'running')
+    RETURNING id
+)
+INSERT INTO lifecycle_events (sandbox_id, event_type, actor_id, details, occurred_at)
+SELECT $1, $3, $4, '{}'::jsonb, $6
+FROM finished`, sandboxID, idempotencyKey, eventType, actorID, message, at)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *Store) AppendEvent(ctx context.Context, event Event) (Event, error) {
 	err := s.db.QueryRow(ctx, `
 INSERT INTO lifecycle_events (sandbox_id, event_type, actor_id, details)

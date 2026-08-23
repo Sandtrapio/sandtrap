@@ -152,6 +152,29 @@ root/sudo, applies `deploy/controller`, and restarts the Deployment so
 import before migrations. Confirm `kubernetes.postgresql_backup` with
 `go run ./cmd/sandtrap platform status` after a successful labeled backup Job.
 
+### Phase 3 fixture host gate
+
+On the Ubuntu host (requires Docker + K3s), prepare the catalog fixture image,
+import it, and set `SANDTRAP_CATALOG_DIGEST_http_api_fixture` on the controller:
+
+```bash
+go run ./cmd/sandtrap-ops image import
+go run ./cmd/sandtrap-ops fixture prepare
+```
+
+`sandtrap-ops fixture prepare` builds `sandtrap/http-api-fixture:0.1.0`, prints
+`export SANDTRAP_CATALOG_DIGEST_http_api_fixture=sha256:…`, imports into K3s,
+and runs `kubectl set env` on the controller Deployment. Then prove
+provision → telemetry → teardown:
+
+```bash
+kubectl -n sandtrap-system port-forward deployment/sandtrap-controller 8080:8080
+go run ./cmd/sandtrap sandbox create --id sbx-fixture-gate --idempotency-key create-fixture-gate-1
+go run ./cmd/sandtrap resource create --sandbox sbx-fixture-gate --kind http_api_fixture --idempotency-key resource-fixture-gate-1
+go run ./cmd/sandtrap telemetry query --sandbox sbx-fixture-gate --signal traces --query 'name="fixture.work"'
+go run ./cmd/sandtrap sandbox destroy --id sbx-fixture-gate --idempotency-key destroy-fixture-gate-1
+```
+
 OpenTofu-only and tear-down sequences: [infra/README.md](infra/README.md). Ongoing operations, backups, and telemetry access: [Maintainer Runbook](docs/Docs/Maintainer%20Runbook%20%E2%80%94%20Control%20Plane%20and%20Telemetry.md).
 
 ---
@@ -180,6 +203,20 @@ go run ./cmd/sandtrap sandbox destroy --id sbx-example --idempotency-key destroy
 ```
 
 Create/inspect/destroy print JSON `SandboxView` payloads. List prints a table by default, or JSON with `--output json`.
+
+### CLI catalog resource provision
+
+Admits a finite catalog kind into a running sandbox. Requires an immutable image digest on the catalog entry (set `image.digest` in `fixtures/*/catalog.json`, or override with `SANDTRAP_CATALOG_DIGEST_<kind>=sha256:…` on the controller). Teardown is sandbox destroy / idle expiry (namespace delete).
+
+```bash
+# After importing a digest-tagged fixture image into K3s and setting the controller digest override:
+go run ./cmd/sandtrap resource create \
+  --sandbox sbx-example \
+  --kind http_api_fixture \
+  --idempotency-key resource-http-api-1
+```
+
+HTTP: `POST /api/v1/sandboxes/{id}/resources` with `{"kind":"http_api_fixture"}` and `Idempotency-Key`.
 
 ### Idle expiry
 
@@ -324,6 +361,7 @@ go run ./cmd/sandtrap-ops host install-k3s
 go run ./cmd/sandtrap-ops host ensure-wsl-docker-mount
 go run ./cmd/sandtrap-ops secrets gen-password 32
 go run ./cmd/sandtrap-ops image import
+go run ./cmd/sandtrap-ops fixture prepare
 go run ./cmd/sandtrap-ops postgres migrate --runner-id sha256:<64-hex-digits>
 go run ./cmd/sandtrap-ops postgres verify-privileges
 go run ./cmd/sandtrap-ops postgres backup
@@ -354,6 +392,7 @@ defaults.
 | `postgres.Backup(ctx, BackupOptions)` | Applies `deploy/postgres/backup.yaml`, creates one manual Job from the CronJob, and waits up to 10 minutes. |
 | `postgres.RestoreDrill(ctx, RestoreDrillOptions)` | Runs an isolated restore Job, validates `RESTORE_EVIDENCE`, and writes sanitized Markdown evidence under `docs/operations/postgres-restore-drills` by default. |
 | `image.Import(ctx, ImportOptions)` | Optionally builds the controller image, imports `docker save` into K3s containerd (using sudo when requested), then applies and rolls out `deploy/controller`; supports `SkipBuild` and `SkipDeploy`. |
+| `fixture.Prepare(ctx, PrepareOptions)` | Builds `sandtrap/http-api-fixture`, records `sha256` digest, imports into K3s, sets `SANDTRAP_CATALOG_DIGEST_<kind>` on the controller, and prints the Phase 3 host-gate next steps. |
 | `image.SelectDocker(ctx, runner, desktopPath)` | Selects a reachable native Docker CLI, falling back to the supplied Docker Desktop path. |
 | `bootstrap.Run(ctx, Options)` | Performs the full Ubuntu 24.04 control-plane bootstrap; requires `BackupConfirmed`, returns `bootstrap.ErrCancelled` when the prompt is declined, and supports injected host/image/PostgreSQL steps for tests. |
 

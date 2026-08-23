@@ -25,6 +25,7 @@ func (h SandboxHandler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/sandboxes/{id}", h.inspect)
 	mux.HandleFunc("DELETE /api/v1/sandboxes/{id}", h.destroy)
 	mux.HandleFunc("POST /api/v1/sandboxes/{id}/telemetry/query", h.queryTelemetry)
+	mux.HandleFunc("POST /api/v1/sandboxes/{id}/resources", h.provisionResource)
 }
 
 func (h SandboxHandler) create(w http.ResponseWriter, request *http.Request) {
@@ -105,6 +106,34 @@ func (h SandboxHandler) destroy(w http.ResponseWriter, request *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, view)
+}
+
+func (h SandboxHandler) provisionResource(w http.ResponseWriter, request *http.Request) {
+	if h.Service == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "controller_unavailable", "sandbox lifecycle dependencies are unavailable")
+		return
+	}
+	actorID, ok := requestActor(w, request)
+	if !ok {
+		return
+	}
+	var input struct {
+		Kind string `json:"kind"`
+	}
+	if err := decodeRequest(w, request, &input); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	view, created, err := h.Service.ProvisionResource(request.Context(), actorID, request.PathValue("id"), input.Kind, request.Header.Get("Idempotency-Key"))
+	if err != nil {
+		h.handleError(w, err)
+		return
+	}
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, view)
 }
 
 func (h SandboxHandler) handleError(w http.ResponseWriter, err error) {

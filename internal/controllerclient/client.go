@@ -95,6 +95,19 @@ func (c *Client) Destroy(ctx context.Context, id, idempotencyKey string) (contro
 	return view, err
 }
 
+// ProvisionResource admits and deploys a finite catalog kind into an owned sandbox.
+func (c *Client) ProvisionResource(ctx context.Context, sandboxID, kind, idempotencyKey string) (controller.SandboxView, int, error) {
+	body, err := json.Marshal(struct {
+		Kind string `json:"kind"`
+	}{Kind: kind})
+	if err != nil {
+		return controller.SandboxView{}, 0, err
+	}
+	var view controller.SandboxView
+	status, err := c.do(ctx, http.MethodPost, "/api/v1/sandboxes/"+sandboxID+"/resources", body, idempotencyKey, &view)
+	return view, status, err
+}
+
 // QueryTelemetry runs an ownership-checked, sandbox-scoped telemetry query.
 func (c *Client) QueryTelemetry(ctx context.Context, sandboxID, signal, query string) (TelemetryQueryResult, error) {
 	body, err := json.Marshal(struct {

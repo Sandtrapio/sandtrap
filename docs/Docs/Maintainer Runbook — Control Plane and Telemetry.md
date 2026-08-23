@@ -326,7 +326,27 @@ CronJob-created Jobs carry that label, then roll the controller with
 Aligned with the [Implementation Roadmap](Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md). Phase 0–2 are complete in repository form. On each host: run `go run ./cmd/sandtrap-ops image import` (or full bootstrap) so live `platform status` includes backup freshness and the expiry scheduler, then prove the Phase 2 gate before delegating sandbox access beyond a platform maintainer:
 
 1. Pass the Phase 2 gate procedure (two owners, cross-owner telemetry denied, idle expiry retains `torn_down` metadata) documented in the Implementation Roadmap.
-2. Complete Phase 3 fixture admission: immutable digest, controller-owned provisioning/teardown, and catalog recording for `fixtures/http-api` (then optionally a second fixture).
+2. Complete the Phase 3 fixture host gate (section 9) for `http_api_fixture`.
 3. On each dedicated host: confirm `/var/lib/rancher/k3s` backup coverage and run that host’s own restore drill before claiming recoverability there.
 
 Until the Phase 2 host gate passes, this remains a maintainer-operated foundation—not a self-service sandbox platform.
+
+## 9. Phase 3 fixture host gate (`http_api_fixture`)
+
+Requires the dedicated Ubuntu host with Docker and K3s (not a nested Cloud Agent VM).
+
+```bash
+go run ./cmd/sandtrap-ops image import
+go run ./cmd/sandtrap-ops fixture prepare
+kubectl -n sandtrap-system port-forward deployment/sandtrap-controller 8080:8080
+go run ./cmd/sandtrap sandbox create --id sbx-fixture-gate --idempotency-key create-fixture-gate-1
+go run ./cmd/sandtrap resource create --sandbox sbx-fixture-gate --kind http_api_fixture --idempotency-key resource-fixture-gate-1
+go run ./cmd/sandtrap telemetry query --sandbox sbx-fixture-gate --signal traces --query 'name="fixture.work"'
+go run ./cmd/sandtrap sandbox destroy --id sbx-fixture-gate --idempotency-key destroy-fixture-gate-1
+```
+
+`fixture prepare` builds and imports `sandtrap/http-api-fixture:0.1.0`, prints
+`export SANDTRAP_CATALOG_DIGEST_http_api_fixture=sha256:…`, and sets that env on
+the controller Deployment so admission can rewrite the image to
+`repository@sha256:…`. Destroy / idle expiry tears down the namespace-owned
+Deployment and Service with the sandbox.
