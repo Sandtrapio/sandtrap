@@ -1,0 +1,193 @@
+# ADR 0003: Migrate Maintainer Ops Scripts from Bash to Go
+
+- Status: Proposed
+- Date: 2026-08-23
+
+## Context
+
+Maintainer bring-up and Phase Zero verification currently live in first-party Bash under `scripts/`:
+
+| Script | Role |
+| --- | --- |
+| `preflight.sh` | Host OS/CPU/RAM/disk gates |
+| `install-k3s.sh` | K3s install + `k3s` group |
+| `ensure-k3s-wsl-docker-mount-compat.sh` | WSL Docker Desktop mount workaround |
+| `gen-password.sh` | URL-safe credential generation |
+| `bootstrap-control-plane.sh` | Full foundation orchestration |
+| `import-controller-image.sh` | Build/import/roll controller image |
+| `run-postgres-migrations.sh` | Checksum-addressed migration Job |
+| `verify-postgres-privileges.sh` | Controller privilege Job |
+| `run-postgres-backup.sh` | CronJob apply + manual backup proof |
+| `verify-postgres-restore.sh` | Isolated restore drill + evidence |
+
+These scripts are hard to unit-test: they shell out heavily, mutate the host/cluster, and encode validation, templating, and checksum contracts inline. The product surface is already Go (`cmd/sandtrap`, `cmd/sandtrap-check`) with injectable runners and table-driven tests. CI today runs `go test ./...` with **no coverage gate**, and docs still treat Bash as the operator contract.
+
+Third-party installers under `infra/` (`get_helm.sh`, `install-opentofu.sh`) and agent-skill scaffolding scripts are **out of scope**. They are upstream download artifacts or non-runtime skill material, not Sandtrap maintainer logic.
+
+## Decision
+
+Replace first-party `scripts/*.sh` with a Go maintainer CLI and testable packages. Keep operator semantics (flags, defaults, exit codes, refusal rules) stable during migration via thin compatibility shims, then retire the shims once docs and call sites point at Go.
+
+### Package and CLI layout
+
+Add a dedicated ops binary so privileged host/bootstrap work stays separate from the product CLI:
+
+```text
+cmd/sandtrap-ops/          # CLI entrypoints + flag parsing
+internal/ops/
+  exec/                    # commandRunner, privileged (sudo) helpers
+  host/                    # preflight, k3s install, WSL mount drop-in
+  secrets/                 # password generation, secret file hygiene
+  postgres/                # migration / privilege / backup / restore Job flows
+  image/                   # controller build + K3s import + rollout
+  bootstrap/               # orchestration composing the packages above
+```
+
+Subcommand mapping (preserve today’s flag names where practical):
+
+| Today | Go |
+| --- | --- |
+| `scripts/preflight.sh` | `sandtrap-ops host preflight` |
+| `scripts/install-k3s.sh` | `sandtrap-ops host install-k3s` |
+| `scripts/ensure-k3s-wsl-docker-mount-compat.sh` | `sandtrap-ops host ensure-wsl-docker-mount` |
+| `scripts/gen-password.sh` | `sandtrap-ops secrets gen-password [length]` |
+| `scripts/import-controller-image.sh` | `sandtrap-ops image import` |
+| `scripts/run-postgres-migrations.sh` | `sandtrap-ops postgres migrate` |
+| `scripts/verify-postgres-privileges.sh` | `sandtrap-ops postgres verify-privileges` |
+| `scripts/run-postgres-backup.sh` | `sandtrap-ops postgres backup` |
+| `scripts/verify-postgres-restore.sh` | `sandtrap-ops postgres restore-drill` |
+| `scripts/bootstrap-control-plane.sh` | `sandtrap-ops bootstrap` |
+
+Invocation for maintainers remains `go run ./cmd/sandtrap-ops …` (same pattern as `sandtrap` / `sandtrap-check`). Optional later: install a `sandtrap-ops` binary on the host; not required for the migration.
+
+### Testability pattern (required)
+
+Mirror `cmd/sandtrap-check`:
+
+1. **Inject boundaries.** Every external process (`kubectl`, `docker`/`docker.exe`, `tofu`, `systemctl`, `curl`/`k3s` installer, `umount`) goes through a `commandRunner` interface. Host facts (`/etc/os-release`, `/proc/meminfo`, `/proc/mounts`, `nproc`, `df`, EUID, group membership) go through narrow reader interfaces.
+2. **Pure core, thin main.** Put checksum addressing, template substitution, namespace/image/timeout validation, password alphabet rules, and Job naming in packages that take `io.Reader` / byte slices / fakes—no live cluster in unit tests.
+3. **Fake kubectl transcripts.** Unit tests assert the exact argv sequences and YAML/ConfigMap payloads applied for migration, privilege, backup, and restore flows (success reuse, failed-Job retention, immutable ConfigMap create path).
+4. **No real secrets in tests.** Password generation uses `crypto/rand` with alphabet assertions; secret create/reuse paths use fake runners returning canned Secret JSON/base64.
+5. **Keep destructive host paths optional.** Live K3s/WSL/systemctl behavior stays behind build tags or manual maintainer drills; CI must not require a cluster.
+
+### Coverage requirements
+
+| Layer | Requirement |
+| --- | --- |
+| New `internal/ops/...` packages | ≥ **80%** statement coverage in default `go test` |
+| `cmd/sandtrap-ops` | ≥ **70%** (flag dispatch + help paths); logic lives in packages |
+| Critical contracts | Explicit tests for checksum inputs, Job reuse rules, `--backup-confirmed` refusal, Ubuntu 24.04 gate, namespace/image/timeout validators, URL-safe password alphabet |
+| Race | `go test -race ./internal/ops/... ./cmd/sandtrap-ops/...` in CI |
+| Integration | Optional tagged tests (`//go:build integration`) for a disposable cluster; **not** a gate for merging package work |
+
+CI changes (`.github/workflows/test.yml`):
+
+1. Keep `go test ./...`.
+2. Add a coverage step for ops packages, for example:
+
+   ```bash
+   go test ./internal/ops/... ./cmd/sandtrap-ops/... \
+     -coverprofile=/tmp/ops.cover -covermode=atomic
+   go tool cover -func=/tmp/ops.cover | tee /tmp/ops.cover.txt
+   # fail if any listed package is below its threshold
+   ```
+
+3. Enforce thresholds with a small Go helper or `go-test-coverage` config checked into the repo—prefer something reviewable and deterministic over brittle shell `awk`.
+4. Publish the cover profile as a CI artifact for PR review.
+
+Do **not** invent coverage for Bash during the transition; coverage applies only to the Go replacements.
+
+### Compatibility and docs
+
+1. While migrating, leave each `scripts/*.sh` as a thin wrapper that `exec`s `go run ./cmd/sandtrap-ops <subcommand> "$@"` (or a built binary if present). Preserve exit codes.
+2. Update README, Maintainer Runbook, Ubuntu Host Toolchain guide, Implementation Roadmap, and ADR 0002 references in the **same PR** that flips each operator-facing command (per `document-new-interfaces`).
+3. After all call sites and docs use Go, delete the Bash wrappers in a final cleanup PR.
+4. Stop recommending `bash -n scripts/...` once wrappers are gone; replace with `go test` / `gofmt` checks already used elsewhere.
+
+### Migration phases
+
+Ship as stacked PRs so each phase lands with tests and coverage before the next orchestration layer depends on it.
+
+#### Phase 0 — Harness and CI (no behavior change)
+
+- Create `cmd/sandtrap-ops` skeleton (`--help`, version, exit plumbing).
+- Add `internal/ops/exec` (`commandRunner`, recording fake, privileged prefix helper).
+- Wire coverage + race checks for the new packages in CI (thresholds may start lower only until Phase 1 fills packages; do not merge Phase 1 below 80%).
+- Document the mapping table in README under bring-up (pointing at the future commands as “in progress” only after Phase 1 lands something callable).
+
+#### Phase 1 — Pure / local host gates
+
+- Port `gen-password` and `preflight` with full unit coverage (fake OS readers, alphabet/length tests, resource threshold math including the 1 GiB MemTotal allowance).
+- Replace those two scripts with shims.
+- Update ADR 0002 / README password guidance to `sandtrap-ops secrets gen-password`.
+
+#### Phase 2 — Host install path
+
+- Port `ensure-k3s-wsl-docker-mount-compat` (drop-in content golden test; `systemctl`/`umount` via fake runner).
+- Port `install-k3s` (preflight call, groupadd/usermod argv, installer pipe, conditional WSL patch).
+- Shim both scripts; keep privileged `sudo` behavior identical.
+
+#### Phase 3 — PostgreSQL Job operators
+
+- Port migration, privilege, backup, and restore-drill flows as packages sharing ConfigMap/Job helpers.
+- Golden tests for template rendering and checksum formulas must match today’s Bash byte-for-byte where the contract is checksum-addressed.
+- Shim the four scripts; bootstrap may keep calling shims until Phase 5.
+
+#### Phase 4 — Image import
+
+- Port `import-controller-image` (Docker Desktop `docker.exe` fallback, `k3s ctr` import with sudo, deploy/restart, `--skip-build` / `--skip-deploy`).
+- Shim the script.
+
+#### Phase 5 — Bootstrap orchestration
+
+- Port `bootstrap-control-plane` as a composer over Phases 1–4 packages (OpenTofu plan/apply, role Secrets, role-contract SQL, migration → privileges → backup → controller secret → optional deploy).
+- Preserve refusals: missing `--backup-confirmed`, non-Ubuntu 24.04, missing tools, unreachable Docker.
+- Shim the bootstrap script; update Maintainer Runbook and infra README examples.
+
+#### Phase 6 — Retire Bash
+
+- Delete `scripts/*.sh` wrappers.
+- Grep the repo for stale `scripts/*.sh` references; fix docs/ADRs.
+- Confirm CI coverage gates still pass and no workflow still runs `bash -n` on removed files.
+
+### Non-goals
+
+- Rewriting third-party Helm/OpenTofu installers in Go.
+- Replacing OpenTofu/Helm with a Go provisioner.
+- Moving product sandbox/telemetry commands out of `cmd/sandtrap`.
+- Requiring a live K3s cluster in default CI unit jobs.
+- Changing Phase Zero security contracts (checksum Jobs, least privilege, backup confirmation) while porting—behavior first, structure second.
+
+## Consequences
+
+**Positive**
+
+- Ops logic becomes unit-testable with the same fake-runner style as `sandtrap-check`.
+- Checksum and privilege contracts gain regression tests instead of relying on manual drills alone.
+- CI can enforce measurable coverage on the packages that matter for host bring-up.
+- One language across product and maintainer tooling reduces dual maintenance.
+
+**Trade-offs**
+
+- Maintainers need a Go toolchain on the bring-up host (already required for `sandtrap` / controller builds).
+- Stacked PRs require discipline so shims and docs stay aligned mid-migration.
+- Some host interactions (systemd, privileged mounts) remain thin wrappers around OS tools; Go improves test seams, not the need for occasional live drills.
+
+**Risks and mitigations**
+
+| Risk | Mitigation |
+| --- | --- |
+| Checksum drift vs Bash | Freeze golden checksum fixtures from current script outputs before deleting Bash |
+| Privileged path regressions | Keep argv-level tests for sudo/`sg`/`k3s ctr`; run one manual bootstrap on a disposable host after Phase 5 |
+| Docs lag | Same-PR README/runbook updates per callable interface; Phase 6 grep gate |
+| Coverage theater | Thresholds apply to `internal/ops` packages that hold logic; do not pad with generated stubs |
+
+## Acceptance criteria
+
+The migration is complete when:
+
+1. Every in-scope former script has a Go subcommand with package tests and coverage at or above the thresholds above.
+2. CI fails if ops coverage drops below those thresholds or if `go test -race` fails on ops packages.
+3. Operator docs describe only Go invocations (or document shims as temporary during intermediate phases).
+4. `scripts/` contains no first-party Bash maintainer logic (empty aside from intentional non-ops helpers, if any remain).
+5. A disposable-host bootstrap drill using `sandtrap-ops bootstrap --backup-confirmed` succeeds with the same post-conditions as today’s Bash bootstrap (namespace, CNPG, migrations, privilege Job, backup proof, controller when not skipped).
