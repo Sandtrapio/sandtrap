@@ -48,6 +48,8 @@ type SandboxService struct {
 	Repository SandboxRepository
 	Namespaces NamespaceManager
 	Logs       LogQuerier
+	Traces     TraceQuerier
+	Metrics    MetricsQuerier
 	Now        func() time.Time
 	NewID      func() (string, error)
 }

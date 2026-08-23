@@ -2,10 +2,16 @@ package telemetry
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 )
 
 var allowedSignals = map[string]bool{"logs": true, "traces": true, "metrics": true}
+
+var (
+	promMetricBeforeRange = regexp.MustCompile(`([a-zA-Z_:][a-zA-Z0-9_:]*)(\s*\[)`)
+	promBareMetric        = regexp.MustCompile(`^[a-zA-Z_:][a-zA-Z0-9_:]*$`)
+)
 
 type QueryRequest struct {
 	ActorID   string
@@ -37,6 +43,16 @@ func (q QueryRequest) LokiLabelFilter() string {
 	return fmt.Sprintf(`telemetry_origin="sandbox", sandbox_id="%s"`, q.SandboxID)
 }
 
+// PrometheusLabelFilter is the Prometheus label form of RequiredFilter.
+func (q QueryRequest) PrometheusLabelFilter() string {
+	return q.LokiLabelFilter()
+}
+
+// TraceQLResourceFilter is the TraceQL resource-attribute form of RequiredFilter.
+func (q QueryRequest) TraceQLResourceFilter() string {
+	return fmt.Sprintf(`resource.telemetry.origin="sandbox" && resource.sandbox.id="%s"`, q.SandboxID)
+}
+
 // ScopedLogQL conjoins the platform-owned Loki label filter with the caller query.
 // If query begins with `{`, required labels are inserted into the stream selector.
 // Otherwise the query is treated as a pipeline expression after the scoped selector.
@@ -47,4 +63,59 @@ func (q QueryRequest) ScopedLogQL() string {
 		return "{" + required + ", " + strings.TrimPrefix(user, "{")
 	}
 	return "{" + required + "} " + user
+}
+
+// ScopedTraceQL wraps the caller TraceQL (or inner expression) with required resource attributes.
+func (q QueryRequest) ScopedTraceQL() string {
+	required := q.TraceQLResourceFilter()
+	inner := strings.TrimSpace(q.Query)
+	if strings.HasPrefix(inner, "{") && strings.HasSuffix(inner, "}") {
+		inner = strings.TrimSpace(inner[1 : len(inner)-1])
+	}
+	if inner == "" {
+		return "{ " + required + " }"
+	}
+	return "{ " + required + " && (" + inner + ") }"
+}
+
+// ScopedPromQL injects required sandbox labels into every PromQL label selector.
+// Bare metric names become name{required}. Queries with range vectors but no selectors
+// get {required} inserted before each [range] after a metric identifier.
+func (q QueryRequest) ScopedPromQL() string {
+	required := q.PrometheusLabelFilter()
+	user := strings.TrimSpace(q.Query)
+	if strings.Contains(user, "{") {
+		return injectPromLabelSelectors(user, required)
+	}
+	if promBareMetric.MatchString(user) {
+		return user + "{" + required + "}"
+	}
+	return promMetricBeforeRange.ReplaceAllString(user, "${1}{"+required+"}${2}")
+}
+
+func injectPromLabelSelectors(query, required string) string {
+	var builder strings.Builder
+	for i := 0; i < len(query); {
+		if query[i] != '{' {
+			builder.WriteByte(query[i])
+			i++
+			continue
+		}
+		end := strings.IndexByte(query[i+1:], '}')
+		if end < 0 {
+			builder.WriteString(query[i:])
+			break
+		}
+		end = i + 1 + end
+		inner := strings.TrimSpace(query[i+1 : end])
+		builder.WriteByte('{')
+		builder.WriteString(required)
+		if inner != "" {
+			builder.WriteString(", ")
+			builder.WriteString(inner)
+		}
+		builder.WriteByte('}')
+		i = end + 1
+	}
+	return builder.String()
 }

@@ -30,3 +30,57 @@ func TestScopedLogQLTreatsBareQueryAsPipeline(t *testing.T) {
 		t.Fatalf("scoped = %q, want %q", got, want)
 	}
 }
+
+func TestScopedTraceQLWrapsInnerExpression(t *testing.T) {
+	request, err := NewQueryRequest("alex", "sbx-1", "traces", `{ status=error }`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{ resource.telemetry.origin="sandbox" && resource.sandbox.id="sbx-1" && (status=error) }`
+	if got := request.ScopedTraceQL(); got != want {
+		t.Fatalf("scoped = %q, want %q", got, want)
+	}
+	if got, want := request.TraceQLResourceFilter(), `resource.telemetry.origin="sandbox" && resource.sandbox.id="sbx-1"`; got != want {
+		t.Fatalf("resource filter = %q, want %q", got, want)
+	}
+}
+
+func TestScopedTraceQLBareExpression(t *testing.T) {
+	request, err := NewQueryRequest("alex", "sbx-1", "traces", `name="fixture.work"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{ resource.telemetry.origin="sandbox" && resource.sandbox.id="sbx-1" && (name="fixture.work") }`
+	if got := request.ScopedTraceQL(); got != want {
+		t.Fatalf("scoped = %q, want %q", got, want)
+	}
+}
+
+func TestScopedPromQLInjectsLabels(t *testing.T) {
+	request, err := NewQueryRequest("alex", "sbx-1", "metrics", `up{job="api"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `up{telemetry_origin="sandbox", sandbox_id="sbx-1", job="api"}`
+	if got := request.ScopedPromQL(); got != want {
+		t.Fatalf("scoped = %q, want %q", got, want)
+	}
+}
+
+func TestScopedPromQLBareMetricAndRange(t *testing.T) {
+	bare, err := NewQueryRequest("alex", "sbx-1", "metrics", `up`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := bare.ScopedPromQL(), `up{telemetry_origin="sandbox", sandbox_id="sbx-1"}`; got != want {
+		t.Fatalf("bare = %q, want %q", got, want)
+	}
+	ranged, err := NewQueryRequest("alex", "sbx-1", "metrics", `rate(http_requests_total[5m])`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `rate(http_requests_total{telemetry_origin="sandbox", sandbox_id="sbx-1"}[5m])`
+	if got := ranged.ScopedPromQL(); got != want {
+		t.Fatalf("ranged = %q, want %q", got, want)
+	}
+}

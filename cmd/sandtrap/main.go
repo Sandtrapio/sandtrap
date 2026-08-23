@@ -147,6 +147,8 @@ func runController() {
 					Repository: metadata.NewStore(pool),
 					Namespaces: namespaces,
 					Logs:       controllerapi.LokiLogQuerier{BaseURL: envOr("LOKI_URL", "http://loki-gateway"), HTTPClient: client},
+					Traces:     controllerapi.TempoTraceQuerier{BaseURL: envOr("TEMPO_URL", "http://tempo:3200"), HTTPClient: client},
+					Metrics:    controllerapi.PrometheusMetricsQuerier{BaseURL: envOr("PROMETHEUS_URL", "http://prometheus-server"), HTTPClient: client},
 				}
 			} else {
 				fmt.Println("sandbox API disabled: Kubernetes service account is unavailable")

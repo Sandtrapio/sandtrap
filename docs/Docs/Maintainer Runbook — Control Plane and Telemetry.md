@@ -2,7 +2,7 @@
 
 This runbook operates the initial, single-node Sandbox Platform described in [ADR 0001](adr/0001-single-node-infrastructure-and-telemetry.md). [ADR 0002](adr/0002-postgresql-delivery-access-migrations-and-recovery.md) is Accepted for v1 single-node delivery. Phased status and remaining gates live in the [Implementation Roadmap](Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md). Install host prerequisites first using [Ubuntu Host Toolchain Installation Guide](Ubuntu%20Host%20Toolchain%20Installation%20Guide.md).
 
-> The controller and `sandtrap` CLI expose maintainer-only create, inspect, list, destroy, and ownership-scoped log queries. Expiry still needs a five-minute scheduler in the controller process, and traces/metrics query adapters are not wired yet—use the direct Tempo/Prometheus procedures below for those signals. Catalog provisioning of fixtures remains Phase 3 work gated by the Phase 2 gate.
+> The controller and `sandtrap` CLI expose maintainer-only create, inspect, list, destroy, and ownership-scoped telemetry queries for logs, traces, and metrics. Expiry still needs a five-minute scheduler in the controller process. Catalog provisioning of fixtures remains Phase 3 work gated by the Phase 2 gate. Direct Tempo/Prometheus port-forwards below are for deep debugging only.
 
 
 
@@ -176,7 +176,7 @@ The default controller URL is `http://127.0.0.1:8080`. Override it with `--contr
 
 Prometheus scrapes `/metrics` and evaluates the `sandtrap-platform` rules. Alertmanager is intentionally disabled, so inspect active alerts through the maintainer-only Prometheus UI/API until external routing is introduced.
 
-The controller has PostgreSQL repository and Kubernetes namespace lifecycle adapters, CLI-backed create/inspect/list/destroy, and Loki-backed log queries. Remaining before the Phase 2 gate: schedule idle expiry every five minutes, finish traces/metrics query adapters, and keep direct backend access maintainer-only. Catalog provisioning is Phase 3.
+The controller has PostgreSQL repository and Kubernetes namespace lifecycle adapters, CLI-backed create/inspect/list/destroy, and ownership-scoped Loki/Tempo/Prometheus queries. Remaining before the Phase 2 gate: schedule idle expiry every five minutes. Catalog provisioning is Phase 3. Keep direct backend access maintainer-only for deep debugging.
 
 Build and exercise the maintainer CLI locally (with the controller port-forward from above):
 
@@ -187,10 +187,14 @@ go run ./cmd/sandtrap sandbox create --id sbx-example --idempotency-key create-s
 go run ./cmd/sandtrap sandbox list
 go run ./cmd/sandtrap telemetry query \
   --sandbox sbx-example --signal logs --query '{service_name="example"}'
+go run ./cmd/sandtrap telemetry query \
+  --sandbox sbx-example --signal traces --query '{ status=error }'
+go run ./cmd/sandtrap telemetry query \
+  --sandbox sbx-example --signal metrics --query 'up'
 go run ./cmd/sandtrap sandbox destroy --id sbx-example --idempotency-key destroy-sbx-example-1
 ```
 
-`telemetry query` calls `POST /api/v1/sandboxes/{id}/telemetry/query`. The controller checks ownership, injects the platform sandbox filter, and executes Loki queries when `LOKI_URL` is reachable from the controller. Traces and metrics still return not-configured until those adapters land; maintainers can keep using the direct backend procedures below for those signals.
+`telemetry query` calls `POST /api/v1/sandboxes/{id}/telemetry/query`. The controller checks ownership, injects the platform sandbox filter, and queries Loki (`LOKI_URL`), Tempo (`TEMPO_URL`, default `http://tempo:3200`), or Prometheus (`PROMETHEUS_URL`, default `http://prometheus-server`) over the last 15 minutes. TraceQL is wrapped with `resource.telemetry.origin` / `resource.sandbox.id`; PromQL selectors receive `telemetry_origin` / `sandbox_id` (promoted from OTLP resource attributes when the collector enables `resource_to_telemetry_conversion`).
 
 ## 5. Send telemetry
 
@@ -217,7 +221,7 @@ kubectl -n sandtrap-system get pods
 
 ## 6. Maintainer-only telemetry access
 
-Direct backend access remains temporary and restricted to host/platform maintainers for signals the CLI cannot yet serve (`traces`, `metrics`) and for deep debugging. Do not expose these Services through an ingress, NodePort, or user credentials. Owner-scoped log queries should go through `sandtrap telemetry query`, which enforces PostgreSQL ownership checks and adds the sandbox filter before calling Loki.
+Direct backend access remains temporary and restricted to host/platform maintainers for deep debugging. Do not expose these Services through an ingress, NodePort, or user credentials. Owner-scoped log, trace, and metric queries should go through `sandtrap telemetry query`, which enforces PostgreSQL ownership checks and adds the sandbox filter before calling Loki, Tempo, or Prometheus.
 
 First find the installed service names and ports:
 
@@ -263,7 +267,7 @@ Retrieve a known trace by its trace ID:
 curl -s http://127.0.0.1:3200/api/traces/<trace-id>
 ```
 
-Use Tempo's search API only with a restrictive time range and trusted sandbox attribute filter. Attribute search syntax is backend-specific and remains behind the planned CLI adapter.
+Use Tempo's search API only with a restrictive time range and trusted sandbox attribute filter when debugging outside the CLI. Prefer `sandtrap telemetry query --signal traces`, which injects `resource.sandbox.id` before calling `/api/search`.
 
 ### Metrics: Prometheus
 
@@ -320,9 +324,8 @@ CronJob-created Jobs carry that label, then roll the controller with
 Aligned with the [Implementation Roadmap](Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md). Phase 0 and Phase 1 gates are complete in repository form; on each host run `scripts/import-controller-image.sh` (or full bootstrap) so live `platform status` includes backup freshness. Remaining before delegating sandbox access beyond a platform maintainer:
 
 1. Schedule the idle-expiry reconciler every five minutes so claimed expiries delete namespace-owned resources, record the lifecycle event, and retain metadata/telemetry for seven days (Phase 2).
-2. Finish ownership-scoped traces and metrics query adapters; keep Loki, Tempo, and Prometheus direct access maintainer-only (Phase 2).
-3. Pass the Phase 2 gate: two owners create isolated sandboxes, cannot retrieve each other’s telemetry, and one idle sandbox tears down without deleting its retained record.
-4. Complete Phase 3 fixture admission: immutable digest, controller-owned provisioning/teardown, and catalog recording for `fixtures/http-api` (then optionally a second fixture).
-5. On each dedicated host: confirm `/var/lib/rancher/k3s` backup coverage and run that host’s own restore drill before claiming recoverability there.
+2. Pass the Phase 2 gate: two owners create isolated sandboxes, cannot retrieve each other’s telemetry, and one idle sandbox tears down without deleting its retained record.
+3. Complete Phase 3 fixture admission: immutable digest, controller-owned provisioning/teardown, and catalog recording for `fixtures/http-api` (then optionally a second fixture).
+4. On each dedicated host: confirm `/var/lib/rancher/k3s` backup coverage and run that host’s own restore drill before claiming recoverability there.
 
 Until the Phase 2 gate passes, this remains a maintainer-operated foundation—not a self-service sandbox platform.

@@ -181,9 +181,21 @@ go run ./cmd/sandtrap telemetry query \
   --sandbox sbx-example \
   --signal logs \
   --query '{app="demo"}'
+go run ./cmd/sandtrap telemetry query \
+  --sandbox sbx-example --signal traces --query '{ status=error }'
+go run ./cmd/sandtrap telemetry query \
+  --sandbox sbx-example --signal metrics --query 'up'
 ```
 
-The controller authorizes ownership, injects the platform filter (`telemetry.origin="sandbox", sandbox.id="<id>"`), and for `logs` queries Loki (`LOKI_URL`, default `http://loki-gateway`) over the last 15 minutes. `traces` and `metrics` return an explicit not-configured error until those adapters land.
+The controller authorizes ownership, injects the platform filter (`telemetry.origin="sandbox", sandbox.id="<id>"`), and queries the matching backend over the last 15 minutes:
+
+| `--signal` | Backend | Scoped query form | Default URL |
+| --- | --- | --- | --- |
+| `logs` | Loki `query_range` | LogQL with `telemetry_origin` / `sandbox_id` labels | `LOKI_URL` → `http://loki-gateway` |
+| `traces` | Tempo `/api/search` | TraceQL with `resource.telemetry.origin` / `resource.sandbox.id` | `TEMPO_URL` → `http://tempo:3200` |
+| `metrics` | Prometheus `query_range` | PromQL with `telemetry_origin` / `sandbox_id` labels | `PROMETHEUS_URL` → `http://prometheus-server` |
+
+Sandbox OTLP metrics promote resource attributes to Prometheus labels via the collector `resource_to_telemetry_conversion` setting.
 
 ### Sandbox API
 
@@ -211,6 +223,16 @@ curl -fsS -X POST http://127.0.0.1:8080/api/v1/sandboxes/sbx-example/telemetry/q
   -H 'Content-Type: application/json' \
   -H 'X-Sandtrap-Actor-ID: maintainer-example' \
   -d '{"signal":"logs","query":"{app=\"demo\"}"}'
+
+curl -fsS -X POST http://127.0.0.1:8080/api/v1/sandboxes/sbx-example/telemetry/query \
+  -H 'Content-Type: application/json' \
+  -H 'X-Sandtrap-Actor-ID: maintainer-example' \
+  -d '{"signal":"traces","query":"{ status=error }"}'
+
+curl -fsS -X POST http://127.0.0.1:8080/api/v1/sandboxes/sbx-example/telemetry/query \
+  -H 'Content-Type: application/json' \
+  -H 'X-Sandtrap-Actor-ID: maintainer-example' \
+  -d '{"signal":"metrics","query":"up"}'
 
 curl -fsS -X DELETE http://127.0.0.1:8080/api/v1/sandboxes/sbx-example \
   -H 'X-Sandtrap-Actor-ID: maintainer-example' \
