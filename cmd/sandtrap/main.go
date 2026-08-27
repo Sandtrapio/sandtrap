@@ -43,12 +43,21 @@ Usage:
   sandtrap migrate [--dir /migrations] [--lock-timeout 60s]
   sandtrap platform status [--output json] [--controller-url <url>]
   sandtrap telemetry query --sandbox <sandbox-id> --signal <logs|traces|metrics> --query <query> [--owner <owner-id>] [--controller-url <url>]
+  sandtrap agent session start --sandbox <sandbox-id> [--owner <owner-id>] [--controller-url <url>]
+  sandtrap agent session list --sandbox <sandbox-id> [--owner <owner-id>] [--controller-url <url>]
+  sandtrap agent session end --sandbox <sandbox-id> --session <session-id> [--state completed|suspended] [--owner <owner-id>] [--controller-url <url>]
+  sandtrap agent memory store --sandbox <sandbox-id> --domain <domain> --type <type> --title <title> --content <content> [--tags <tags>] [--owner <owner-id>] [--controller-url <url>]
+  sandtrap agent memory query --sandbox <sandbox-id> [--domain <domain>] [--type <type>] [--tags <tags>] [--include-platform] [--owner <owner-id>] [--controller-url <url>]
+  sandtrap agent memory search --sandbox <sandbox-id> --query <query> [--domain <domain>] [--include-platform] [--owner <owner-id>] [--controller-url <url>]
 
-Sandbox, resource, and telemetry commands call the controller HTTP API. Set --controller-url or
+Sandbox, resource, telemetry, and agent commands call the controller HTTP API. Set --controller-url or
 SANDTRAP_CONTROLLER_URL (default http://127.0.0.1:8080). Mutating calls accept
 --idempotency-key; --owner overrides the local actor sent as X-Sandtrap-Actor-ID.
 Catalog kinds require an immutable image digest (see fixtures/*/catalog.json and
-SANDTRAP_CATALOG_DIGEST_<kind>).`
+SANDTRAP_CATALOG_DIGEST_<kind>).
+
+Agent memory domains: implementation, triage, telemetry, cli, infrastructure
+Agent memory types: episodic, semantic, procedural`
 
 func main() {
 	args := os.Args[1:]
@@ -82,6 +91,28 @@ func main() {
 	case "resource create":
 		resourceCreate(args, actor)
 	default:
+		if len(args) >= 3 {
+			switch strings.Join(args[:3], " ") {
+			case "agent session start":
+				agentSessionStart(args, actor)
+				return
+			case "agent session list":
+				agentSessionList(args, actor)
+				return
+			case "agent session end":
+				agentSessionEnd(args, actor)
+				return
+			case "agent memory store":
+				agentMemoryStore(args, actor)
+				return
+			case "agent memory query":
+				agentMemoryQuery(args, actor)
+				return
+			case "agent memory search":
+				agentMemorySearch(args, actor)
+				return
+			}
+		}
 		fatal("unknown command\n\n" + usage)
 	}
 }
@@ -187,6 +218,12 @@ func runController() {
 		defer pool.Close()
 	}
 	controllerapi.SandboxHandler{Service: sandboxService}.Register(mux)
+
+	// Register agent memory handler when database is available
+	if pool != nil {
+		store := metadata.NewStore(pool)
+		controllerapi.MemoryHandler{Store: memoryStoreAdapter{store}}.Register(mux)
+	}
 
 	server := &http.Server{Addr: ":8080", Handler: mux}
 	go func() {
@@ -362,6 +399,174 @@ func telemetryQuery(args []string, defaultActor string) {
 	printJSON(result)
 }
 
+func agentSessionStart(args []string, defaultActor string) {
+	sandboxID := value(args, "--sandbox")
+	if sandboxID == "" {
+		fatal("agent session start requires --sandbox")
+	}
+	client := controllerClient(args, actorFrom(args, defaultActor))
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	result, status, err := client.StartAgentSession(ctx, sandboxID, nil)
+	if err != nil {
+		fatal(err.Error())
+	}
+	printJSON(result)
+	if status == http.StatusCreated {
+		fmt.Fprintf(os.Stderr, "started new session %s\n", result.Session.ID)
+	} else if result.Resumed {
+		fmt.Fprintf(os.Stderr, "resumed session %s\n", result.Session.ID)
+	}
+}
+
+func agentSessionList(args []string, defaultActor string) {
+	sandboxID := value(args, "--sandbox")
+	if sandboxID == "" {
+		fatal("agent session list requires --sandbox")
+	}
+	client := controllerClient(args, actorFrom(args, defaultActor))
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	sessions, err := client.ListAgentSessions(ctx, sandboxID)
+	if err != nil {
+		fatal(err.Error())
+	}
+	if value(args, "--output") == "json" {
+		printJSON(map[string]any{"sessions": sessions})
+		return
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "ID\tSTATE\tACTOR\tSTARTED\tLAST ACTIVE")
+	for _, s := range sessions {
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", s.ID, s.State, s.ActorID, s.StartedAt.Format(time.RFC3339), s.LastActiveAt.Format(time.RFC3339))
+	}
+	_ = w.Flush()
+}
+
+func agentSessionEnd(args []string, defaultActor string) {
+	sandboxID := value(args, "--sandbox")
+	sessionID := value(args, "--session")
+	if sandboxID == "" || sessionID == "" {
+		fatal("agent session end requires --sandbox and --session")
+	}
+	state := value(args, "--state")
+	if state == "" {
+		state = "completed"
+	}
+	client := controllerClient(args, actorFrom(args, defaultActor))
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := client.EndAgentSession(ctx, sandboxID, sessionID, state); err != nil {
+		fatal(err.Error())
+	}
+	fmt.Fprintf(os.Stderr, "ended session %s (%s)\n", sessionID, state)
+}
+
+func agentMemoryStore(args []string, defaultActor string) {
+	sandboxID := value(args, "--sandbox")
+	domain := value(args, "--domain")
+	memType := value(args, "--type")
+	title := value(args, "--title")
+	content := value(args, "--content")
+	if sandboxID == "" || domain == "" || memType == "" || title == "" || content == "" {
+		fatal("agent memory store requires --sandbox, --domain, --type, --title, and --content")
+	}
+	input := controllerclient.StoreMemoryInput{
+		Domain:     domain,
+		MemoryType: memType,
+		Title:      title,
+		Content:    content,
+	}
+	if tags := value(args, "--tags"); tags != "" {
+		input.Tags = strings.Split(tags, ",")
+	}
+	client := controllerClient(args, actorFrom(args, defaultActor))
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	memory, err := client.StoreMemory(ctx, sandboxID, input)
+	if err != nil {
+		fatal(err.Error())
+	}
+	printJSON(memory)
+	fmt.Fprintf(os.Stderr, "stored memory %s\n", memory.ID)
+}
+
+func agentMemoryQuery(args []string, defaultActor string) {
+	sandboxID := value(args, "--sandbox")
+	if sandboxID == "" {
+		fatal("agent memory query requires --sandbox")
+	}
+	input := controllerclient.QueryMemoriesInput{
+		Domain:          value(args, "--domain"),
+		MemoryType:      value(args, "--type"),
+		Tags:            value(args, "--tags"),
+		IncludePlatform: hasFlag(args, "--include-platform"),
+	}
+	client := controllerClient(args, actorFrom(args, defaultActor))
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	memories, err := client.QueryMemories(ctx, sandboxID, input)
+	if err != nil {
+		fatal(err.Error())
+	}
+	if value(args, "--output") == "json" {
+		printJSON(map[string]any{"memories": memories})
+		return
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "ID\tSCOPE\tDOMAIN\tTYPE\tTITLE")
+	for _, m := range memories {
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", m.ID, m.Scope, m.Domain, m.MemoryType, truncate(m.Title, 40))
+	}
+	_ = w.Flush()
+}
+
+func agentMemorySearch(args []string, defaultActor string) {
+	sandboxID := value(args, "--sandbox")
+	query := value(args, "--query")
+	if sandboxID == "" || query == "" {
+		fatal("agent memory search requires --sandbox and --query")
+	}
+	input := controllerclient.SearchSimilarInput{
+		Query:           query,
+		Domain:          value(args, "--domain"),
+		IncludePlatform: hasFlag(args, "--include-platform"),
+	}
+	client := controllerClient(args, actorFrom(args, defaultActor))
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	memories, err := client.SearchSimilar(ctx, sandboxID, input)
+	if err != nil {
+		fatal(err.Error())
+	}
+	if value(args, "--output") == "json" {
+		printJSON(map[string]any{"memories": memories})
+		return
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "ID\tSCOPE\tDOMAIN\tTYPE\tTITLE")
+	for _, m := range memories {
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", m.ID, m.Scope, m.Domain, m.MemoryType, truncate(m.Title, 40))
+	}
+	_ = w.Flush()
+}
+
+func hasFlag(args []string, flag string) bool {
+	for _, arg := range args {
+		if arg == flag {
+			return true
+		}
+	}
+	return false
+}
+
+func truncate(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	return s[:max-3] + "..."
+}
+
 func controllerClient(args []string, actor string) *controllerclient.Client {
 	return &controllerclient.Client{
 		BaseURL: controllerURL(args),
@@ -437,4 +642,13 @@ func min(a, b int) int {
 func fatal(message string) {
 	fmt.Fprintln(os.Stderr, message)
 	os.Exit(2)
+}
+
+// memoryStoreAdapter wraps metadata.Store to implement controllerapi.MemoryStore
+type memoryStoreAdapter struct {
+	*metadata.Store
+}
+
+func (m memoryStoreAdapter) Sandbox(ctx context.Context, id string) (metadata.Sandbox, error) {
+	return m.Store.Sandbox(ctx, id)
 }

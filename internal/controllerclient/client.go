@@ -122,6 +122,150 @@ func (c *Client) QueryTelemetry(ctx context.Context, sandboxID, signal, query st
 	return result, err
 }
 
+// Agent Memory Methods
+
+// AgentSessionResult is the response for session operations.
+type AgentSessionResult struct {
+	Session metadata.AgentSession `json:"session"`
+	Resumed bool                  `json:"resumed,omitempty"`
+}
+
+// StartAgentSession starts or resumes an agent session in a sandbox.
+func (c *Client) StartAgentSession(ctx context.Context, sandboxID string, triggerContext json.RawMessage) (AgentSessionResult, int, error) {
+	body, err := json.Marshal(struct {
+		TriggerContext json.RawMessage `json:"trigger_context,omitempty"`
+	}{TriggerContext: triggerContext})
+	if err != nil {
+		return AgentSessionResult{}, 0, err
+	}
+	var result AgentSessionResult
+	status, err := c.do(ctx, http.MethodPost, "/api/v1/sandboxes/"+sandboxID+"/agent/sessions", body, "", &result)
+	return result, status, err
+}
+
+// ListAgentSessions lists all sessions for a sandbox.
+func (c *Client) ListAgentSessions(ctx context.Context, sandboxID string) ([]metadata.AgentSession, error) {
+	var payload struct {
+		Sessions []metadata.AgentSession `json:"sessions"`
+	}
+	_, err := c.do(ctx, http.MethodGet, "/api/v1/sandboxes/"+sandboxID+"/agent/sessions", nil, "", &payload)
+	return payload.Sessions, err
+}
+
+// EndAgentSession ends an agent session.
+func (c *Client) EndAgentSession(ctx context.Context, sandboxID, sessionID, state string) error {
+	body, err := json.Marshal(struct {
+		State string `json:"state,omitempty"`
+	}{State: state})
+	if err != nil {
+		return err
+	}
+	_, err = c.do(ctx, http.MethodPost, "/api/v1/sandboxes/"+sandboxID+"/agent/sessions/"+sessionID+"/end", body, "", nil)
+	return err
+}
+
+// StoreMemoryInput defines the input for storing a memory.
+type StoreMemoryInput struct {
+	SessionID       *string  `json:"session_id,omitempty"`
+	Domain          string   `json:"domain"`
+	MemoryType      string   `json:"memory_type"`
+	Title           string   `json:"title"`
+	Content         string   `json:"content"`
+	Tags            []string `json:"tags,omitempty"`
+	ImportanceScore float64  `json:"importance_score,omitempty"`
+	ExpiresIn       string   `json:"expires_in,omitempty"`
+	GenerateEmbed   bool     `json:"generate_embed,omitempty"`
+}
+
+// StoreMemory stores a memory in a sandbox.
+func (c *Client) StoreMemory(ctx context.Context, sandboxID string, input StoreMemoryInput) (metadata.AgentMemoryEntry, error) {
+	body, err := json.Marshal(input)
+	if err != nil {
+		return metadata.AgentMemoryEntry{}, err
+	}
+	var payload struct {
+		Memory metadata.AgentMemoryEntry `json:"memory"`
+	}
+	_, err = c.do(ctx, http.MethodPost, "/api/v1/sandboxes/"+sandboxID+"/agent/memories", body, "", &payload)
+	return payload.Memory, err
+}
+
+// QueryMemoriesInput defines filters for querying memories.
+type QueryMemoriesInput struct {
+	SessionID       string
+	Domain          string
+	MemoryType      string
+	Tags            string
+	IncludePlatform bool
+	Limit           int
+}
+
+// QueryMemories queries memories in a sandbox.
+func (c *Client) QueryMemories(ctx context.Context, sandboxID string, input QueryMemoriesInput) ([]metadata.AgentMemoryEntry, error) {
+	path := "/api/v1/sandboxes/" + sandboxID + "/agent/memories"
+	params := []string{}
+	if input.SessionID != "" {
+		params = append(params, "session_id="+input.SessionID)
+	}
+	if input.Domain != "" {
+		params = append(params, "domain="+input.Domain)
+	}
+	if input.MemoryType != "" {
+		params = append(params, "memory_type="+input.MemoryType)
+	}
+	if input.Tags != "" {
+		params = append(params, "tags="+input.Tags)
+	}
+	if input.IncludePlatform {
+		params = append(params, "include_platform=true")
+	}
+	if input.Limit > 0 {
+		params = append(params, fmt.Sprintf("limit=%d", input.Limit))
+	}
+	if len(params) > 0 {
+		path += "?" + strings.Join(params, "&")
+	}
+	var payload struct {
+		Memories []metadata.AgentMemoryEntry `json:"memories"`
+	}
+	_, err := c.do(ctx, http.MethodGet, path, nil, "", &payload)
+	return payload.Memories, err
+}
+
+// SearchSimilarInput defines input for similarity search.
+type SearchSimilarInput struct {
+	Query           string `json:"query"`
+	Domain          string `json:"domain,omitempty"`
+	MinSimilarity   float64 `json:"min_similarity,omitempty"`
+	IncludePlatform bool   `json:"include_platform,omitempty"`
+	Limit           int    `json:"limit,omitempty"`
+}
+
+// SearchSimilar searches for similar memories.
+func (c *Client) SearchSimilar(ctx context.Context, sandboxID string, input SearchSimilarInput) ([]metadata.AgentMemoryEntry, error) {
+	body, err := json.Marshal(input)
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Memories []metadata.AgentMemoryEntry `json:"memories"`
+	}
+	_, err = c.do(ctx, http.MethodPost, "/api/v1/sandboxes/"+sandboxID+"/agent/memories/search", body, "", &payload)
+	return payload.Memories, err
+}
+
+// PromoteMemory promotes a memory to platform scope.
+func (c *Client) PromoteMemory(ctx context.Context, sandboxID, memoryID string) error {
+	_, err := c.do(ctx, http.MethodPost, "/api/v1/sandboxes/"+sandboxID+"/agent/memories/"+memoryID+"/promote", nil, "", nil)
+	return err
+}
+
+// ArchiveMemory archives a memory.
+func (c *Client) ArchiveMemory(ctx context.Context, sandboxID, memoryID string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/api/v1/sandboxes/"+sandboxID+"/agent/memories/"+memoryID, nil, "", nil)
+	return err
+}
+
 func (c *Client) do(ctx context.Context, method, path string, body []byte, idempotencyKey string, out any) (int, error) {
 	if strings.TrimSpace(c.BaseURL) == "" {
 		return 0, fmt.Errorf("controller URL is required")

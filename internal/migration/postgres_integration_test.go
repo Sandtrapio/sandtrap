@@ -78,7 +78,7 @@ func TestPostgresIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(failingDirectory, "0002_atomic_failure.sql"), []byte(
+	if err := os.WriteFile(filepath.Join(failingDirectory, "9999_atomic_failure.sql"), []byte(
 		"CREATE TABLE atomic_probe (id integer);\nSELECT * FROM table_that_does_not_exist;\n",
 	), 0o600); err != nil {
 		t.Fatal(err)
@@ -90,7 +90,7 @@ func TestPostgresIntegration(t *testing.T) {
 	var transactionRolledBack bool
 	if err := conn.QueryRow(ctx, `
 		SELECT to_regclass('public.atomic_probe') IS NULL
-		   AND NOT EXISTS (SELECT 1 FROM schema_migrations WHERE id='0002_atomic_failure')`).Scan(&transactionRolledBack); err != nil || !transactionRolledBack {
+		   AND NOT EXISTS (SELECT 1 FROM schema_migrations WHERE id='9999_atomic_failure')`).Scan(&transactionRolledBack); err != nil || !transactionRolledBack {
 		t.Fatalf("failed migration was not atomic: %v", err)
 	}
 

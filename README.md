@@ -35,7 +35,7 @@ Day-to-day maintainers: after the host is installed, use the [Maintainer Runbook
 | `cmd/sandtrap` | Main CLI (`migrate`, `platform status`, sandbox commands) |
 | `cmd/sandtrap-check` | Bounded local Docker / WSL / Kubernetes / file diagnostics |
 | `cmd/sandtrap-ops` | Maintainer CLI for host setup, credentials, images, PostgreSQL jobs, and bootstrap |
-| `internal` | Lifecycle, metadata, Kubernetes, migration, and identity logic |
+| `internal` | Lifecycle, metadata, Kubernetes, migration, identity, and agent memory logic |
 | `migrations` | Append-only PostgreSQL schema for `sandtrap_control` |
 | `infra` | OpenTofu + Helm platform deployment |
 | `deploy` | Controller, PostgreSQL role-contract, and OTel Collector manifests |
@@ -286,6 +286,114 @@ curl -fsS -X DELETE http://127.0.0.1:8080/api/v1/sandboxes/sbx-example \
   -H 'X-Sandtrap-Actor-ID: maintainer-example' \
   -H 'Idempotency-Key: destroy-sbx-example-1'
 ```
+
+### Agent Memory API
+
+The agent memory system provides a two-tier storage model for agent context and learned knowledge:
+
+| Scope | Lifecycle | Use Case |
+| --- | --- | --- |
+| `sandbox` | Deleted on sandbox teardown | Session context, implementation details, debugging artifacts |
+| `platform` | Persists across sandboxes | Cross-cutting patterns, known issues, reusable knowledge |
+
+Memory is classified by domain (`implementation`, `triage`, `telemetry`, `cli`, `infrastructure`) and type (`episodic`, `semantic`, `procedural`).
+
+**Session endpoints** manage agent working context:
+
+| Endpoint | Behavior |
+| --- | --- |
+| `POST /api/v1/sandboxes/{id}/agent/sessions` | Start or resume an agent session |
+| `GET /api/v1/sandboxes/{id}/agent/sessions` | List all sessions for this sandbox |
+| `GET /api/v1/sandboxes/{id}/agent/sessions/active` | Get the current active session |
+| `PUT /api/v1/sandboxes/{id}/agent/sessions/{sessionId}/memory` | Update working memory |
+| `POST /api/v1/sandboxes/{id}/agent/sessions/{sessionId}/end` | End a session |
+
+**Memory endpoints** store and retrieve memories:
+
+| Endpoint | Behavior |
+| --- | --- |
+| `POST /api/v1/sandboxes/{id}/agent/memories` | Store a sandbox-scoped memory |
+| `GET /api/v1/sandboxes/{id}/agent/memories` | Query memories (filter by domain, type, tags) |
+| `GET /api/v1/sandboxes/{id}/agent/memories/{memoryId}` | Retrieve a specific memory |
+| `POST /api/v1/sandboxes/{id}/agent/memories/{memoryId}/promote` | Promote to platform scope |
+| `DELETE /api/v1/sandboxes/{id}/agent/memories/{memoryId}` | Archive a memory |
+| `POST /api/v1/sandboxes/{id}/agent/memories/search` | Semantic similarity search |
+
+**Platform memory endpoints** (not sandbox-specific):
+
+| Endpoint | Behavior |
+| --- | --- |
+| `POST /api/v1/agent/memories` | Store a platform-scoped memory |
+| `GET /api/v1/agent/memories` | Query platform memories |
+
+```bash
+# Start an agent session
+curl -fsS -X POST http://127.0.0.1:8080/api/v1/sandboxes/sbx-example/agent/sessions \
+  -H 'Content-Type: application/json' \
+  -H 'X-Sandtrap-Actor-ID: builder-agent' \
+  -d '{"trigger_context":{"source":"cli","command":"debug"}}'
+
+# Store a triage memory
+curl -fsS -X POST http://127.0.0.1:8080/api/v1/sandboxes/sbx-example/agent/memories \
+  -H 'Content-Type: application/json' \
+  -H 'X-Sandtrap-Actor-ID: builder-agent' \
+  -d '{
+    "domain": "triage",
+    "memory_type": "episodic",
+    "title": "OOM in controller pod",
+    "content": "Controller pod restarted due to OOM. Root cause: unbounded query results. Fix: add LIMIT to QueryMemories.",
+    "tags": ["oom", "controller", "postgres"],
+    "importance_score": 0.9
+  }'
+
+# Query triage memories including platform-scoped patterns
+curl -fsS "http://127.0.0.1:8080/api/v1/sandboxes/sbx-example/agent/memories?domain=triage&include_platform=true" \
+  -H 'X-Sandtrap-Actor-ID: builder-agent'
+
+# Promote a valuable pattern to platform scope
+curl -fsS -X POST http://127.0.0.1:8080/api/v1/sandboxes/sbx-example/agent/memories/{memoryId}/promote \
+  -H 'X-Sandtrap-Actor-ID: builder-agent'
+```
+
+Semantic similarity search requires an embedding service configured on the controller. When available, agents can find relevant memories by meaning rather than exact keyword match:
+
+```bash
+curl -fsS -X POST http://127.0.0.1:8080/api/v1/sandboxes/sbx-example/agent/memories/search \
+  -H 'Content-Type: application/json' \
+  -H 'X-Sandtrap-Actor-ID: builder-agent' \
+  -d '{"query": "memory leak in database connections", "include_platform": true}'
+```
+
+The `internal/agentmemory` SDK provides programmatic access with enforced sandbox boundaries. See package documentation for Go usage.
+
+### CLI agent memory commands
+
+```bash
+# Start or resume an agent session
+go run ./cmd/sandtrap agent session start --sandbox sbx-example
+
+# List sessions for a sandbox
+go run ./cmd/sandtrap agent session list --sandbox sbx-example
+
+# End a session
+go run ./cmd/sandtrap agent session end --sandbox sbx-example --session <session-id> --state completed
+
+# Store a memory
+go run ./cmd/sandtrap agent memory store --sandbox sbx-example \
+  --domain triage --type episodic \
+  --title "OOM in controller" \
+  --content "Controller pod restarted due to OOM. Root cause: unbounded results." \
+  --tags "oom,controller"
+
+# Query memories by domain
+go run ./cmd/sandtrap agent memory query --sandbox sbx-example --domain triage --include-platform
+
+# Semantic search (requires embedding service)
+go run ./cmd/sandtrap agent memory search --sandbox sbx-example --query "memory leak" --include-platform
+```
+
+Memory domains: `implementation`, `triage`, `telemetry`, `cli`, `infrastructure`
+Memory types: `episodic`, `semantic`, `procedural`
 
 ### Platform health
 
