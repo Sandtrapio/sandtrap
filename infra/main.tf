@@ -121,3 +121,28 @@ resource "helm_release" "postgresql" {
 
   depends_on = [helm_release.cloudnative_pg]
 }
+
+resource "helm_release" "argocd" {
+  name             = "argocd"
+  namespace        = "argocd"
+  repository       = "https://argoproj.github.io/argo-helm"
+  chart            = "argo-cd"
+  version          = "7.7.11"
+  create_namespace = true
+
+  values = [yamlencode({
+    fullnameOverride = "argocd"
+    server = {
+      service = {
+        type         = "NodePort"
+        nodePortHttp = 30080
+      }
+      extraArgs = ["--insecure"]
+    }
+    configs = {
+      params = {
+        "server.insecure" = true
+      }
+    }
+  })]
+}

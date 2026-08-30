@@ -2,7 +2,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: sandtrap-controller
-  namespace: sandtrap-system
+  namespace: {{ .Values.namespace }}
 spec:
   replicas: 1
   selector:
@@ -18,10 +18,14 @@ spec:
         prometheus.io/port: "8080"
     spec:
       serviceAccountName: sandtrap-controller
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: controller
-          image: sandtrap-controller:0.1.0
-          imagePullPolicy: IfNotPresent
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
           args: ["controller"]
           ports:
             - name: health
@@ -43,12 +47,7 @@ spec:
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
-                  name: sandtrap-controller-database
+                  name: {{ .Values.databaseSecretName }}
                   key: url
           resources:
-            requests:
-              cpu: 100m
-              memory: 128Mi
-            limits:
-              cpu: 500m
-              memory: 512Mi
+            {{- toYaml .Values.resources | nindent 12 }}

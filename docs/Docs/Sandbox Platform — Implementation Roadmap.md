@@ -11,9 +11,10 @@ This roadmap supersedes the earlier single-stream implementation plan. It makes 
 | Workstream | Status | Evidence / next action |
 | --- | --- | --- |
 | Maintainer ops in Go (ADR 0003) | Phases 0–6 complete in repo; host contract verification open | `sandtrap-ops` is the only maintainer entrypoint (Bash shims deleted). Still prove bootstrap + checksum/privilege/backup contracts and Phase 2/3 gates on the Ubuntu host — see Ops host contract verification. |
-| Phase 0 — Database Foundation | Complete (operator image import in Go) | Roles, checksum migration, least privilege, scheduled backup, restore drill, and backup-freshness probe are in source. On the Ubuntu host run `go run ./cmd/sandtrap-ops image import` (or `sandtrap-ops bootstrap`) so live `platform status` exposes `kubernetes.postgresql_backup`. |
-| Phase 1 — Host and Observability Foundation | Acceptance gate passed | K3s services are deployed and the bounded smoke test located correlated logs, metrics, and traces. Further telemetry ergonomics are checkpointed on `feature/complete-telemetry` and intentionally paused. |
-| Phase 2 — Control Plane and Sandbox Lifecycle | Complete in repository; host gate proof remains | Lifecycle API/CLI, scoped logs/traces/metrics, and five-minute idle expiry are wired. On the Ubuntu host, run `go run ./cmd/sandtrap-ops image import`, then the gate procedure below. |
+| Phase 0 — Database Foundation | Complete (operator image import in Go) | Roles, checksum migration, least privilege, scheduled backup, restore drill, and backup-freshness probe are in source. On the Ubuntu host run `go run ./cmd/sandtrap-ops image publish` (or `sandtrap-ops bootstrap`) so live `platform status` exposes `kubernetes.postgresql_backup`. |
+| Phase 1 — Host and Observability Foundation | Acceptance gate passed | K3s services are deployed and the bounded smoke test located correlated logs, metrics, and traces. Observability Helm releases are now declared through ArgoCD Applications ([ADR 0004](adr/0004-gitops-argocd-control-plane.md)). |
+| GitOps — ArgoCD control plane | In repository; host gate open | ArgoCD installs through OpenTofu; bootstrap applies the app-of-apps root; controller image publishes to GHCR ([ADR 0005](adr/0005-controller-image-ghcr.md)). Prove sync health and observability pods on the Ubuntu host. |
+| Phase 2 — Control Plane and Sandbox Lifecycle | Complete in repository; host gate proof remains | Lifecycle API/CLI, scoped logs/traces/metrics, and five-minute idle expiry are wired. On the Ubuntu host, run `go run ./cmd/sandtrap-ops image publish`, then the gate procedure below. |
 | Phase 3 — Mock Infrastructure Fixtures | In progress; host gate open | Controller admit/provision is in repo for `http_api_fixture` and drafted `dependency_emulator`. On the Ubuntu host prove the first fixture gate; second fixture host validation follows. |
 | Maintainer mock-image discovery | Not started | Can proceed independently, but catalog admission remains gated by Phase 3 checks. |
 | Post-phase WSL-native checkout relocation | Nearly complete | WSL-native clone is the active Cursor workspace. LF git config and Go validation passed. Archive or delete the Windows tree when no unique files remain; retarget `origin` afterward. |
@@ -29,7 +30,7 @@ Detail and status tracking: [Ops host contract verification](#ops-host-contract-
 
 ## Phase 0 — Database Foundation (blocker)
 
-**Status:** Complete in repository. Local database/recovery gates passed 2026-08-22; backup Job labels and `go run ./cmd/sandtrap-ops image import` close the live freshness rollout path. On each host, run the import command (or bootstrap) after pulling this revision so the running controller includes the probe.
+**Status:** Complete in repository. Local database/recovery gates passed 2026-08-22; backup Job labels and `go run ./cmd/sandtrap-ops image publish` close the live freshness rollout path. On each host, run the import command (or bootstrap) after pulling this revision so the running controller includes the probe.
 
 **Goal:** establish PostgreSQL as the platform metadata system of record before treating the control plane as database-backed.
 
@@ -39,7 +40,7 @@ Detail and status tracking: [Ops host contract verification](#ops-host-contract-
 4. **Complete and deployed:** a fresh controller-credential Job verifies required DML while prohibiting database/schema creation, role administration, object ownership, dangerous table privileges, and migration-ledger writes.
 5. **Complete and deployed:** a daily custom-format logical backup CronJob writes validated artifacts and checksums to a separate 5 GiB PVC, retaining seven days. Bootstrap proves an initial backup before controller rollout. Job and pod templates both label `app.kubernetes.io/name=sandtrap-postgresql-backup` so status can select successful Jobs.
 6. **Complete and evidenced:** the restore drill mounts the latest artifact read-only, restores into a same-major disposable PostgreSQL process, verifies the ledger/schema/index/foreign-key and controller-role contracts, and writes sanitized evidence under `docs/operations/postgres-restore-drills/`.
-7. **Complete:** platform status degrades on a missing or older-than-26-hours successful backup Job (`succeeded >= 1`). Unit coverage and read-only batch RBAC are present. `go run ./cmd/sandtrap-ops image import` builds, imports into K3s with sudo/root, applies manifests, and restarts the Deployment so `IfNotPresent` picks up the new layers. Bootstrap calls the same operation.
+7. **Complete:** platform status degrades on a missing or older-than-26-hours successful backup Job (`succeeded >= 1`). Unit coverage and read-only batch RBAC are present. `go run ./cmd/sandtrap-ops image publish` builds, imports into K3s with sudo/root, applies manifests, and restarts the Deployment so `IfNotPresent` picks up the new layers. Bootstrap calls the same operation.
 
 **Phase 0 acceptance evidence (2026-08-22):**
 
@@ -52,7 +53,7 @@ Detail and status tracking: [Ops host contract verification](#ops-host-contract-
 
 Host backup coverage for `/var/lib/rancher/k3s` remains an operator precondition asserted with `--backup-confirmed`; repository automation cannot prove an external backup system is configured.
 
-**Gate:** passed for database use in the local acceptance environment. Live backup freshness requires running `go run ./cmd/sandtrap-ops image import` (or bootstrap) on the host and at least one successful labeled backup Job. Do not claim host-level recoverability on another machine until that host's backup coverage is confirmed and its own restore drill succeeds.
+**Gate:** passed for database use in the local acceptance environment. Live backup freshness requires running `go run ./cmd/sandtrap-ops image publish` (or bootstrap) on the host and at least one successful labeled backup Job. Do not claim host-level recoverability on another machine until that host's backup coverage is confirmed and its own restore drill succeeds.
 ## Phase 1 — Host and Observability Foundation
 
 **Status:** Acceptance gate passed; optional telemetry hardening paused
@@ -94,7 +95,7 @@ Gate     Two-owner isolation + idle teardown retention proof on the host
 2. **Namespace is the isolation boundary.** Quotas, default-deny NetworkPolicy, and DNS/OTLP egress are applied by the controller, not by callers.
 3. **Telemetry is never a raw backend hop for owners.** The CLI calls the controller; the controller checks ownership, injects sandbox filters, then queries Loki/Tempo/Prometheus.
 4. **Expiry is claim-then-delete.** Only one worker may claim `expire:<sandbox-id>`; namespace deletion is idempotent; `torn_down` retains the sandbox row and related history.
-5. **Prove on the dedicated host.** Unit tests cover adapters and the scheduler; the Phase 2 gate is a maintainer procedure against the live K3s control plane after `go run ./cmd/sandtrap-ops image import`.
+5. **Prove on the dedicated host.** Unit tests cover adapters and the scheduler; the Phase 2 gate is a maintainer procedure against the live K3s control plane after `go run ./cmd/sandtrap-ops image publish`.
 
 ### Tracks and checklist
 
@@ -197,7 +198,7 @@ Select only images that run without privileged mode, do not require production c
 | --- | --- |
 | Host preflight / K3s / WSL mount fix | `sandtrap-ops host preflight` · `install-k3s` · `ensure-wsl-docker-mount` |
 | Password generation | `sandtrap-ops secrets gen-password` |
-| Controller image import/rollout | `sandtrap-ops image import` |
+| Controller image publish + ArgoCD sync | `sandtrap-ops image publish` |
 | Fixture image prepare / digest env | `sandtrap-ops fixture prepare [--kind …]` |
 | Migrations / privileges / backup / restore drill | `sandtrap-ops postgres …` |
 | Full foundation bring-up | `sandtrap-ops bootstrap --backup-confirmed` |
@@ -217,10 +218,10 @@ Expanded tracking:
 
 | # | Contract | Command / procedure | Status |
 | --- | --- | --- | --- |
-| 1 | Disposable-host bootstrap post-conditions (namespace, CNPG, migrate, privileges, backup proof, controller) | `go run ./cmd/sandtrap-ops bootstrap --backup-confirmed` | Open |
+| 1 | Disposable-host bootstrap post-conditions (namespace, CNPG, ArgoCD, migrate, privileges, backup proof, GHCR publish, ArgoCD apps healthy) | `go run ./cmd/sandtrap-ops bootstrap --backup-confirmed` | Open |
 | 2 | Checksum migration + controller privilege Jobs | `sandtrap-ops postgres migrate` / `verify-privileges` | Open on each new host |
 | 3 | Backup freshness + restore drill evidence | Labeled backup Job; `sandtrap-ops postgres restore-drill` | Open per host (evidence under `docs/operations/postgres-restore-drills/`) |
-| 4 | Controller image import + live `platform status` backup probe | `sandtrap-ops image import` | Open after each controller change |
+| 4 | Controller image publish + ArgoCD sync + live `platform status` backup probe | `sandtrap-ops image publish`; `kubectl -n argocd get applications` | Open after each controller or GitOps change |
 | 5 | Phase 2 lifecycle gate (two owners, telemetry isolation, idle expiry) | Roadmap Phase 2 gate procedure | Open |
 | 6 | Phase 3 fixture gates (`http_api_fixture`, then `dependency_emulator`) | Runbook §9 / `fixture prepare` | Open |
 

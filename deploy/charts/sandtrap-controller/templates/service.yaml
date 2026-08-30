@@ -2,7 +2,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: sandtrap-controller
-  namespace: sandtrap-system
+  namespace: {{ .Values.namespace }}
   labels:
     app.kubernetes.io/name: sandtrap-controller
 spec:

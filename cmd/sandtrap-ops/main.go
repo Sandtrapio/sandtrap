@@ -30,18 +30,19 @@ Usage:
   sandtrap-ops host ensure-wsl-docker-mount
   sandtrap-ops secrets gen-password [length]
   sandtrap-ops image import [--image <reference>] [--namespace <name>] [--timeout <duration>] [--skip-build] [--skip-deploy]
+  sandtrap-ops image publish [--tag <tag>] [--repository <name>] [--namespace <name>] [--timeout <duration>] [--skip-build] [--skip-push] [--skip-bump] [--skip-sync]
   sandtrap-ops fixture prepare [--kind http_api_fixture|dependency_emulator] [--tag 0.1.0] [--namespace <name>] [--timeout <duration>] [--skip-build] [--skip-import] [--skip-controller-env]
   sandtrap-ops postgres migrate --runner-id <sha256:image-id> [--image <reference>] [--namespace <name>] [--timeout <duration>]
   sandtrap-ops postgres verify-privileges [--image <reference>] [--namespace <name>] [--timeout <duration>]
   sandtrap-ops postgres backup [--namespace <name>] [--timeout <duration>]
   sandtrap-ops postgres restore-drill [--namespace <name>] [--timeout <duration>] [--evidence-dir <path>]
-  sandtrap-ops bootstrap [--backup-confirmed] [--yes] [--skip-controller]
+  sandtrap-ops bootstrap [--backup-confirmed] [--yes] [--skip-controller] [--skip-argocd-apps]
 
 Exit codes: 0 success, 1 operation failure, 2 invalid arguments.`
 
 const (
 	defaultNamespace       = "sandtrap-system"
-	defaultControllerImage = "sandtrap-controller:0.1.0"
+	defaultControllerImage = "ghcr.io/stbulmer/sandtrap-controller:0.1.0"
 	defaultPostgresImage   = "ghcr.io/cloudnative-pg/postgresql:17-standard-trixie@sha256:6b7e6a1267254902840efa9936bbeb0a398a79b5b9cb2e82218e4a92b602e97c"
 )
 
@@ -51,6 +52,17 @@ type imageImportOptions struct {
 	Timeout    string
 	SkipBuild  bool
 	SkipDeploy bool
+}
+
+type imagePublishOptions struct {
+	Repository string
+	Tag        string
+	Namespace  string
+	Timeout    string
+	SkipBuild  bool
+	SkipPush   bool
+	SkipBump   bool
+	SkipSync   bool
 }
 
 type fixturePrepareOptions struct {
@@ -91,6 +103,7 @@ type bootstrapOptions struct {
 	BackupConfirmed bool
 	AssumeYes       bool
 	SkipController  bool
+	SkipArgoCDApps  bool
 	OriginalArgs    []string
 }
 
@@ -104,6 +117,7 @@ type dependencies struct {
 	ensureWSLDockerMount     func(context.Context) error
 	generatePassword         func(int) (string, error)
 	imageImport              func(context.Context, imageImportOptions) error
+	imagePublish             func(context.Context, imagePublishOptions) error
 	fixturePrepare           func(context.Context, fixturePrepareOptions) error
 	postgresMigrate          func(context.Context, postgresMigrateOptions) error
 	postgresVerifyPrivileges func(context.Context, postgresVerifyOptions) error
@@ -171,6 +185,14 @@ func liveDependencies(stdout, stderr io.Writer) dependencies {
 				SkipBuild: opts.SkipBuild, SkipDeploy: opts.SkipDeploy,
 			})
 		},
+		imagePublish: func(ctx context.Context, opts imagePublishOptions) error {
+			return opsimage.Publish(ctx, opsimage.PublishOptions{
+				Runner: runner, Root: root, Stdout: stdout, Stderr: stderr,
+				Repository: opts.Repository, Tag: opts.Tag, Namespace: opts.Namespace,
+				Timeout: opts.Timeout, SkipBuild: opts.SkipBuild, SkipPush: opts.SkipPush,
+				SkipBump: opts.SkipBump, SkipSync: opts.SkipSync,
+			})
+		},
 		fixturePrepare: func(ctx context.Context, opts fixturePrepareOptions) error {
 			return opsfixture.Prepare(ctx, opsfixture.PrepareOptions{
 				Runner: runner, Root: root, EUID: euid, Stdout: stdout, Stderr: stderr,
@@ -211,6 +233,7 @@ func liveDependencies(stdout, stderr io.Writer) dependencies {
 				OriginalArgs:    opts.OriginalArgs,
 				BackupConfirmed: opts.BackupConfirmed,
 				AssumeYes:       opts.AssumeYes, SkipController: opts.SkipController,
+				SkipArgoCDApps:  opts.SkipArgoCDApps,
 				GroupRefreshed: os.Getenv("SANDTRAP_K3S_GROUP_REFRESHED") == "1",
 				Stdin:          os.Stdin, Stdout: stdout, Stderr: stderr,
 			})
@@ -316,17 +339,24 @@ func runImage(args []string, deps dependencies) int {
 	if len(args) == 0 {
 		return commandError(deps, "image requires a subcommand")
 	}
-	if args[0] != "import" {
+	switch args[0] {
+	case "import":
+		return runImageImport(args[1:], deps)
+	case "publish":
+		return runImagePublish(args[1:], deps)
+	default:
 		return commandError(deps, fmt.Sprintf("unknown image subcommand %q", args[0]))
 	}
+}
 
+func runImageImport(args []string, deps dependencies) int {
 	flags := commandFlagSet("image import", "sandtrap-ops image import [options]", deps)
 	image := flags.String("image", defaultControllerImage, "controller image reference")
 	namespace := flags.String("namespace", defaultNamespace, "Kubernetes namespace")
 	timeout := flags.String("timeout", "2m", "rollout timeout")
 	skipBuild := flags.Bool("skip-build", false, "import the existing local image without rebuilding")
 	skipDeploy := flags.Bool("skip-deploy", false, "import only; do not deploy the controller")
-	if code, done := parseFlags(flags, args[1:]); done {
+	if code, done := parseFlags(flags, args); done {
 		return code
 	}
 	if flags.NArg() != 0 {
@@ -338,6 +368,35 @@ func runImage(args []string, deps dependencies) int {
 	return operationResult("image import", deps.imageImport(deps.ctx, imageImportOptions{
 		Image: *image, Namespace: *namespace, Timeout: *timeout,
 		SkipBuild: *skipBuild, SkipDeploy: *skipDeploy,
+	}), deps)
+}
+
+func runImagePublish(args []string, deps dependencies) int {
+	flags := commandFlagSet("image publish", "sandtrap-ops image publish [options]", deps)
+	repository := flags.String("repository", opsimage.DefaultRepository, "controller image repository")
+	tag := flags.String("tag", opsimage.DefaultTag, "controller image tag")
+	namespace := flags.String("namespace", defaultNamespace, "Kubernetes namespace")
+	timeout := flags.String("timeout", "2m", "ArgoCD sync timeout")
+	skipBuild := flags.Bool("skip-build", false, "publish the existing local image without rebuilding")
+	skipPush := flags.Bool("skip-push", false, "skip docker push")
+	skipBump := flags.Bool("skip-bump", false, "skip updating Helm values")
+	skipSync := flags.Bool("skip-sync", false, "skip ArgoCD sync")
+	if code, done := parseFlags(flags, args); done {
+		return code
+	}
+	if flags.NArg() != 0 {
+		return commandError(deps, "image publish does not accept positional arguments")
+	}
+	if code := validateNamespaceTimeout(deps, *namespace, *timeout); code != 0 {
+		return code
+	}
+	image := *repository + ":" + *tag
+	if err := validate.Image(image); err != nil {
+		return commandError(deps, err.Error())
+	}
+	return operationResult("image publish", deps.imagePublish(deps.ctx, imagePublishOptions{
+		Repository: *repository, Tag: *tag, Namespace: *namespace, Timeout: *timeout,
+		SkipBuild: *skipBuild, SkipPush: *skipPush, SkipBump: *skipBump, SkipSync: *skipSync,
 	}), deps)
 }
 
@@ -489,6 +548,7 @@ func runBootstrap(args []string, deps dependencies) int {
 	backupConfirmed := flags.Bool("backup-confirmed", false, "confirm host backup coverage for /var/lib/rancher/k3s")
 	assumeYes := flags.Bool("yes", false, "apply without the final confirmation prompt")
 	skipController := flags.Bool("skip-controller", false, "deploy infrastructure and metadata only")
+	skipArgoCDApps := flags.Bool("skip-argocd-apps", false, "skip applying ArgoCD control-plane Applications")
 	if code, done := parseFlags(flags, args); done {
 		return code
 	}
@@ -499,6 +559,7 @@ func runBootstrap(args []string, deps dependencies) int {
 		BackupConfirmed: *backupConfirmed,
 		AssumeYes:       *assumeYes,
 		SkipController:  *skipController,
+		SkipArgoCDApps:  *skipArgoCDApps,
 		OriginalArgs:    originalArgs,
 	})
 	if errors.Is(err, opsbootstrap.ErrCancelled) {

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sandtrap/platform/internal/ops/argocd"
+	"github.com/sandtrap/platform/internal/ops/ghcr"
 	"github.com/sandtrap/platform/internal/ops/host"
 	opsimage "github.com/sandtrap/platform/internal/ops/image"
 	"github.com/sandtrap/platform/internal/ops/opexec"
@@ -197,7 +199,7 @@ func TestRunAssumeYesHappyPath(t *testing.T) {
 	}
 
 	var steps []string
-	var importOptions []opsimage.ImportOptions
+	var publishOptions []opsimage.PublishOptions
 	mkdirTemp := func(_ string, pattern string) (string, error) {
 		path := filepath.Join(root, "tofu")
 		if strings.HasPrefix(pattern, "sandtrap-db-secrets") {
@@ -224,9 +226,17 @@ func TestRunAssumeYesHappyPath(t *testing.T) {
 			steps = append(steps, "install")
 			return nil
 		},
-		Import: func(_ context.Context, opts opsimage.ImportOptions) error {
-			steps = append(steps, "import")
-			importOptions = append(importOptions, opts)
+		Publish: func(_ context.Context, opts opsimage.PublishOptions) error {
+			steps = append(steps, "publish")
+			publishOptions = append(publishOptions, opts)
+			return nil
+		},
+		EnsureGHCRSecret: func(context.Context, ghcr.EnsurePullSecretOptions) error {
+			steps = append(steps, "ghcr-secret")
+			return nil
+		},
+		ApplyArgoCD: func(context.Context, argocd.ApplyRootOptions) error {
+			steps = append(steps, "argocd")
 			return nil
 		},
 		Migrate: func(_ context.Context, opts opspostgres.MigrateOptions) error {
@@ -248,11 +258,11 @@ func TestRunAssumeYesHappyPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"preflight", "import", "migrate", "verify", "backup", "import"}; !reflect.DeepEqual(steps, want) {
+	if want := []string{"preflight", "ghcr-secret", "publish", "migrate", "verify", "backup", "argocd"}; !reflect.DeepEqual(steps, want) {
 		t.Fatalf("steps = %v, want %v", steps, want)
 	}
-	if len(importOptions) != 2 || !importOptions[0].SkipDeploy || !importOptions[1].SkipBuild {
-		t.Fatalf("import options = %#v", importOptions)
+	if len(publishOptions) != 1 || !publishOptions[0].SkipSync || !publishOptions[0].SkipBump {
+		t.Fatalf("publish options = %#v", publishOptions)
 	}
 	if !strings.Contains(stdout.String(), "Sandtrap foundation is deployed.") {
 		t.Fatalf("stdout = %q", stdout.String())

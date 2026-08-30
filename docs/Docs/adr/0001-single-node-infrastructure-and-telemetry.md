@@ -23,7 +23,7 @@ Run the initial platform on a single-node K3s cluster. Treat each sandbox as a d
 - default-deny network policies with explicitly allowed paths; and
 - lifecycle labels and an expiry timestamp used by the idle-expiry controller.
 
-Use OpenTofu as the infrastructure-as-code implementation. OpenTofu manages the private-host baseline, K3s bootstrap and add-ons, dedicated local persistent volumes, PostgreSQL, OpenTelemetry Collector configuration, observability backends, and namespace-level policy primitives. Helm charts are deployed and versioned through OpenTofu. The public platform contract remains independent of OpenTofu, so it may later be replaced behind the resource-provisioning interface.
+Use OpenTofu as the infrastructure-as-code implementation. OpenTofu manages the private-host baseline, K3s bootstrap and add-ons, dedicated local persistent volumes, PostgreSQL, and the ArgoCD install. Long-lived control-plane Helm releases (observability backends, OpenTelemetry Collector, controller) are reconciled through ArgoCD per [ADR 0004](0004-gitops-argocd-control-plane.md). The public platform contract remains independent of OpenTofu, so it may later be replaced behind the resource-provisioning interface.
 
 ### Metadata system of record
 

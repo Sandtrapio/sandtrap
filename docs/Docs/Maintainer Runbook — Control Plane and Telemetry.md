@@ -37,7 +37,9 @@ The default K3s `local-path` storage class is the v1 persistence mechanism. Do n
 
 ### Automated bootstrap
 
-After OpenTofu, Helm, Docker, and K3s host access are available, run bootstrap from the repository root. It performs namespace/operator staging, secret creation, OpenTofu apply, role hardening, checksum migration, controller privilege verification, an initial scheduled-backup proof, local image import, and controller deployment in that order.
+After OpenTofu, Helm, Docker, and K3s host access are available, run bootstrap from the repository root. It performs namespace/operator staging, secret creation, OpenTofu apply (PostgreSQL and ArgoCD), role hardening, GHCR image publish, checksum migration, controller privilege verification, an initial scheduled-backup proof, and ArgoCD app-of-apps sync in that order.
+
+Set `GITHUB_TOKEN` or `GHCR_TOKEN` on the host before bootstrap so the controller image can be pushed and pulled from GHCR.
 
 ```bash
 go run ./cmd/sandtrap-ops bootstrap --backup-confirmed
@@ -133,25 +135,25 @@ succeed and prints no row data or credentials.
 
 ## 4. Build and start the control-plane shell
 
-The controller image is deliberately local. After a Phase 0 controller/status change, rebuild, import into K3s, apply manifests, and restart the Deployment so `imagePullPolicy: IfNotPresent` loads the new layers:
+The controller image is published to GHCR and deployed through ArgoCD. After a controller or status-probe change:
 
 ```bash
 cd /path/to/sandtrap
-go run ./cmd/sandtrap-ops image import
+export GITHUB_TOKEN=...   # or GHCR_TOKEN
+go run ./cmd/sandtrap-ops image publish
 ```
 
-Equivalent manual steps (bootstrap uses the same import path):
+`image publish` builds `ghcr.io/stbulmer/sandtrap-controller:<tag>`, pushes to GHCR, updates `deploy/charts/sandtrap-controller/values.yaml`, and refreshes the ArgoCD Application. Commit and push the values change so git remains authoritative.
+
+### ArgoCD dashboard
 
 ```bash
-cd /path/to/sandtrap
-docker build -t sandtrap-controller:0.1.0 .
-docker save sandtrap-controller:0.1.0 | sudo k3s ctr images import -
-kubectl apply -k deploy/controller
-kubectl -n sandtrap-system rollout restart deployment/sandtrap-controller
-kubectl -n sandtrap-system rollout status deployment/sandtrap-controller
+# UI: http://<host-ip>:30080
+kubectl -n argocd get applications
+kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo
 ```
 
-Flags: `--skip-build` imports an already-built local tag; `--skip-deploy` only imports (bootstrap uses this before migrations); `--image`, `--namespace`, and `--timeout` override defaults.
+Bootstrap applies `deploy/argocd/root-application.yaml`, which syncs observability Helm releases, the controller chart, and the PostgreSQL backup CronJob. Use `--skip-argocd-apps` for database-only preparation.
 
 Check its liveness and dependency-aware platform status:
 
@@ -178,7 +180,7 @@ Prometheus scrapes `/metrics` and evaluates the `sandtrap-platform` rules. Alert
 
 The controller has PostgreSQL repository and Kubernetes namespace lifecycle adapters, CLI-backed create/inspect/list/destroy, ownership-scoped Loki/Tempo/Prometheus queries, and a five-minute idle-expiry scheduler. Catalog provisioning is Phase 3. Keep direct backend access maintainer-only for deep debugging.
 
-Idle expiry: on start and every five minutes the controller lists sandboxes with `expires_at <= now`, atomically claims `expire:<id>`, deletes the sandbox namespace, and marks the row `torn_down` without deleting metadata or telemetry references. Override the interval with `SANDTRAP_EXPIRY_INTERVAL` (Go duration, for example `30s`) only on disposable test deployments. After pulling controller changes, run `go run ./cmd/sandtrap-ops image import` so the live Deployment includes the scheduler.
+Idle expiry: on start and every five minutes the controller lists sandboxes with `expires_at <= now`, atomically claims `expire:<id>`, deletes the sandbox namespace, and marks the row `torn_down` without deleting metadata or telemetry references. Override the interval with `SANDTRAP_EXPIRY_INTERVAL` (Go duration, for example `30s`) only on disposable test deployments. After pulling controller changes, run `go run ./cmd/sandtrap-ops image publish` so the live Deployment includes the scheduler.
 
 Build and exercise the maintainer CLI locally (with the controller port-forward from above):
 
@@ -313,7 +315,7 @@ with `succeeded >= 1`) exists or the latest completion is older than 26 hours.
 The check is operationally important but not readiness-critical. Re-apply
 `deploy/postgres/backup.yaml` (or rerun `go run ./cmd/sandtrap-ops postgres backup`) so
 CronJob-created Jobs carry that label, then roll the controller with
-`go run ./cmd/sandtrap-ops image import` if the running image predates the probe.
+`go run ./cmd/sandtrap-ops image publish` if the running image predates the probe.
 
 - PostgreSQL, Loki, Tempo, and Prometheus use local persistent volumes. The logical database backup schedule retains seven daily artifacts; telemetry retention remains seven days.
 - Verify the host backup process includes `/var/lib/rancher/k3s`, including both live and backup PVCs, before creating any sandbox.
@@ -323,7 +325,7 @@ CronJob-created Jobs carry that label, then roll the controller with
 
 ## 8. What must be completed before platform use
 
-Aligned with the [Implementation Roadmap](Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md). Phase 0–2 are complete in repository form. On each host: run `go run ./cmd/sandtrap-ops image import` (or full bootstrap) so live `platform status` includes backup freshness and the expiry scheduler, then prove the Phase 2 gate before delegating sandbox access beyond a platform maintainer:
+Aligned with the [Implementation Roadmap](Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md). Phase 0–2 are complete in repository form. On each host: run `go run ./cmd/sandtrap-ops image publish` (or full bootstrap) so live `platform status` includes backup freshness and the expiry scheduler, then prove the Phase 2 gate before delegating sandbox access beyond a platform maintainer:
 
 1. Pass the Phase 2 gate procedure (two owners, cross-owner telemetry denied, idle expiry retains `torn_down` metadata) documented in the Implementation Roadmap.
 2. Complete the Phase 3 fixture host gate (section 9) for `http_api_fixture`.
@@ -336,7 +338,7 @@ Until the Phase 2 host gate passes, this remains a maintainer-operated foundatio
 Requires the dedicated Ubuntu host with Docker and K3s (not a nested Cloud Agent VM).
 
 ```bash
-go run ./cmd/sandtrap-ops image import
+go run ./cmd/sandtrap-ops image publish
 go run ./cmd/sandtrap-ops fixture prepare
 kubectl -n sandtrap-system port-forward deployment/sandtrap-controller 8080:8080
 go run ./cmd/sandtrap sandbox create --id sbx-fixture-gate --idempotency-key create-fixture-gate-1

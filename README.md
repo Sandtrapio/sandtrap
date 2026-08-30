@@ -100,7 +100,8 @@ Do this on the **dedicated Ubuntu 24.04 host** (or a disposable Ubuntu environme
 | --- | --- |
 | `--backup-confirmed` | Required confirmation that host backups cover `/var/lib/rancher/k3s` |
 | `--yes` | Reviewed non-interactive apply |
-| `--skip-controller` | Skip the final controller image import and rollout |
+| `--skip-controller` | Skip the final ArgoCD controller sync (use with `--skip-argocd-apps` for database-only prep) |
+| `--skip-argocd-apps` | Skip applying ArgoCD control-plane Applications |
 
 Existing role Secrets are reused after username validation, so reruns do not rotate credentials.
 
@@ -135,22 +136,33 @@ objects, ledger checksums, foreign keys/indexes, and the controller privilege
 contract, then records sanitized Markdown evidence. Evidence defaults to
 `docs/operations/postgres-restore-drills/`; no live database data is changed.
 
-### Refresh the controller image in local K3s
+### Publish the controller image to GHCR
 
-After controller or status-probe changes, rebuild and import without a full
-bootstrap:
+After controller or status-probe changes, build, push, and sync through ArgoCD:
 
 ```bash
-go run ./cmd/sandtrap-ops image import
+export GITHUB_TOKEN=...   # or GHCR_TOKEN
+go run ./cmd/sandtrap-ops image publish
 ```
 
-`sandtrap-ops image import [--image <reference>] [--namespace <name>]
-[--timeout <duration>] [--skip-build] [--skip-deploy]` builds the local
-controller tag (unless `--skip-build`), imports it into K3s containerd with
-root/sudo, applies `deploy/controller`, and restarts the Deployment so
-`IfNotPresent` loads the new layers. `--skip-deploy` is for bootstrap's early
-import before migrations. Confirm `kubernetes.postgresql_backup` with
-`go run ./cmd/sandtrap platform status` after a successful labeled backup Job.
+`sandtrap-ops image publish [--tag <tag>] [--repository <name>] [--namespace <name>]
+[--timeout <duration>] [--skip-build] [--skip-push] [--skip-bump] [--skip-sync]` builds
+the controller image, pushes it to GHCR, updates
+`deploy/charts/sandtrap-controller/values.yaml`, and refreshes the ArgoCD
+`sandtrap-controller` Application. Commit and push the values change so git
+remains the long-term source of truth. Confirm `kubernetes.postgresql_backup`
+with `go run ./cmd/sandtrap platform status` after a successful labeled backup Job.
+
+### ArgoCD dashboard
+
+After bootstrap, the ArgoCD UI is available at `http://<host-ip>:30080`. Retrieve
+the initial admin password with:
+
+```bash
+kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo
+```
+
+Inspect sync health with `kubectl -n argocd get applications`.
 
 ### Phase 3 fixture host gate
 
@@ -158,7 +170,7 @@ On the Ubuntu host (requires Docker + K3s), prepare the catalog fixture image,
 import it, and set `SANDTRAP_CATALOG_DIGEST_http_api_fixture` on the controller:
 
 ```bash
-go run ./cmd/sandtrap-ops image import
+go run ./cmd/sandtrap-ops image publish
 go run ./cmd/sandtrap-ops fixture prepare
 ```
 
@@ -399,7 +411,7 @@ Memory types: `episodic`, `semantic`, `procedural`
 
 The non-critical `kubernetes.postgresql_backup` check degrades when no successful
 labeled backup Job (`succeeded >= 1`) is recorded or the latest completion is
-older than 26 hours. On an existing host, run `go run ./cmd/sandtrap-ops image import`
+older than 26 hours. On an existing host, run `go run ./cmd/sandtrap-ops image publish`
 after pulling Phase 0 probe changes, and ensure backup Jobs carry
 `app.kubernetes.io/name=sandtrap-postgresql-backup` (re-apply
 `deploy/postgres/backup.yaml` if needed).
@@ -482,7 +494,7 @@ go run ./cmd/sandtrap-ops host preflight
 go run ./cmd/sandtrap-ops host install-k3s
 go run ./cmd/sandtrap-ops host ensure-wsl-docker-mount
 go run ./cmd/sandtrap-ops secrets gen-password 32
-go run ./cmd/sandtrap-ops image import
+go run ./cmd/sandtrap-ops image publish
 go run ./cmd/sandtrap-ops fixture prepare
 go run ./cmd/sandtrap-ops postgres migrate --runner-id sha256:<64-hex-digits>
 go run ./cmd/sandtrap-ops postgres verify-privileges
@@ -494,8 +506,8 @@ go run ./cmd/sandtrap-ops bootstrap --backup-confirmed
 Image, migration, privilege, backup, and restore commands preserve
 `--namespace` and `--timeout`; image and relevant PostgreSQL commands accept
 `--image`. Migration requires `--runner-id`. Image import also accepts
-`--skip-build` and `--skip-deploy`; restore accepts `--evidence-dir`; bootstrap
-accepts `--backup-confirmed`, `--yes`, and `--skip-controller`. Prefer
+`--skip-build` and `--skip-sync`; restore accepts `--evidence-dir`; bootstrap
+accepts `--backup-confirmed`, `--yes`, `--skip-controller`, and `--skip-argocd-apps`. Prefer
 `go run ./cmd/sandtrap-ops …` everywhere (ADR 0003 Phase 6 retired the Bash
 shims). Do not add new Bash maintainer logic. Host **contract verification**
 (bootstrap drill, checksum/privilege/backup Jobs, Phase 2/3 gates) is still
@@ -514,10 +526,12 @@ defaults.
 | `postgres.VerifyPrivileges(ctx, VerifyPrivilegesOptions)` | Creates a fresh timestamped controller privilege-check Job from an immutable SQL ConfigMap and waits up to 3 minutes. Set `Now` for deterministic orchestration. |
 | `postgres.Backup(ctx, BackupOptions)` | Applies `deploy/postgres/backup.yaml`, creates one manual Job from the CronJob, and waits up to 10 minutes. |
 | `postgres.RestoreDrill(ctx, RestoreDrillOptions)` | Runs an isolated restore Job, validates `RESTORE_EVIDENCE`, and writes sanitized Markdown evidence under `docs/operations/postgres-restore-drills` by default. |
-| `image.Import(ctx, ImportOptions)` | Optionally builds the controller image, imports `docker save` into K3s containerd (using sudo when requested), then applies and rolls out `deploy/controller`; supports `SkipBuild` and `SkipDeploy`. |
+| `image.Publish(ctx, PublishOptions)` | Builds the controller image, pushes to GHCR, updates Helm values, and refreshes the ArgoCD `sandtrap-controller` Application; supports `SkipBuild`, `SkipPush`, `SkipBump`, and `SkipSync`. |
+| `image.Import(ctx, ImportOptions)` | Deprecated alias for `Publish` with `SkipSync` mapped from `SkipDeploy`. |
 | `fixture.Prepare(ctx, PrepareOptions)` | Builds a known catalog fixture (`http_api_fixture` or `dependency_emulator`), records `sha256` digest, imports into K3s, sets `SANDTRAP_CATALOG_DIGEST_<kind>` on the controller, and prints host-gate next steps. |
+| `bootstrap.Run(ctx, Options)` | Performs the full Ubuntu 24.04 control-plane bootstrap; requires `BackupConfirmed`, returns `bootstrap.ErrCancelled` when the prompt is declined, publishes the controller image to GHCR, and applies ArgoCD Applications unless `SkipArgoCDApps` is set. |
 | `image.SelectDocker(ctx, runner, desktopPath)` | Selects a reachable native Docker CLI, falling back to the supplied Docker Desktop path. |
-| `bootstrap.Run(ctx, Options)` | Performs the full Ubuntu 24.04 control-plane bootstrap; requires `BackupConfirmed`, returns `bootstrap.ErrCancelled` when the prompt is declined, and supports injected host/image/PostgreSQL steps for tests. |
+| `argocd.ApplyRoot(ctx, ApplyRootOptions)` | Waits for the ArgoCD server, applies `deploy/argocd/root-application.yaml`, and waits for control-plane Applications to become Synced and Healthy. |
 
 These package functions invoke external tools and return an error on validation,
 tool, apply, Job, evidence, or rollout failure. Unit tests use

@@ -91,6 +91,7 @@ func TestRunShowsHelp(t *testing.T) {
 				"host preflight",
 				"secrets gen-password",
 				"image import",
+				"image publish",
 				"fixture prepare",
 				"postgres migrate",
 				"postgres verify-privileges",

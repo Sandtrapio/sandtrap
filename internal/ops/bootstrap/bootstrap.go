@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sandtrap/platform/internal/ops/argocd"
+	"github.com/sandtrap/platform/internal/ops/ghcr"
 	"github.com/sandtrap/platform/internal/ops/host"
 	opsimage "github.com/sandtrap/platform/internal/ops/image"
 	"github.com/sandtrap/platform/internal/ops/opexec"
@@ -37,7 +39,7 @@ const (
 	backupSecret         = "sandtrap-postgresql-backup"
 	emergencySecret      = "sandtrap-postgresql-superuser"
 	controllerSecret     = "sandtrap-controller-database"
-	controllerImage      = "sandtrap-controller:0.1.0"
+	controllerImage      = "ghcr.io/stbulmer/sandtrap-controller:0.1.0"
 	kubeconfigPath       = "/etc/rancher/k3s/k3s.yaml"
 	planFile             = "sandtrap.tfplan"
 	dockerDesktopPath    = "/mnt/c/Program Files/Docker/Docker/resources/bin/docker.exe"
@@ -64,6 +66,7 @@ type Options struct {
 	BackupConfirmed bool
 	AssumeYes       bool
 	SkipController  bool
+	SkipArgoCDApps  bool
 	GroupRefreshed  bool
 
 	Stdin  io.Reader
@@ -83,6 +86,9 @@ type Options struct {
 	Preflight        func(context.Context) error
 	InstallK3s       func(context.Context) error
 	Import           func(context.Context, opsimage.ImportOptions) error
+	Publish          func(context.Context, opsimage.PublishOptions) error
+	EnsureGHCRSecret func(context.Context, ghcr.EnsurePullSecretOptions) error
+	ApplyArgoCD      func(context.Context, argocd.ApplyRootOptions) error
 	Migrate          func(context.Context, opspostgres.MigrateOptions) error
 	VerifyPrivileges func(context.Context, opspostgres.VerifyPrivilegesOptions) error
 	Backup           func(context.Context, opspostgres.BackupOptions) error
@@ -229,6 +235,15 @@ func (w *workflow) setStepDefaults() {
 	if w.opts.Import == nil {
 		w.opts.Import = opsimage.Import
 	}
+	if w.opts.Publish == nil {
+		w.opts.Publish = opsimage.Publish
+	}
+	if w.opts.EnsureGHCRSecret == nil {
+		w.opts.EnsureGHCRSecret = ghcr.EnsurePullSecret
+	}
+	if w.opts.ApplyArgoCD == nil {
+		w.opts.ApplyArgoCD = argocd.ApplyRoot
+	}
 	if w.opts.Migrate == nil {
 		w.opts.Migrate = opspostgres.Migrate
 	}
@@ -346,12 +361,16 @@ func (w *workflow) run(ctx context.Context) error {
 	if err := w.applyRoleContract(ctx); err != nil {
 		return err
 	}
-
-	if err := w.opts.Import(ctx, opsimage.ImportOptions{
-		Runner: w.runner, Root: w.root, Image: controllerImage, Namespace: namespace,
-		SkipDeploy: true, EUID: w.opts.EUID, Stdout: w.stdout, Stderr: w.stderr,
+	if err := w.opts.EnsureGHCRSecret(ctx, ghcr.EnsurePullSecretOptions{
+		Runner: w.runner, Namespace: namespace, Stdout: w.stdout, Stderr: w.stderr,
 	}); err != nil {
-		return fmt.Errorf("import migration image: %w", err)
+		return fmt.Errorf("ensure GHCR pull Secret: %w", err)
+	}
+	if err := w.opts.Publish(ctx, opsimage.PublishOptions{
+		Runner: w.runner, Root: w.root, Namespace: namespace,
+		SkipSync: true, SkipBump: true, Stdout: w.stdout, Stderr: w.stderr,
+	}); err != nil {
+		return fmt.Errorf("publish controller image: %w", err)
 	}
 	runnerID, err := w.commandOutput(ctx, w.docker,
 		[]string{"image", "inspect", "--format", "{{.Id}}", controllerImage}, w.root, nil)
@@ -377,18 +396,20 @@ func (w *workflow) run(ctx context.Context) error {
 	if err := w.createControllerSecret(ctx); err != nil {
 		return err
 	}
-	if !w.opts.SkipController {
-		if err := w.opts.Import(ctx, opsimage.ImportOptions{
-			Runner: w.runner, Root: w.root, Image: controllerImage, Namespace: namespace,
-			SkipBuild: true, EUID: w.opts.EUID, Stdout: w.stdout, Stderr: w.stderr,
+	if !w.opts.SkipArgoCDApps {
+		if err := w.opts.ApplyArgoCD(ctx, argocd.ApplyRootOptions{
+			Runner: w.runner, Root: w.root, Stdout: w.stdout, Stderr: w.stderr,
 		}); err != nil {
-			return fmt.Errorf("deploy controller image: %w", err)
+			return fmt.Errorf("apply ArgoCD applications: %w", err)
 		}
 	}
 
 	fmt.Fprintln(w.stdout)
 	fmt.Fprintln(w.stdout, "Sandtrap foundation is deployed.")
 	fmt.Fprintf(w.stdout, "Check services: kubectl -n %s get pods,pvc,svc\n", namespace)
+	if !w.opts.SkipArgoCDApps {
+		fmt.Fprintln(w.stdout, "ArgoCD dashboard: http://<host-ip>:30080")
+	}
 	fmt.Fprintf(w.stdout, "Inspect platform status: kubectl -n %s port-forward deployment/sandtrap-controller 8080:8080\n", namespace)
 	fmt.Fprintln(w.stdout, "Then run: go run ./cmd/sandtrap platform status")
 	fmt.Fprintln(w.stdout, "Read telemetry access: docs/Docs/Maintainer Runbook — Control Plane and Telemetry.md")
