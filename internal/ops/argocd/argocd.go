@@ -3,6 +3,7 @@ package argocd
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -13,11 +14,10 @@ import (
 )
 
 const (
-	namespace       = "argocd"
-	platformNS      = "sandtrap-system"
-	rootManifest    = "deploy/argocd/root-application.yaml"
-	defaultTimeout  = 10 * time.Minute
-	pollInterval    = 5 * time.Second
+	namespace      = "argocd"
+	rootManifest   = "deploy/argocd/root-application.yaml"
+	defaultTimeout = 10 * time.Minute
+	pollInterval   = 5 * time.Second
 )
 
 var requiredApps = []string{
@@ -29,20 +29,25 @@ var requiredApps = []string{
 	"postgres-backup",
 }
 
-type orphanResource struct {
-	kind string
-	name string
+var observabilityApps = []string{
+	"observability-loki",
+	"observability-tempo",
+	"observability-prometheus",
+	"observability-otel-collector",
 }
 
-// observabilityOrphans lists resources disabled in infra/values but left behind
-// when Argo CD sync policy keeps prune disabled.
-var observabilityOrphans = []orphanResource{
-	{kind: "daemonset", name: "prometheus-prometheus-node-exporter"},
-	{kind: "deployment", name: "prometheus-kube-state-metrics"},
-	{kind: "deployment", name: "prometheus-prometheus-pushgateway"},
-	{kind: "daemonset", name: "loki-canary"},
-	{kind: "statefulset", name: "loki-chunks-cache"},
-	{kind: "statefulset", name: "loki-results-cache"},
+type applicationResource struct {
+	Kind            string `json:"kind"`
+	Name            string `json:"name"`
+	Namespace       string `json:"namespace"`
+	RequiresPruning bool   `json:"requiresPruning"`
+	Hook            bool   `json:"hook"`
+}
+
+type applicationStatus struct {
+	Status struct {
+		Resources []applicationResource `json:"resources"`
+	} `json:"status"`
 }
 
 // ApplyRootOptions configures ApplyRoot and WaitForApps.
@@ -74,10 +79,7 @@ func ApplyRoot(ctx context.Context, opts ApplyRootOptions) error {
 	}); err != nil {
 		return fmt.Errorf("apply ArgoCD root Application: %w", err)
 	}
-	if err := pruneObservabilityOrphans(ctx, runner, root, stdout, stderr); err != nil {
-		return err
-	}
-	if err := refreshRequiredApplications(ctx, runner, stdout, stderr); err != nil {
+	if err := reconcileObservabilityDrift(ctx, runner, root, stdout, stderr); err != nil {
 		return err
 	}
 	return WaitForApps(ctx, ApplyRootOptions{
@@ -87,12 +89,13 @@ func ApplyRoot(ctx context.Context, opts ApplyRootOptions) error {
 
 // WaitForApps blocks until required Applications report Synced and Healthy.
 func WaitForApps(ctx context.Context, opts ApplyRootOptions) error {
-	runner, _, stdout, stderr, timeout, err := normalize(opts)
+	runner, root, stdout, stderr, timeout, err := normalize(opts)
 	if err != nil {
 		return err
 	}
 	deadline := time.Now().Add(timeout)
 	fmt.Fprintln(stdout, "Waiting for ArgoCD Applications to become Synced and Healthy.")
+	syncAttempted := make(map[string]bool)
 	for time.Now().Before(deadline) {
 		ready := true
 		var pending []string
@@ -104,6 +107,11 @@ func WaitForApps(ctx context.Context, opts ApplyRootOptions) error {
 			if syncStatus != "Synced" || healthStatus != "Healthy" {
 				ready = false
 				pending = append(pending, fmt.Sprintf("%s=%s/%s", app, syncStatus, healthStatus))
+				if isObservabilityApp(app) && syncStatus == "OutOfSync" {
+					if err := reconcileObservabilityApp(ctx, runner, root, app, stdout, stderr, syncAttempted); err != nil {
+						return err
+					}
+				}
 			}
 		}
 		if ready {
@@ -148,30 +156,114 @@ func SyncApplication(ctx context.Context, opts ApplyRootOptions, name string) er
 	return fmt.Errorf("timed out waiting for ArgoCD application %s", name)
 }
 
-func pruneObservabilityOrphans(ctx context.Context, runner opexec.Runner, root string, stdout, stderr io.Writer) error {
-	fmt.Fprintln(stdout, "Removing orphaned observability resources left by disabled chart subcharts.")
-	for _, orphan := range observabilityOrphans {
-		if err := runner.Run(ctx, opexec.Spec{
-			Name: "kubectl",
-			Args: []string{
-				"-n", platformNS, "delete", orphan.kind, orphan.name, "--ignore-not-found",
-			},
-			Dir: root, Stdout: stdout, Stderr: stderr,
-		}); err != nil {
-			return fmt.Errorf("delete orphan %s %s: %w", orphan.kind, orphan.name, err)
+func reconcileObservabilityDrift(ctx context.Context, runner opexec.Runner, root string, stdout, stderr io.Writer) error {
+	fmt.Fprintln(stdout, "Reconciling observability drift left by chart upgrades and disabled subcharts.")
+	syncAttempted := make(map[string]bool)
+	for _, app := range observabilityApps {
+		if err := hardRefreshApplication(ctx, runner, app, stderr); err != nil {
+			return fmt.Errorf("refresh ArgoCD application %s: %w", app, err)
+		}
+	}
+	for _, app := range observabilityApps {
+		if err := reconcileObservabilityApp(ctx, runner, root, app, stdout, stderr, syncAttempted); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-func refreshRequiredApplications(ctx context.Context, runner opexec.Runner, stdout, stderr io.Writer) error {
-	fmt.Fprintln(stdout, "Refreshing ArgoCD Applications after observability cleanup.")
-	for _, app := range requiredApps {
+func reconcileObservabilityApp(
+	ctx context.Context,
+	runner opexec.Runner,
+	root, app string,
+	stdout, stderr io.Writer,
+	syncAttempted map[string]bool,
+) error {
+	removed, err := pruneApplicationExtras(ctx, runner, root, app, stdout, stderr)
+	if err != nil {
+		return err
+	}
+	if removed > 0 {
 		if err := hardRefreshApplication(ctx, runner, app, stderr); err != nil {
 			return fmt.Errorf("refresh ArgoCD application %s: %w", app, err)
 		}
 	}
+	if syncAttempted[app] {
+		return nil
+	}
+	syncAttempted[app] = true
+	if err := triggerApplicationSync(ctx, runner, app, stderr); err != nil {
+		return fmt.Errorf("sync ArgoCD application %s: %w", app, err)
+	}
 	return nil
+}
+
+func pruneApplicationExtras(
+	ctx context.Context,
+	runner opexec.Runner,
+	root, app string,
+	stdout, stderr io.Writer,
+) (int, error) {
+	resources, err := applicationResources(ctx, runner, app)
+	if err != nil {
+		return 0, err
+	}
+	removed := 0
+	for _, resource := range resources {
+		if resource.Hook || !resource.RequiresPruning {
+			continue
+		}
+		if err := deleteApplicationResource(ctx, runner, root, resource, stdout, stderr); err != nil {
+			return removed, fmt.Errorf("delete extra %s %s for %s: %w", resource.Kind, resource.Name, app, err)
+		}
+		removed++
+	}
+	if removed > 0 {
+		fmt.Fprintf(stdout, "Removed %d orphaned resources reported by ArgoCD for %s.\n", removed, app)
+	}
+	return removed, nil
+}
+
+func applicationResources(ctx context.Context, runner opexec.Runner, app string) ([]applicationResource, error) {
+	raw, err := runner.Output(ctx, "kubectl", []string{
+		"-n", namespace, "get", "application", app, "-o", "json",
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read ArgoCD application %s resources: %w", app, err)
+	}
+	var status applicationStatus
+	if err := json.Unmarshal(raw, &status); err != nil {
+		return nil, fmt.Errorf("decode ArgoCD application %s status: %w", app, err)
+	}
+	return status.Status.Resources, nil
+}
+
+func deleteApplicationResource(
+	ctx context.Context,
+	runner opexec.Runner,
+	root string,
+	resource applicationResource,
+	stdout, stderr io.Writer,
+) error {
+	args := []string{"delete", strings.ToLower(resource.Kind), resource.Name, "--ignore-not-found"}
+	if resource.Namespace != "" {
+		args = append([]string{"-n", resource.Namespace}, args...)
+	}
+	return runner.Run(ctx, opexec.Spec{
+		Name: "kubectl", Args: args, Dir: root, Stdout: stdout, Stderr: stderr,
+	})
+}
+
+func triggerApplicationSync(ctx context.Context, runner opexec.Runner, name string, stderr io.Writer) error {
+	patch := `{"operation":{"initiatedBy":{"username":"sandtrap-ops"},"sync":{}}}`
+	return runner.Run(ctx, opexec.Spec{
+		Name: "kubectl",
+		Args: []string{
+			"-n", namespace, "patch", "application", name,
+			"--type", "merge", "-p", patch,
+		},
+		Stderr: stderr,
+	})
 }
 
 func hardRefreshApplication(ctx context.Context, runner opexec.Runner, name string, stderr io.Writer) error {
@@ -215,6 +307,15 @@ func appStatus(ctx context.Context, runner opexec.Runner, name string, stderr io
 		return "Unknown", "Unknown", nil
 	}
 	return fields[0], fields[1], nil
+}
+
+func isObservabilityApp(name string) bool {
+	for _, app := range observabilityApps {
+		if app == name {
+			return true
+		}
+	}
+	return false
 }
 
 func normalize(opts ApplyRootOptions) (opexec.Runner, string, io.Writer, io.Writer, time.Duration, error) {

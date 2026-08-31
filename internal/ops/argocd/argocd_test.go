@@ -2,6 +2,7 @@ package argocd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -22,13 +23,32 @@ func slicesContains(args []string, target string) bool {
 	return false
 }
 
+func emptyApplicationJSON() []byte {
+	return []byte(`{"status":{"resources":[]}}`)
+}
+
 func healthyAppOutputs() map[string]opexec.OutputResult {
 	outputs := make(map[string]opexec.OutputResult)
 	for _, app := range requiredApps {
 		key := "kubectl -n argocd get application " + app + " -o jsonpath={.status.sync.status} {.status.health.status}"
 		outputs[key] = opexec.OutputResult{Data: []byte("Synced Healthy")}
 	}
+	for _, app := range observabilityApps {
+		key := "kubectl -n argocd get application " + app + " -o json"
+		outputs[key] = opexec.OutputResult{Data: emptyApplicationJSON()}
+	}
 	return outputs
+}
+
+func applicationJSON(t *testing.T, resources []applicationResource) []byte {
+	t.Helper()
+	status := applicationStatus{}
+	status.Status.Resources = resources
+	raw, err := json.Marshal(status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }
 
 func TestWaitForAppsRequiresHealthyAndSynced(t *testing.T) {
@@ -69,7 +89,7 @@ func TestWaitForAppsRespectsContextCancellation(t *testing.T) {
 	runner := &opexec.FakeRunner{
 		Outputs: map[string]opexec.OutputResult{
 			"kubectl -n argocd get application observability-loki -o jsonpath={.status.sync.status} {.status.health.status}": {
-				Data: []byte("OutOfSync Progressing"),
+				Data: []byte("Synced Progressing"),
 			},
 		},
 	}
@@ -116,31 +136,29 @@ func TestApplyRootAppliesManifestAndWaits(t *testing.T) {
 	if !strings.Contains(stdout.String(), "Applying ArgoCD root Application.") {
 		t.Fatalf("stdout = %q", stdout.String())
 	}
-	if !strings.Contains(stdout.String(), "Removing orphaned observability resources") {
+	if !strings.Contains(stdout.String(), "Reconciling observability drift") {
 		t.Fatalf("stdout = %q", stdout.String())
 	}
 	applied := false
-	orphanDeletes := 0
-	refreshes := 0
+	syncPatches := 0
 	for _, cmd := range runner.Commands {
 		if cmd.Name == "kubectl" && len(cmd.Args) >= 2 && cmd.Args[0] == "apply" && cmd.Args[1] == "-f" {
 			applied = true
 		}
-		if cmd.Name == "kubectl" && len(cmd.Args) >= 3 && cmd.Args[0] == "-n" && cmd.Args[1] == platformNS && cmd.Args[2] == "delete" {
-			orphanDeletes++
-		}
-		if cmd.Name == "kubectl" && len(cmd.Args) >= 4 && cmd.Args[2] == "patch" && cmd.Args[3] == "application" {
-			refreshes++
+		if cmd.Name == "kubectl" && slicesContains(cmd.Args, "patch") && slicesContains(cmd.Args, "application") {
+			for _, arg := range cmd.Args {
+				if strings.Contains(arg, `"sync"`) {
+					syncPatches++
+					break
+				}
+			}
 		}
 	}
 	if !applied {
 		t.Fatalf("commands = %#v", runner.Commands)
 	}
-	if orphanDeletes != len(observabilityOrphans) {
-		t.Fatalf("orphanDeletes = %d, want %d; commands = %#v", orphanDeletes, len(observabilityOrphans), runner.Commands)
-	}
-	if refreshes != len(requiredApps) {
-		t.Fatalf("refreshes = %d, want %d", refreshes, len(requiredApps))
+	if syncPatches != len(observabilityApps) {
+		t.Fatalf("syncPatches = %d, want %d", syncPatches, len(observabilityApps))
 	}
 }
 
@@ -222,4 +240,85 @@ func TestAppStatusReadFailure(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "read ArgoCD application") {
 		t.Fatalf("error = %v", err)
 	}
+}
+
+func TestPruneApplicationExtrasDeletesRequiresPruningResources(t *testing.T) {
+	runner := &opexec.FakeRunner{
+		Outputs: map[string]opexec.OutputResult{
+			"kubectl -n argocd get application observability-prometheus -o json": {
+				Data: applicationJSON(t, []applicationResource{
+					{Kind: "Service", Name: "prometheus-prometheus-node-exporter", Namespace: "sandtrap-system", RequiresPruning: true},
+					{Kind: "DaemonSet", Name: "prometheus-prometheus-node-exporter", Namespace: "sandtrap-system", RequiresPruning: true},
+					{Kind: "Deployment", Name: "prometheus-server", Namespace: "sandtrap-system", RequiresPruning: false},
+				}),
+			},
+		},
+	}
+	var stdout strings.Builder
+	removed, err := pruneApplicationExtras(context.Background(), runner, t.TempDir(), "observability-prometheus", &stdout, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed != 2 {
+		t.Fatalf("removed = %d, want 2", removed)
+	}
+	deletes := 0
+	for _, cmd := range runner.Commands {
+		if cmd.Name == "kubectl" && len(cmd.Args) >= 3 && cmd.Args[2] == "delete" {
+			deletes++
+		}
+	}
+	if deletes != 2 {
+		t.Fatalf("deletes = %d, want 2; commands = %#v", deletes, runner.Commands)
+	}
+}
+
+func TestWaitForAppsReconcilesOutOfSyncObservabilityApp(t *testing.T) {
+	promStatusKey := "kubectl -n argocd get application observability-prometheus -o jsonpath={.status.sync.status} {.status.health.status}"
+	outputs := healthyAppOutputs()
+	outputs[promStatusKey] = opexec.OutputResult{Data: []byte("OutOfSync Healthy")}
+	runner := &statusTransitionRunner{
+		FakeRunner: opexec.FakeRunner{Outputs: outputs},
+		afterReconcile: map[string]opexec.OutputResult{
+			promStatusKey: {Data: []byte("Synced Healthy")},
+		},
+	}
+	err := WaitForApps(context.Background(), ApplyRootOptions{
+		Runner: runner, Root: t.TempDir(), Timeout: 10 * time.Second,
+		Stdout: io.Discard, Stderr: io.Discard,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	syncPatches := 0
+	for _, cmd := range runner.Commands {
+		if cmd.Name != "kubectl" || len(cmd.Args) < 5 || cmd.Args[2] != "patch" || cmd.Args[4] != "observability-prometheus" {
+			continue
+		}
+		syncPatches++
+	}
+	if syncPatches != 1 {
+		t.Fatalf("syncPatches = %d, want 1; commands = %#v", syncPatches, runner.Commands)
+	}
+}
+
+type statusTransitionRunner struct {
+	opexec.FakeRunner
+	afterReconcile map[string]opexec.OutputResult
+	reconciled     bool
+}
+
+func (r *statusTransitionRunner) Run(ctx context.Context, spec opexec.Spec) error {
+	if !r.reconciled && spec.Name == "kubectl" && len(spec.Args) >= 7 && spec.Args[2] == "patch" && spec.Args[3] == "application" {
+		for _, arg := range spec.Args {
+			if strings.Contains(arg, `"sync"`) {
+				r.reconciled = true
+				for key, value := range r.afterReconcile {
+					r.Outputs[key] = value
+				}
+				break
+			}
+		}
+	}
+	return r.FakeRunner.Run(ctx, spec)
 }
