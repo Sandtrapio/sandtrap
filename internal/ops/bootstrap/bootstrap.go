@@ -39,6 +39,7 @@ const (
 	backupSecret         = "sandtrap-postgresql-backup"
 	emergencySecret      = "sandtrap-postgresql-superuser"
 	controllerSecret     = "sandtrap-controller-database"
+	otelPlatformSecret   = "sandtrap-otel-platform-auth"
 	controllerImage      = "ghcr.io/stbulmer/sandtrap-controller:0.1.0"
 	kubeconfigPath       = "/etc/rancher/k3s/k3s.yaml"
 	planFile             = "sandtrap.tfplan"
@@ -404,6 +405,9 @@ func (w *workflow) run(ctx context.Context) error {
 		return fmt.Errorf("run PostgreSQL backup: %w", err)
 	}
 	if err := w.createControllerSecret(ctx); err != nil {
+		return err
+	}
+	if err := w.ensureOTelPlatformAuthSecret(ctx); err != nil {
 		return err
 	}
 	if !w.opts.SkipArgoCDApps {
@@ -807,6 +811,46 @@ func transientPodExecErr(err error) bool {
 func escapePGPass(password string) string {
 	password = strings.ReplaceAll(password, `\`, `\\`)
 	return strings.ReplaceAll(password, ":", `\:`)
+}
+
+func (w *workflow) ensureOTelPlatformAuthSecret(ctx context.Context) error {
+	if w.runKubectl(ctx, []string{"-n", namespace, "get", "secret", otelPlatformSecret}, nil, io.Discard) == nil {
+		token, err := w.secretValue(ctx, otelPlatformSecret, "token")
+		if err != nil {
+			return err
+		}
+		if !secrets.PasswordOK(token, 24) {
+			fmt.Fprintf(w.stderr, "Secret %s must contain a 24+ character URL-safe token.\n", otelPlatformSecret)
+			return fmt.Errorf("Secret %s does not satisfy the platform auth contract", otelPlatformSecret)
+		}
+		return nil
+	}
+
+	token, err := w.opts.GeneratePassword(32)
+	if err != nil {
+		return fmt.Errorf("generate token for Secret %s: %w", otelPlatformSecret, err)
+	}
+	tokenFile := filepath.Join(w.secretWorkDir, otelPlatformSecret+".token")
+	if err := w.opts.WriteFile(tokenFile, []byte(token), 0o600); err != nil {
+		return fmt.Errorf("write token for Secret %s: %w", otelPlatformSecret, err)
+	}
+	defer w.opts.Remove(tokenFile)
+	if err := w.opts.Chmod(tokenFile, 0o600); err != nil {
+		return fmt.Errorf("protect token for Secret %s: %w", otelPlatformSecret, err)
+	}
+	manifest, err := w.kubectlOutput(ctx,
+		"-n", namespace, "create", "secret", "generic", otelPlatformSecret,
+		"--from-file=token="+tokenFile,
+		"--dry-run=client", "-o", "yaml",
+	)
+	if err != nil {
+		return fmt.Errorf("render Secret %s: %w", otelPlatformSecret, err)
+	}
+	if err := w.runKubectl(ctx, []string{"apply", "-f", "-"}, bytes.NewReader(manifest), io.Discard); err != nil {
+		return fmt.Errorf("apply Secret %s: %w", otelPlatformSecret, err)
+	}
+	fmt.Fprintf(w.stdout, "Created OpenTelemetry platform auth Secret %s.\n", otelPlatformSecret)
+	return nil
 }
 
 func (w *workflow) createControllerSecret(ctx context.Context) error {

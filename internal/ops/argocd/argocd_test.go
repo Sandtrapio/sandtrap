@@ -50,12 +50,16 @@ func TestWaitForAppsTimesOutWhenUnhealthy(t *testing.T) {
 			},
 		},
 	}
+	var stdout strings.Builder
 	err := WaitForApps(context.Background(), ApplyRootOptions{
 		Runner: runner, Root: t.TempDir(), Timeout: 20 * time.Millisecond,
-		Stdout: io.Discard, Stderr: io.Discard,
+		Stdout: &stdout, Stderr: io.Discard,
 	})
 	if err == nil || !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("error = %v", err)
+	}
+	if !strings.Contains(stdout.String(), "still waiting:") {
+		t.Fatalf("stdout = %q", stdout.String())
 	}
 }
 

@@ -37,6 +37,12 @@ loki:
       rules_directory: /var/loki/rules
 minio:
   enabled: false
+lokiCanary:
+  enabled: false
+chunksCache:
+  enabled: false
+resultsCache:
+  enabled: false
 read:
   replicas: 0
 write:

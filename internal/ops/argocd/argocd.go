@@ -73,21 +73,23 @@ func WaitForApps(ctx context.Context, opts ApplyRootOptions) error {
 	fmt.Fprintln(stdout, "Waiting for ArgoCD Applications to become Synced and Healthy.")
 	for time.Now().Before(deadline) {
 		ready := true
+		var pending []string
 		for _, app := range requiredApps {
-			synced, healthy, statusErr := appStatus(ctx, runner, app, stderr)
+			syncStatus, healthStatus, statusErr := appStatus(ctx, runner, app, stderr)
 			if statusErr != nil {
 				return statusErr
 			}
-			if !synced || !healthy {
+			if syncStatus != "Synced" || healthStatus != "Healthy" {
 				ready = false
-				break
+				pending = append(pending, fmt.Sprintf("%s=%s/%s", app, syncStatus, healthStatus))
 			}
 		}
 		if ready {
-	fmt.Fprintln(stdout, "All ArgoCD Applications are Synced and Healthy.")
-	fmt.Fprintln(stdout, "ArgoCD control-plane applications are ready.")
-	return nil
+			fmt.Fprintln(stdout, "All ArgoCD Applications are Synced and Healthy.")
+			fmt.Fprintln(stdout, "ArgoCD control-plane applications are ready.")
+			return nil
 		}
+		fmt.Fprintf(stdout, "  still waiting: %s\n", strings.Join(pending, ", "))
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -119,11 +121,11 @@ func SyncApplication(ctx context.Context, opts ApplyRootOptions, name string) er
 	}
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		synced, healthy, statusErr := appStatus(ctx, runner, name, stderr)
+		syncStatus, healthStatus, statusErr := appStatus(ctx, runner, name, stderr)
 		if statusErr != nil {
 			return statusErr
 		}
-		if synced && healthy {
+		if syncStatus == "Synced" && healthStatus == "Healthy" {
 			return nil
 		}
 		select {
@@ -146,7 +148,7 @@ func waitForServer(ctx context.Context, runner opexec.Runner, root string, timeo
 	})
 }
 
-func appStatus(ctx context.Context, runner opexec.Runner, name string, stderr io.Writer) (bool, bool, error) {
+func appStatus(ctx context.Context, runner opexec.Runner, name string, stderr io.Writer) (string, string, error) {
 	var stdout strings.Builder
 	err := runner.Run(ctx, opexec.Spec{
 		Name: "kubectl",
@@ -157,13 +159,13 @@ func appStatus(ctx context.Context, runner opexec.Runner, name string, stderr io
 		Stdout: &stdout, Stderr: stderr,
 	})
 	if err != nil {
-		return false, false, fmt.Errorf("read ArgoCD application %s status: %w", name, err)
+		return "", "", fmt.Errorf("read ArgoCD application %s status: %w", name, err)
 	}
 	fields := strings.Fields(stdout.String())
 	if len(fields) < 2 {
-		return false, false, nil
+		return "Unknown", "Unknown", nil
 	}
-	return fields[0] == "Synced", fields[1] == "Healthy", nil
+	return fields[0], fields[1], nil
 }
 
 func normalize(opts ApplyRootOptions) (opexec.Runner, string, io.Writer, io.Writer, time.Duration, error) {

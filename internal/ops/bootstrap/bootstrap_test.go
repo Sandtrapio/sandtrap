@@ -188,6 +188,10 @@ func TestRunAssumeYesHappyPath(t *testing.T) {
 			"--from-file=url="+filepath.Join(root, "work", "controller.url"),
 			"--dry-run=client", "-o", "yaml"): {Data: []byte("kind: Secret\n")},
 	}
+	runResults[key("kubectl", "-n", namespace, "get", "secret", otelPlatformSecret)] = errors.New("not found")
+	outputs[key("kubectl", "-n", namespace, "create", "secret", "generic", otelPlatformSecret,
+		"--from-file=token="+filepath.Join(root, "work", otelPlatformSecret+".token"),
+		"--dry-run=client", "-o", "yaml")] = opexec.OutputResult{Data: []byte("kind: Secret\n")}
 	for _, secretName := range roleSecrets {
 		runResults[key("kubectl", "-n", namespace, "get", "secret", secretName)] = errors.New("not found")
 		outputs[key("kubectl", "-n", namespace, "create", "secret", "generic", secretName,
@@ -425,6 +429,137 @@ func TestEnsureRoleSecretCreatesMissingSecret(t *testing.T) {
 	}
 	if !foundManifest {
 		t.Fatalf("Secret manifest was not piped to apply: %#v", runner.Commands)
+	}
+}
+
+func TestEnsureOTelPlatformAuthSecretReusesValidSecret(t *testing.T) {
+	token := strings.Repeat("v", 32)
+	runner := &opexec.FakeRunner{Outputs: map[string]opexec.OutputResult{
+		key("kubectl", "-n", namespace, "get", "secret", otelPlatformSecret,
+			"-o", "jsonpath={.data.token}"): {Data: encoded(token)},
+	}}
+	generated := false
+	w, err := newWorkflow(Options{
+		Runner: runner, Root: t.TempDir(), FS: ubuntuFS(nil),
+		GeneratePassword: func(int) (string, error) {
+			generated = true
+			return "", nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.ensureOTelPlatformAuthSecret(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if generated {
+		t.Fatal("valid existing Secret was rotated")
+	}
+}
+
+func TestEnsureOTelPlatformAuthSecretRejectsInvalidToken(t *testing.T) {
+	runner := &opexec.FakeRunner{Outputs: map[string]opexec.OutputResult{
+		key("kubectl", "-n", namespace, "get", "secret", otelPlatformSecret,
+			"-o", "jsonpath={.data.token}"): {Data: encoded("short")},
+	}}
+	w, err := newWorkflow(Options{
+		Runner: runner, Root: t.TempDir(), FS: ubuntuFS(nil), Stderr: io.Discard,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = w.ensureOTelPlatformAuthSecret(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "platform auth contract") {
+		t.Fatalf("error = %v, want platform auth contract failure", err)
+	}
+}
+
+func TestEnsureOTelPlatformAuthSecretGeneratePasswordError(t *testing.T) {
+	runner := &opexec.FakeRunner{
+		RunResults: map[string]error{
+			key("kubectl", "-n", namespace, "get", "secret", otelPlatformSecret): errors.New("not found"),
+		},
+	}
+	w, err := newWorkflow(Options{
+		Runner: runner, Root: t.TempDir(), FS: ubuntuFS(nil),
+		GeneratePassword: func(int) (string, error) {
+			return "", errors.New("entropy exhausted")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = w.ensureOTelPlatformAuthSecret(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "generate token") {
+		t.Fatalf("error = %v, want generate token failure", err)
+	}
+}
+
+func TestHostReachableIP(t *testing.T) {
+	tests := []struct {
+		name   string
+		output opexec.OutputResult
+		want   string
+	}{
+		{
+			name:   "command error",
+			output: opexec.OutputResult{Err: errors.New("hostname failed")},
+			want:   "<host-ip>",
+		},
+		{
+			name:   "empty output",
+			output: opexec.OutputResult{Data: []byte("  \n")},
+			want:   "<host-ip>",
+		},
+		{
+			name:   "first address",
+			output: opexec.OutputResult{Data: []byte("192.0.2.10 192.0.2.11\n")},
+			want:   "192.0.2.10",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			runner := &opexec.FakeRunner{Outputs: map[string]opexec.OutputResult{
+				key("hostname", "-I"): test.output,
+			}}
+			w, err := newWorkflow(Options{
+				Runner: runner, Root: t.TempDir(), FS: ubuntuFS(nil),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := w.hostReachableIP(context.Background()); got != test.want {
+				t.Fatalf("hostReachableIP() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestEnsureOTelPlatformAuthSecretCreatesMissingSecret(t *testing.T) {
+	workDir := t.TempDir()
+	runner := &opexec.FakeRunner{
+		RunResults: map[string]error{
+			key("kubectl", "-n", namespace, "get", "secret", otelPlatformSecret): errors.New("not found"),
+		},
+		Outputs: map[string]opexec.OutputResult{
+			key("kubectl", "-n", namespace, "create", "secret", "generic", otelPlatformSecret,
+				"--from-file=token="+filepath.Join(workDir, otelPlatformSecret+".token"),
+				"--dry-run=client", "-o", "yaml"): {Data: []byte("kind: Secret\n")},
+		},
+		StdinCapture: true,
+	}
+	w, err := newWorkflow(Options{
+		Runner: runner, Root: t.TempDir(), FS: ubuntuFS(nil),
+		GeneratePassword: func(length int) (string, error) {
+			return strings.Repeat("t", length), nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.secretWorkDir = workDir
+	if err := w.ensureOTelPlatformAuthSecret(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 }
 

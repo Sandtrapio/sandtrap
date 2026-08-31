@@ -14,7 +14,7 @@ server:
       memory: 2Gi
 alertmanager:
   enabled: false
-pushgateway:
+prometheus-pushgateway:
   enabled: false
 kube-state-metrics:
   enabled: false
