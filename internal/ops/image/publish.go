@@ -210,7 +210,8 @@ func Import(ctx context.Context, opts ImportOptions) error {
 	return Publish(ctx, PublishOptions{
 		Runner: opts.Runner, Root: opts.Root, Repository: repository, Tag: tag,
 		Namespace: opts.Namespace, Timeout: opts.Timeout, SkipBuild: opts.SkipBuild,
-		SkipSync: opts.SkipDeploy, DockerDesktopPath: opts.DockerDesktopPath,
+		SkipPush: opts.SkipDeploy, SkipBump: opts.SkipDeploy, SkipSync: opts.SkipDeploy,
+		DockerDesktopPath: opts.DockerDesktopPath,
 		Stdout: opts.Stdout, Stderr: opts.Stderr,
 	})
 }

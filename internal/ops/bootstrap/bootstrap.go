@@ -402,19 +402,38 @@ func (w *workflow) run(ctx context.Context) error {
 		}); err != nil {
 			return fmt.Errorf("apply ArgoCD applications: %w", err)
 		}
+		fmt.Fprintln(w.stdout)
+		fmt.Fprintln(w.stdout, "ArgoCD GitOps sync completed successfully.")
+		w.printArgoCDAccess(ctx)
 	}
 
 	fmt.Fprintln(w.stdout)
 	fmt.Fprintln(w.stdout, "Sandtrap foundation is deployed.")
 	fmt.Fprintf(w.stdout, "Check services: kubectl -n %s get pods,pvc,svc\n", namespace)
-	if !w.opts.SkipArgoCDApps {
-		fmt.Fprintln(w.stdout, "ArgoCD dashboard: http://<host-ip>:30080")
-	}
 	fmt.Fprintf(w.stdout, "Inspect platform status: kubectl -n %s port-forward deployment/sandtrap-controller 8080:8080\n", namespace)
 	fmt.Fprintln(w.stdout, "Then run: go run ./cmd/sandtrap platform status")
 	fmt.Fprintln(w.stdout, "Read telemetry access: docs/Docs/Maintainer Runbook — Control Plane and Telemetry.md")
-	fmt.Fprintln(w.stdout, "CLI lifecycle and scoped logs/traces/metrics queries are wired; expiry scheduling remains (Phase 2).")
 	return nil
+}
+
+func (w *workflow) printArgoCDAccess(ctx context.Context) {
+	hostIP := w.hostReachableIP(ctx)
+	fmt.Fprintf(w.stdout, "ArgoCD dashboard: http://%s:30080\n", hostIP)
+	fmt.Fprintln(w.stdout, "  Username: admin")
+	fmt.Fprintln(w.stdout, "  Password: kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo")
+	fmt.Fprintln(w.stdout, "  Applications: kubectl -n argocd get applications")
+}
+
+func (w *workflow) hostReachableIP(ctx context.Context) string {
+	output, err := w.commandOutput(ctx, "hostname", []string{"-I"}, w.root, nil)
+	if err != nil {
+		return "<host-ip>"
+	}
+	fields := strings.Fields(strings.TrimSpace(string(output)))
+	if len(fields) == 0 {
+		return "<host-ip>"
+	}
+	return fields[0]
 }
 
 func (w *workflow) requireUbuntu() error {
@@ -655,7 +674,7 @@ func (w *workflow) applyRoleContract(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("read PostgreSQL role contract: %w", err)
 	}
-	remoteFile := fmt.Sprintf("/tmp/sandtrap-pgpass-%d-%d", os.Getpid(), time.Now().UnixNano())
+	remoteFile := fmt.Sprintf("/dev/shm/sandtrap-pgpass-%d-%d", os.Getpid(), time.Now().UnixNano())
 	pgpass := fmt.Sprintf("*:*:*:%s:%s\n", username, escapePGPass(password))
 	if err := w.runKubectl(ctx, []string{
 		"-n", namespace, "exec", "-i", postgresPod, "--",

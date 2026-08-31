@@ -12,6 +12,15 @@ import (
 	"github.com/sandtrap/platform/internal/ops/opexec"
 )
 
+func slicesContains(args []string, target string) bool {
+	for _, arg := range args {
+		if arg == target {
+			return true
+		}
+	}
+	return false
+}
+
 func commandKey(name string, args ...string) string {
 	return strings.TrimSpace(name + " " + strings.Join(args, " "))
 }
@@ -164,5 +173,91 @@ func TestBumpValuesTag(t *testing.T) {
 	}
 	if string(content) != "image:\n  tag: \"0.2.0\"\n" {
 		t.Fatalf("content = %q", content)
+	}
+}
+
+func TestBumpValuesTagMissingTag(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "values.yaml")
+	if err := os.WriteFile(path, []byte("image:\n  repository: test\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := bumpValuesTag(path, "0.2.0"); err == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestImportDelegatesToPublish(t *testing.T) {
+	root := t.TempDir()
+	r := &opexec.FakeRunner{}
+	err := Import(context.Background(), ImportOptions{
+		Runner: r, Root: root, Image: "registry.example/sandtrap:v3",
+		SkipBuild: true, SkipDeploy: true, Stdout: io.Discard, Stderr: io.Discard,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matching(r, "docker", "image", "inspect", "registry.example/sandtrap:v3")) != 1 {
+		t.Fatalf("commands = %#v", r.Commands)
+	}
+}
+
+func TestPublishRequiresTokenToPush(t *testing.T) {
+	root := t.TempDir()
+	r := &opexec.FakeRunner{}
+	err := Publish(context.Background(), PublishOptions{
+		Runner: r, Root: root, SkipBuild: true, Stdout: io.Discard, Stderr: io.Discard,
+	})
+	if err == nil || !strings.Contains(err.Error(), "GHCR_TOKEN") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestPublishSyncsThroughArgoCD(t *testing.T) {
+	root := t.TempDir()
+	values := filepath.Join(root, valuesPath)
+	if err := os.MkdirAll(filepath.Dir(values), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(values, []byte("image:\n  tag: \"0.1.0\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	image := DefaultRepository + ":0.1.0"
+	r := &opexec.FakeRunner{
+		Outputs: map[string]opexec.OutputResult{
+			"kubectl -n argocd get application sandtrap-controller -o jsonpath={.status.sync.status} {.status.health.status}": {
+				Data: []byte("Synced Healthy"),
+			},
+		},
+	}
+	err := Publish(context.Background(), PublishOptions{
+		Runner: r, Root: root, RegistryToken: "token", RegistryUsername: "operator",
+		SkipBuild: true, SkipPush: true, Stdout: io.Discard, Stderr: io.Discard,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matching(r, "docker", "image", "inspect", image)) != 1 {
+		t.Fatalf("commands = %#v", r.Commands)
+	}
+	patched := false
+	for _, cmd := range r.Commands {
+		if cmd.Name == "kubectl" && slicesContains(cmd.Args, "patch") {
+			patched = true
+		}
+	}
+	if !patched {
+		t.Fatalf("commands = %#v", r.Commands)
+	}
+}
+
+func TestDefaultImage(t *testing.T) {
+	if got := DefaultImage(); got != DefaultRepository+":"+DefaultTag {
+		t.Fatalf("DefaultImage() = %q", got)
+	}
+}
+
+func TestValidateImageReference(t *testing.T) {
+	if err := ValidateImageReference("registry.example/controller:v1"); err != nil {
+		t.Fatal(err)
 	}
 }

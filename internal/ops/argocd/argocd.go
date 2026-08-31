@@ -84,8 +84,9 @@ func WaitForApps(ctx context.Context, opts ApplyRootOptions) error {
 			}
 		}
 		if ready {
-			fmt.Fprintln(stdout, "All ArgoCD Applications are Synced and Healthy.")
-			return nil
+	fmt.Fprintln(stdout, "All ArgoCD Applications are Synced and Healthy.")
+	fmt.Fprintln(stdout, "ArgoCD control-plane applications are ready.")
+	return nil
 		}
 		select {
 		case <-ctx.Done():

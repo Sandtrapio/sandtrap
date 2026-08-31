@@ -45,6 +45,11 @@ func fakeDependencies(state *dispatchState) dependencies {
 			state.options = opts
 			return nil
 		},
+		imagePublish: func(_ context.Context, opts imagePublishOptions) error {
+			state.command = "image publish"
+			state.options = opts
+			return nil
+		},
 		fixturePrepare: func(_ context.Context, opts fixturePrepareOptions) error {
 			state.command = "fixture prepare"
 			state.options = opts
@@ -132,10 +137,16 @@ func TestRunDispatchesEverySubcommandAndPreservesFlags(t *testing.T) {
 		{name: "WSL mount", args: []string{"host", "ensure-wsl-docker-mount"}, wantCommand: "host ensure-wsl-docker-mount"},
 		{name: "password", args: []string{"secrets", "gen-password", "40"}, wantCommand: "secrets gen-password", wantOptions: 40},
 		{
-			name:        "image",
+			name:        "image import",
 			args:        []string{"image", "import", "--image", "example/controller:v2", "--namespace", "other-system", "--timeout", "9m", "--skip-build", "--skip-deploy"},
 			wantCommand: "image import",
 			wantOptions: imageImportOptions{Image: "example/controller:v2", Namespace: "other-system", Timeout: "9m", SkipBuild: true, SkipDeploy: true},
+		},
+		{
+			name:        "image publish",
+			args:        []string{"image", "publish", "--tag", "0.2.0", "--repository", "ghcr.io/example/controller", "--namespace", "other-system", "--timeout", "9m", "--skip-build", "--skip-push", "--skip-bump", "--skip-sync"},
+			wantCommand: "image publish",
+			wantOptions: imagePublishOptions{Repository: "ghcr.io/example/controller", Tag: "0.2.0", Namespace: "other-system", Timeout: "9m", SkipBuild: true, SkipPush: true, SkipBump: true, SkipSync: true},
 		},
 		{
 			name:        "fixture prepare",
@@ -169,11 +180,11 @@ func TestRunDispatchesEverySubcommandAndPreservesFlags(t *testing.T) {
 		},
 		{
 			name:        "bootstrap",
-			args:        []string{"bootstrap", "--backup-confirmed", "--yes", "--skip-controller"},
+			args:        []string{"bootstrap", "--backup-confirmed", "--yes", "--skip-controller", "--skip-argocd-apps"},
 			wantCommand: "bootstrap",
 			wantOptions: bootstrapOptions{
-				BackupConfirmed: true, AssumeYes: true, SkipController: true,
-				OriginalArgs: []string{"--backup-confirmed", "--yes", "--skip-controller"},
+				BackupConfirmed: true, AssumeYes: true, SkipController: true, SkipArgoCDApps: true,
+				OriginalArgs: []string{"--backup-confirmed", "--yes", "--skip-controller", "--skip-argocd-apps"},
 			},
 		},
 	}
