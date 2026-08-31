@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sandtrap/platform/internal/ops/argocd"
 	"github.com/sandtrap/platform/internal/ops/ghcr"
@@ -169,8 +170,11 @@ func TestRunAssumeYesHappyPath(t *testing.T) {
 	}
 	outputs := map[string]opexec.OutputResult{
 		key("kubectl", "-n", namespace, "get", "pods",
-			"-l", "cnpg.io/cluster="+postgresCluster+",role=primary",
-			"-o", "jsonpath={.items[0].metadata.name}"): {Data: []byte("postgres-primary-1")},
+			"-l", primaryInstanceLabels,
+			"--field-selector=status.phase=Running",
+			"-o", `jsonpath={range .items[*]}{.metadata.name}{"\t"}{.status.containerStatuses[0].ready}{"\n"}{end}`): {
+			Data: []byte("postgres-primary-1\ttrue\n"),
+		},
 		key("kubectl", "-n", namespace, "get", "secret", emergencySecret,
 			"-o", "jsonpath={.data.username}"): {Data: encoded("postgres")},
 		key("kubectl", "-n", namespace, "get", "secret", emergencySecret,
@@ -698,4 +702,180 @@ func TestRunInstallsK3sWhenMissing(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "continue in k3s group") {
 		t.Fatalf("error = %v", err)
 	}
+}
+
+func TestWaitForReadyPrimaryPollsUntilReady(t *testing.T) {
+	probeKey := key("kubectl", "-n", namespace, "get", "pods",
+		"-l", primaryInstanceLabels,
+		"--field-selector=status.phase=Running",
+		"-o", `jsonpath={range .items[*]}{.metadata.name}{"\t"}{.status.containerStatuses[0].ready}{"\n"}{end}`)
+	responses := []opexec.OutputResult{
+		{Data: []byte("")},
+		{Data: []byte("sandtrap-postgresql-1\tfalse\n")},
+		{Data: []byte("sandtrap-postgresql-1\ttrue\n")},
+	}
+	var calls int
+	runner := &probeRunner{
+		FakeRunner: opexec.FakeRunner{},
+		handle: func(name string, args []string) (opexec.OutputResult, bool) {
+			if key(name, args...) != probeKey {
+				return opexec.OutputResult{}, false
+			}
+			if calls >= len(responses) {
+				t.Fatalf("unexpected extra probe call %d", calls)
+			}
+			out := responses[calls]
+			calls++
+			return out, true
+		},
+	}
+	var sleeps int
+	w, err := newWorkflow(Options{
+		Runner: runner, Root: t.TempDir(), FS: ubuntuFS(nil),
+		Stdout: io.Discard, Stderr: io.Discard,
+		After: func(time.Duration) <-chan time.Time {
+			sleeps++
+			ch := make(chan time.Time, 1)
+			ch <- time.Time{}
+			return ch
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod, err := w.waitForReadyPrimary(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pod != "sandtrap-postgresql-1" {
+		t.Fatalf("pod = %q", pod)
+	}
+	if calls != 3 {
+		t.Fatalf("probe calls = %d, want 3", calls)
+	}
+	if sleeps != 2 {
+		t.Fatalf("sleeps = %d, want 2", sleeps)
+	}
+}
+
+func TestApplyRoleContractRetriesTransientExecFailure(t *testing.T) {
+	root := t.TempDir()
+	roleSQLPath := filepath.Join(root, "deploy", "postgres", "role-contract.sql")
+	fs := ubuntuFS(map[string][]byte{roleSQLPath: []byte("SELECT 1;\n")})
+	probeKey := key("kubectl", "-n", namespace, "get", "pods",
+		"-l", primaryInstanceLabels,
+		"--field-selector=status.phase=Running",
+		"-o", `jsonpath={range .items[*]}{.metadata.name}{"\t"}{.status.containerStatuses[0].ready}{"\n"}{end}`)
+	pgpassArgs := []string{
+		"-n", namespace, "exec", "-i", "sandtrap-postgresql-1", "--",
+		"sh", "-c", `umask 077; cat > "$1"`, "sh",
+	}
+	var pgpassAttempts int
+	runner := &probeRunner{
+		FakeRunner: opexec.FakeRunner{
+			Outputs: map[string]opexec.OutputResult{
+				probeKey: {Data: []byte("sandtrap-postgresql-1\ttrue\n")},
+				key("kubectl", "-n", namespace, "get", "secret", emergencySecret,
+					"-o", "jsonpath={.data.username}"): {Data: encoded("postgres")},
+				key("kubectl", "-n", namespace, "get", "secret", emergencySecret,
+					"-o", "jsonpath={.data.password}"): {Data: encoded("secret")},
+			},
+			StdinCapture: true,
+		},
+		handleRun: func(spec opexec.Spec) (error, bool) {
+			if spec.Name != "kubectl" || len(spec.Args) < len(pgpassArgs) {
+				return nil, false
+			}
+			for i, arg := range pgpassArgs {
+				if spec.Args[i] != arg {
+					return nil, false
+				}
+			}
+			pgpassAttempts++
+			if pgpassAttempts == 1 {
+				return errors.New("cannot exec into a container in a completed pod; current phase is Succeeded"), true
+			}
+			return nil, true
+		},
+	}
+	w, err := newWorkflow(Options{
+		Runner: runner, Root: root, FS: fs,
+		Stdout: io.Discard, Stderr: io.Discard,
+		After: func(time.Duration) <-chan time.Time {
+			ch := make(chan time.Time, 1)
+			ch <- time.Time{}
+			return ch
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.applyRoleContract(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if pgpassAttempts != 2 {
+		t.Fatalf("pgpass attempts = %d, want 2", pgpassAttempts)
+	}
+}
+
+func TestTransientPodExecErr(t *testing.T) {
+	cases := []struct {
+		err  error
+		want bool
+	}{
+		{nil, false},
+		{errors.New("install temporary pgpass: exit status 1"), false},
+		{errors.New("cannot exec into a container in a completed pod; current phase is Succeeded"), true},
+		{errors.New(`pods "sandtrap-postgresql-1" not found`), true},
+		{errors.New("error: container not found"), true},
+	}
+	for _, tc := range cases {
+		if got := transientPodExecErr(tc.err); got != tc.want {
+			t.Fatalf("transientPodExecErr(%v) = %v, want %v", tc.err, got, tc.want)
+		}
+	}
+}
+
+// probeRunner lets tests script readiness probes and selective Run failures.
+type probeRunner struct {
+	opexec.FakeRunner
+	handle    func(name string, args []string) (opexec.OutputResult, bool)
+	handleRun func(spec opexec.Spec) (error, bool)
+}
+
+func (r *probeRunner) Run(ctx context.Context, spec opexec.Spec) error {
+	if r.handleRun != nil {
+		if err, ok := r.handleRun(spec); ok {
+			rec := opexec.Recorded{Name: spec.Name, Args: append([]string(nil), spec.Args...)}
+			if r.StdinCapture && spec.Stdin != nil {
+				data, _ := io.ReadAll(spec.Stdin)
+				rec.Stdin = string(data)
+			} else if spec.Stdin != nil {
+				_, _ = io.Copy(io.Discard, spec.Stdin)
+			}
+			r.Commands = append(r.Commands, rec)
+			return err
+		}
+	}
+	if r.handle != nil && spec.Stdout != nil {
+		if out, ok := r.handle(spec.Name, spec.Args); ok {
+			rec := opexec.Recorded{Name: spec.Name, Args: append([]string(nil), spec.Args...)}
+			r.Commands = append(r.Commands, rec)
+			if len(out.Data) > 0 {
+				_, _ = spec.Stdout.Write(out.Data)
+			}
+			return out.Err
+		}
+	}
+	return r.FakeRunner.Run(ctx, spec)
+}
+
+func (r *probeRunner) Output(ctx context.Context, name string, args []string) ([]byte, error) {
+	if r.handle != nil {
+		if out, ok := r.handle(name, args); ok {
+			r.Commands = append(r.Commands, opexec.Recorded{Name: name, Args: append([]string(nil), args...)})
+			return append([]byte(nil), out.Data...), out.Err
+		}
+	}
+	return r.FakeRunner.Output(ctx, name, args)
 }

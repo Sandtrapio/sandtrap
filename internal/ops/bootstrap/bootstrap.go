@@ -43,6 +43,11 @@ const (
 	kubeconfigPath       = "/etc/rancher/k3s/k3s.yaml"
 	planFile             = "sandtrap.tfplan"
 	dockerDesktopPath    = "/mnt/c/Program Files/Docker/Docker/resources/bin/docker.exe"
+
+	postgresReadyTimeout  = 5 * time.Minute
+	postgresPollInterval  = 2 * time.Second
+	roleContractExecTries = 5
+	primaryInstanceLabels = "cnpg.io/cluster=" + postgresCluster + ",cnpg.io/podRole=instance,role=primary"
 )
 
 // ErrCancelled reports an operator declining the confirmation prompt. The CLI
@@ -81,6 +86,8 @@ type Options struct {
 	Chmod      func(name string, mode os.FileMode) error
 	IsReadable func(path string) bool
 	Reexec     func(ctx context.Context, root string, originalArgs []string) error
+	// After is a test seam for polling sleeps; production defaults to time.After.
+	After func(d time.Duration) <-chan time.Time
 
 	GeneratePassword func(length int) (string, error)
 	SelectDocker     func(context.Context, opexec.Runner, string) (string, error)
@@ -162,6 +169,9 @@ func newWorkflow(opts Options) (*workflow, error) {
 	}
 	if opts.IsReadable == nil {
 		opts.IsReadable = isReadable
+	}
+	if opts.After == nil {
+		opts.After = time.After
 	}
 	if opts.GeneratePassword == nil {
 		opts.GeneratePassword = secrets.GeneratePassword
@@ -353,11 +363,8 @@ func (w *workflow) run(ctx context.Context) error {
 	if err := w.runTofu(ctx, "apply", planFile); err != nil {
 		return fmt.Errorf("tofu apply: %w", err)
 	}
-	if err := w.runKubectl(ctx, []string{
-		"-n", namespace, "wait", "--for=condition=Ready",
-		"cluster.postgresql.cnpg.io/" + postgresCluster, "--timeout=5m",
-	}, nil, w.stdout); err != nil {
-		return fmt.Errorf("wait for CloudNativePG cluster: %w", err)
+	if err := w.waitForCloudNativePG(ctx); err != nil {
+		return err
 	}
 	if err := w.applyRoleContract(ctx); err != nil {
 		return err
@@ -655,16 +662,71 @@ func (w *workflow) secretValue(ctx context.Context, secretName, key string) (str
 	return string(value), nil
 }
 
-func (w *workflow) applyRoleContract(ctx context.Context) error {
-	pod, err := w.kubectlOutput(ctx,
+func (w *workflow) waitForCloudNativePG(ctx context.Context) error {
+	if err := w.runKubectl(ctx, []string{
+		"-n", namespace, "wait", "--for=condition=Ready",
+		"cluster.postgresql.cnpg.io/" + postgresCluster,
+		"--timeout=" + postgresReadyTimeout.String(),
+	}, nil, w.stdout); err != nil {
+		return fmt.Errorf("wait for CloudNativePG cluster: %w", err)
+	}
+	_, err := w.waitForReadyPrimary(ctx)
+	return err
+}
+
+func (w *workflow) waitForReadyPrimary(ctx context.Context) (string, error) {
+	deadline := time.Now().Add(postgresReadyTimeout)
+	fmt.Fprintln(w.stdout, "Waiting for CloudNativePG primary instance to become Ready.")
+	for {
+		pod, err := w.readyPrimaryPod(ctx)
+		if err != nil {
+			return "", err
+		}
+		if pod != "" {
+			fmt.Fprintf(w.stdout, "CloudNativePG primary %s is Ready.\n", pod)
+			return pod, nil
+		}
+		if !time.Now().Before(deadline) {
+			return "", fmt.Errorf("timed out waiting for CloudNativePG primary after %s", postgresReadyTimeout)
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-w.opts.After(postgresPollInterval):
+		}
+	}
+}
+
+// readyPrimaryPod returns the name of a Running, Ready CNPG primary instance
+// pod, or "" when none is available yet. Completed Job pods are excluded via
+// cnpg.io/podRole=instance and status.phase=Running.
+func (w *workflow) readyPrimaryPod(ctx context.Context) (string, error) {
+	out, err := w.kubectlOutput(ctx,
 		"-n", namespace, "get", "pods",
-		"-l", "cnpg.io/cluster="+postgresCluster+",role=primary",
-		"-o", "jsonpath={.items[0].metadata.name}",
+		"-l", primaryInstanceLabels,
+		"--field-selector=status.phase=Running",
+		"-o", `jsonpath={range .items[*]}{.metadata.name}{"\t"}{.status.containerStatuses[0].ready}{"\n"}{end}`,
 	)
 	if err != nil {
-		return fmt.Errorf("find CloudNativePG primary: %w", err)
+		return "", fmt.Errorf("find CloudNativePG primary: %w", err)
 	}
-	postgresPod := strings.TrimSpace(string(pod))
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		name, ready, ok := strings.Cut(line, "\t")
+		if !ok {
+			continue
+		}
+		if strings.TrimSpace(ready) == "true" && strings.TrimSpace(name) != "" {
+			return strings.TrimSpace(name), nil
+		}
+	}
+	return "", nil
+}
+
+func (w *workflow) applyRoleContract(ctx context.Context) error {
 	username, err := w.secretValue(ctx, emergencySecret, "username")
 	if err != nil {
 		return err
@@ -677,30 +739,69 @@ func (w *workflow) applyRoleContract(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("read PostgreSQL role contract: %w", err)
 	}
-	remoteFile := fmt.Sprintf("/dev/shm/sandtrap-pgpass-%d-%d", os.Getpid(), time.Now().UnixNano())
-	pgpass := fmt.Sprintf("*:*:*:%s:%s\n", username, escapePGPass(password))
-	if err := w.runKubectl(ctx, []string{
-		"-n", namespace, "exec", "-i", postgresPod, "--",
-		"sh", "-c", `umask 077; cat > "$1"`, "sh", remoteFile,
-	}, strings.NewReader(pgpass), w.stdout); err != nil {
-		return fmt.Errorf("install temporary pgpass: %w", err)
+
+	var lastErr error
+	for attempt := 1; attempt <= roleContractExecTries; attempt++ {
+		postgresPod, err := w.waitForReadyPrimary(ctx)
+		if err != nil {
+			return err
+		}
+		// Use /dev/shm: CNPG Postgres images often mount /tmp read-only.
+		remoteFile := fmt.Sprintf("/dev/shm/sandtrap-pgpass-%d-%d", os.Getpid(), time.Now().UnixNano())
+		pgpass := fmt.Sprintf("*:*:*:%s:%s\n", username, escapePGPass(password))
+		if err := w.runKubectl(ctx, []string{
+			"-n", namespace, "exec", "-i", postgresPod, "--",
+			"sh", "-c", `umask 077; cat > "$1"`, "sh", remoteFile,
+		}, strings.NewReader(pgpass), w.stdout); err != nil {
+			lastErr = fmt.Errorf("install temporary pgpass: %w", err)
+			if !transientPodExecErr(err) || attempt == roleContractExecTries {
+				return lastErr
+			}
+			fmt.Fprintf(w.stderr, "Primary %s became unavailable during role-contract setup; retrying (%d/%d).\n",
+				postgresPod, attempt, roleContractExecTries)
+			continue
+		}
+		psqlErr := w.runKubectl(ctx, []string{
+			"-n", namespace, "exec", "-i", postgresPod, "--",
+			"env", "PGPASSFILE=" + remoteFile,
+			"psql", "-h", postgresHost, "-U", username,
+			"-d", postgresDatabase, "-v", "ON_ERROR_STOP=1",
+		}, bytes.NewReader(sql), w.stdout)
+		removeErr := w.runKubectl(ctx, []string{
+			"-n", namespace, "exec", postgresPod, "--", "rm", "-f", "--", remoteFile,
+		}, nil, w.stdout)
+		if psqlErr != nil {
+			lastErr = fmt.Errorf("apply PostgreSQL role contract: %w", psqlErr)
+			if !transientPodExecErr(psqlErr) || attempt == roleContractExecTries {
+				return lastErr
+			}
+			fmt.Fprintf(w.stderr, "Primary %s became unavailable while applying role contract; retrying (%d/%d).\n",
+				postgresPod, attempt, roleContractExecTries)
+			continue
+		}
+		if removeErr != nil {
+			if transientPodExecErr(removeErr) {
+				// Role contract already applied; a missing cleanup after a
+				// rolling restart is best-effort.
+				fmt.Fprintf(w.stderr, "Warning: failed to remove temporary pgpass on %s: %v\n", postgresPod, removeErr)
+				return nil
+			}
+			return fmt.Errorf("remove temporary pgpass: %w", removeErr)
+		}
+		return nil
 	}
-	psqlErr := w.runKubectl(ctx, []string{
-		"-n", namespace, "exec", "-i", postgresPod, "--",
-		"env", "PGPASSFILE=" + remoteFile,
-		"psql", "-h", postgresHost, "-U", username,
-		"-d", postgresDatabase, "-v", "ON_ERROR_STOP=1",
-	}, bytes.NewReader(sql), w.stdout)
-	removeErr := w.runKubectl(ctx, []string{
-		"-n", namespace, "exec", postgresPod, "--", "rm", "-f", "--", remoteFile,
-	}, nil, w.stdout)
-	if psqlErr != nil {
-		return fmt.Errorf("apply PostgreSQL role contract: %w", psqlErr)
+	return lastErr
+}
+
+func transientPodExecErr(err error) bool {
+	if err == nil {
+		return false
 	}
-	if removeErr != nil {
-		return fmt.Errorf("remove temporary pgpass: %w", removeErr)
-	}
-	return nil
+	msg := err.Error()
+	return strings.Contains(msg, "completed pod") ||
+		strings.Contains(msg, "not found") ||
+		strings.Contains(msg, "container not found") ||
+		strings.Contains(msg, "cannot exec")
 }
 
 func escapePGPass(password string) string {

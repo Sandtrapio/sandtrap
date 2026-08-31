@@ -13,6 +13,7 @@ import (
 )
 
 func TestEnsurePullSecretRequiresToken(t *testing.T) {
+	isolateGHCRTokenSources(t)
 	err := EnsurePullSecret(context.Background(), EnsurePullSecretOptions{
 		Runner: &opexec.FakeRunner{},
 	})
@@ -57,6 +58,7 @@ func TestEnsurePullSecretAppliesManifest(t *testing.T) {
 }
 
 func TestEnsurePullSecretUsesEnvironmentFallbacks(t *testing.T) {
+	isolateGHCRTokenSources(t)
 	t.Setenv("GITHUB_TOKEN", "env-token")
 	t.Setenv("GITHUB_ACTOR", "env-user")
 	runner := &opexec.FakeRunner{StdinCapture: true}
@@ -104,4 +106,14 @@ func TestEnsurePullSecretApplyFailure(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "apply ghcr-pull") {
 		t.Fatalf("error = %v", err)
 	}
+}
+
+// isolateGHCRTokenSources clears ambient token env and points HOME at an empty
+// temp dir so ~/.config/sandtrap/ghcr.token on the developer host cannot leak in.
+func isolateGHCRTokenSources(t *testing.T) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GHCR_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv(TokenFileEnvVar, "")
 }

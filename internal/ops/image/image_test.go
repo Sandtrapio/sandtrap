@@ -45,7 +45,13 @@ func TestPublishBuildPushBumpAndSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	image := DefaultRepository + ":0.2.0"
+	// Pin registry auth inputs so ambient CI/agent env (GITHUB_ACTOR=cursor[bot],
+	// etc.) and a host ~/.config/sandtrap/ghcr.token cannot change login behavior.
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("GITHUB_TOKEN", "token")
+	t.Setenv("GITHUB_USER", "")
+	t.Setenv("GITHUB_ACTOR", "")
+	t.Setenv("SANDTRAP_GHCR_TOKEN_FILE", "")
 	r := &opexec.FakeRunner{}
 	err := Publish(context.Background(), PublishOptions{
 		Runner: r, Root: root, Tag: "0.2.0", Timeout: "5m", SkipSync: true,
@@ -203,11 +209,16 @@ func TestImportDelegatesToPublish(t *testing.T) {
 
 func TestPublishRequiresTokenToPush(t *testing.T) {
 	root := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GHCR_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("SANDTRAP_GHCR_TOKEN_FILE", "")
 	r := &opexec.FakeRunner{}
 	err := Publish(context.Background(), PublishOptions{
-		Runner: r, Root: root, SkipBuild: true, Stdout: io.Discard, Stderr: io.Discard,
+		Runner: r, Root: root, SkipBuild: true, SkipBump: true, SkipSync: true,
+		Stdout: io.Discard, Stderr: io.Discard,
 	})
-	if err == nil || !strings.Contains(err.Error(), "GHCR_TOKEN") {
+	if err == nil || !strings.Contains(err.Error(), "GHCR token is required") {
 		t.Fatalf("error = %v", err)
 	}
 }
