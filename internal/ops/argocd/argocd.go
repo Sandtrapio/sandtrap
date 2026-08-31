@@ -23,6 +23,8 @@ const (
 
 var pollInterval = 5 * time.Second
 
+var rootSyncCooldown = 30 * time.Second
+
 var requiredApps = []string{
 	"observability-loki",
 	"observability-tempo",
@@ -82,11 +84,14 @@ func ApplyRoot(ctx context.Context, opts ApplyRootOptions) error {
 	}); err != nil {
 		return fmt.Errorf("apply ArgoCD root Application: %w", err)
 	}
+	deadline := time.Now().Add(timeout)
+	if err := waitForRootApplication(ctx, runner, stdout, stderr, deadline); err != nil {
+		return err
+	}
 	fmt.Fprintln(stdout, "Syncing ArgoCD root Application to create child Applications.")
 	if err := syncRootApplication(ctx, runner, stdout, stderr); err != nil {
 		return err
 	}
-	deadline := time.Now().Add(timeout)
 	if err := waitForRequiredApplications(ctx, runner, stdout, stderr, deadline); err != nil {
 		return err
 	}
@@ -142,6 +147,7 @@ func WaitForApps(ctx context.Context, opts ApplyRootOptions) error {
 func waitForRequiredApplications(ctx context.Context, runner opexec.Runner, stdout, stderr io.Writer, deadline time.Time) error {
 	fmt.Fprintln(stdout, "Waiting for ArgoCD child Applications to be created.")
 	var previousMissing []string
+	var lastRootSync time.Time
 	for time.Now().Before(deadline) {
 		missing := missingApplications(ctx, runner)
 		if len(missing) == 0 {
@@ -149,7 +155,7 @@ func waitForRequiredApplications(ctx context.Context, runner opexec.Runner, stdo
 		}
 		fmt.Fprintf(stdout, "  waiting for Applications: %s\n", strings.Join(missing, ", "))
 		if slices.Equal(missing, previousMissing) {
-			if err := nudgeRootApplication(ctx, runner, stdout, stderr); err != nil {
+			if err := maybeNudgeRootApplication(ctx, runner, stdout, stderr, &lastRootSync); err != nil {
 				return err
 			}
 		}
@@ -158,15 +164,31 @@ func waitForRequiredApplications(ctx context.Context, runner opexec.Runner, stdo
 			return err
 		}
 	}
-	syncStatus, healthStatus, statusErr := appStatus(ctx, runner, rootApplication, stderr)
+	syncStatus, healthStatus, populated, statusErr := appStatusDetailed(ctx, runner, rootApplication, stderr)
 	if statusErr != nil {
 		return fmt.Errorf("timed out waiting for ArgoCD child Applications to be created: %w", statusErr)
+	}
+	if !populated {
+		syncStatus, healthStatus = "Unknown", "Unknown"
 	}
 	missing := missingApplications(ctx, runner)
 	return fmt.Errorf(
 		"timed out waiting for ArgoCD child Applications to be created; sandtrap-root=%s/%s, still missing: %s",
 		syncStatus, healthStatus, strings.Join(missing, ", "),
 	)
+}
+
+func waitForRootApplication(ctx context.Context, runner opexec.Runner, stdout, stderr io.Writer, deadline time.Time) error {
+	fmt.Fprintln(stdout, "Waiting for sandtrap-root Application to be created.")
+	for time.Now().Before(deadline) {
+		if applicationExists(ctx, runner, rootApplication) {
+			return nil
+		}
+		if err := waitForNextPoll(ctx, deadline); err != nil {
+			return err
+		}
+	}
+	return fmt.Errorf("timed out waiting for sandtrap-root Application to be created")
 }
 
 func syncRootApplication(ctx context.Context, runner opexec.Runner, stdout, stderr io.Writer) error {
@@ -176,17 +198,51 @@ func syncRootApplication(ctx context.Context, runner opexec.Runner, stdout, stde
 	if err := triggerApplicationSync(ctx, runner, rootApplication, stderr); err != nil {
 		return fmt.Errorf("sync ArgoCD root Application: %w", err)
 	}
-	syncStatus, healthStatus, err := appStatus(ctx, runner, rootApplication, stderr)
+	return logRootApplicationStatus(ctx, runner, stdout, stderr)
+}
+
+func maybeNudgeRootApplication(
+	ctx context.Context,
+	runner opexec.Runner,
+	stdout, stderr io.Writer,
+	lastRootSync *time.Time,
+) error {
+	if !applicationExists(ctx, runner, rootApplication) {
+		fmt.Fprintln(stdout, "  sandtrap-root not created yet; waiting.")
+		return nil
+	}
+	syncStatus, healthStatus, populated, err := appStatusDetailed(ctx, runner, rootApplication, stderr)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "  sandtrap-root status: %s/%s\n", syncStatus, healthStatus)
+	if !populated {
+		fmt.Fprintln(stdout, "  sandtrap-root status not ready yet; waiting.")
+		return nil
+	}
+	if !lastRootSync.IsZero() && time.Since(*lastRootSync) < rootSyncCooldown {
+		fmt.Fprintf(stdout, "  sandtrap-root status: %s/%s; waiting before re-sync.\n", syncStatus, healthStatus)
+		return nil
+	}
+	fmt.Fprintln(stdout, "  child Applications unchanged; re-syncing sandtrap-root.")
+	if err := syncRootApplication(ctx, runner, stdout, stderr); err != nil {
+		return err
+	}
+	now := time.Now()
+	*lastRootSync = now
 	return nil
 }
 
-func nudgeRootApplication(ctx context.Context, runner opexec.Runner, stdout, stderr io.Writer) error {
-	fmt.Fprintln(stdout, "  child Applications unchanged; re-syncing sandtrap-root.")
-	return syncRootApplication(ctx, runner, stdout, stderr)
+func logRootApplicationStatus(ctx context.Context, runner opexec.Runner, stdout, stderr io.Writer) error {
+	syncStatus, healthStatus, populated, err := appStatusDetailed(ctx, runner, rootApplication, stderr)
+	if err != nil {
+		return err
+	}
+	if !populated {
+		fmt.Fprintln(stdout, "  sandtrap-root status: not ready yet")
+		return nil
+	}
+	fmt.Fprintf(stdout, "  sandtrap-root status: %s/%s\n", syncStatus, healthStatus)
+	return nil
 }
 
 func missingApplications(ctx context.Context, runner opexec.Runner) []string {
@@ -382,6 +438,14 @@ func waitForServer(ctx context.Context, runner opexec.Runner, root string, timeo
 }
 
 func appStatus(ctx context.Context, runner opexec.Runner, name string, stderr io.Writer) (string, string, error) {
+	syncStatus, healthStatus, _, err := appStatusDetailed(ctx, runner, name, stderr)
+	if err != nil {
+		return "", "", err
+	}
+	return syncStatus, healthStatus, nil
+}
+
+func appStatusDetailed(ctx context.Context, runner opexec.Runner, name string, stderr io.Writer) (string, string, bool, error) {
 	var stdout strings.Builder
 	err := runner.Run(ctx, opexec.Spec{
 		Name: "kubectl",
@@ -393,13 +457,13 @@ func appStatus(ctx context.Context, runner opexec.Runner, name string, stderr io
 		Stdout: &stdout, Stderr: stderr,
 	})
 	if err != nil {
-		return "", "", fmt.Errorf("read ArgoCD application %s status: %w", name, err)
+		return "", "", false, fmt.Errorf("read ArgoCD application %s status: %w", name, err)
 	}
 	fields := strings.Fields(stdout.String())
 	if len(fields) < 2 {
-		return "Unknown", "Unknown", nil
+		return "Unknown", "Unknown", false, nil
 	}
-	return fields[0], fields[1], nil
+	return fields[0], fields[1], true, nil
 }
 
 func isObservabilityApp(name string) bool {

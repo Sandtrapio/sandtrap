@@ -38,6 +38,7 @@ func appNameKey(app string) string {
 func healthyAppOutputs() map[string]opexec.OutputResult {
 	outputs := make(map[string]opexec.OutputResult)
 	outputs[appStatusKey(rootApplication)] = opexec.OutputResult{Data: []byte("Synced Healthy")}
+	outputs[appNameKey(rootApplication)] = opexec.OutputResult{Data: []byte("application.argoproj.io/" + rootApplication + "\n")}
 	for _, app := range requiredApps {
 		outputs[appStatusKey(app)] = opexec.OutputResult{Data: []byte("Synced Healthy")}
 		outputs[appNameKey(app)] = opexec.OutputResult{Data: []byte("application.argoproj.io/" + app + "\n")}
@@ -143,6 +144,9 @@ func TestApplyRootAppliesManifestAndWaits(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(stdout.String(), "Applying ArgoCD root Application.") {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "Waiting for sandtrap-root Application to be created.") {
 		t.Fatalf("stdout = %q", stdout.String())
 	}
 	if !strings.Contains(stdout.String(), "Syncing ArgoCD root Application to create child Applications.") {
@@ -286,11 +290,17 @@ func TestWaitForRequiredApplicationsReturnsWhenAppsExist(t *testing.T) {
 
 func TestWaitForRequiredApplicationsNudgesRootWhenMissingListStagnates(t *testing.T) {
 	oldPollInterval := pollInterval
+	oldRootSyncCooldown := rootSyncCooldown
 	pollInterval = 5 * time.Millisecond
-	t.Cleanup(func() { pollInterval = oldPollInterval })
+	rootSyncCooldown = 0
+	t.Cleanup(func() {
+		pollInterval = oldPollInterval
+		rootSyncCooldown = oldRootSyncCooldown
+	})
 
 	outputs := map[string]opexec.OutputResult{
 		appStatusKey(rootApplication): {Data: []byte("Synced Progressing")},
+		appNameKey(rootApplication):   {Data: []byte("application.argoproj.io/" + rootApplication + "\n")},
 	}
 	runner := &opexec.FakeRunner{Outputs: outputs}
 	var stdout strings.Builder
@@ -315,6 +325,33 @@ func TestWaitForRequiredApplicationsNudgesRootWhenMissingListStagnates(t *testin
 	}
 	if rootSyncPatches == 0 {
 		t.Fatalf("commands = %#v", runner.Commands)
+	}
+}
+
+func TestWaitForRequiredApplicationsWaitsWhenRootStatusNotReady(t *testing.T) {
+	oldPollInterval := pollInterval
+	pollInterval = 5 * time.Millisecond
+	t.Cleanup(func() { pollInterval = oldPollInterval })
+
+	outputs := map[string]opexec.OutputResult{
+		appNameKey(rootApplication): {Data: []byte("application.argoproj.io/" + rootApplication + "\n")},
+	}
+	runner := &opexec.FakeRunner{Outputs: outputs}
+	var stdout strings.Builder
+	err := waitForRequiredApplications(context.Background(), runner, &stdout, io.Discard, time.Now().Add(20*time.Millisecond))
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("error = %v", err)
+	}
+	if !strings.Contains(stdout.String(), "sandtrap-root status not ready yet; waiting.") {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+	if strings.Contains(stdout.String(), "re-syncing sandtrap-root.") {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+	for _, cmd := range runner.Commands {
+		if cmd.Name == "kubectl" && slicesContains(cmd.Args, "patch") && slicesContains(cmd.Args, rootApplication) {
+			t.Fatalf("unexpected root patch during wait; commands = %#v", runner.Commands)
+		}
 	}
 }
 
