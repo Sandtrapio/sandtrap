@@ -24,6 +24,8 @@ spec:
     spec:
       automountServiceAccountToken: false
       restartPolicy: Never
+      imagePullSecrets:
+        - name: ghcr-pull
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532

@@ -32,6 +32,10 @@ metadata:
 spec:
   image: __IMAGE__
   config: __CONFIG_MAP_NAME__
+  template:
+    spec:
+      imagePullSecrets:
+        - name: ghcr-pull
 `,
 		"deploy/postgres/privilege-check.sql":          "SELECT 'privilege';\n",
 		"deploy/postgres/role-contract.sql":            "SELECT 'role';\n",
@@ -143,6 +147,9 @@ func TestMigrateCreatesImmutableBundleAndJob(t *testing.T) {
 			t.Errorf("Job YAML missing %q:\n%s", want, applies[1].Stdin)
 		}
 	}
+	if !strings.Contains(applies[1].Stdin, "name: ghcr-pull") {
+		t.Fatalf("Job YAML missing ghcr-pull imagePullSecret:\n%s", applies[1].Stdin)
+	}
 	if strings.Contains(applies[1].Stdin, "__") {
 		t.Fatalf("unrendered Job YAML:\n%s", applies[1].Stdin)
 	}
@@ -159,11 +166,15 @@ func TestMigrateExistingJobRules(t *testing.T) {
 		name       string
 		annotation string
 		complete   string
+		active     string
+		failed     string
 		wantErr    bool
+		wantWait   bool
 	}{
 		{name: "complete short circuit", annotation: bundle, complete: "True"},
 		{name: "checksum mismatch", annotation: strings.Repeat("b", 64), complete: "True", wantErr: true},
-		{name: "retains incomplete job", annotation: bundle, complete: "", wantErr: true},
+		{name: "waits for active job", annotation: bundle, active: "1", wantWait: true},
+		{name: "reports failed job", annotation: bundle, failed: "1", wantErr: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -171,6 +182,8 @@ func TestMigrateExistingJobRules(t *testing.T) {
 				key("-n", defaultNamespace, "get", "job", jobName): {Data: []byte{}},
 				key("-n", defaultNamespace, "get", "job", jobName, "-o", `jsonpath={.metadata.annotations.sandtrap\.dev/migration-bundle-sha256}`): {Data: []byte(tc.annotation)},
 				key("-n", defaultNamespace, "get", "job", jobName, "-o", `jsonpath={.status.conditions[?(@.type=="Complete")].status}`):            {Data: []byte(tc.complete)},
+				key("-n", defaultNamespace, "get", "job", jobName, "-o", `jsonpath={.status.active}`):                                                  {Data: []byte(tc.active)},
+				key("-n", defaultNamespace, "get", "job", jobName, "-o", `jsonpath={.status.failed}`):                                                  {Data: []byte(tc.failed)},
 			}}
 			err := Migrate(context.Background(), MigrateOptions{
 				Runner: r, Root: root, RunnerID: testRunnerID,
@@ -178,7 +191,19 @@ func TestMigrateExistingJobRules(t *testing.T) {
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("error = %v, wantErr %v", err, tc.wantErr)
 			}
-			if len(r.Commands) > 3 {
+			if tc.wantWait {
+				if len(findCommands(r, "-n", defaultNamespace, "wait", "--for=condition=Complete", "job/"+jobName, "--timeout=3m")) != 1 {
+					t.Fatalf("expected wait for active job: %#v", r.Commands)
+				}
+				return
+			}
+			if tc.failed != "" {
+				if len(findCommands(r, "-n", defaultNamespace, "describe", "job/"+jobName)) != 1 {
+					t.Fatalf("expected describe for failed job: %#v", r.Commands)
+				}
+				return
+			}
+			if len(r.Commands) > 6 {
 				t.Fatalf("existing Job should not mutate cluster: %#v", r.Commands)
 			}
 		})
@@ -340,7 +365,7 @@ func TestWaitFailureDumpsJobLogs(t *testing.T) {
 		t.Fatal("expected wait error")
 	}
 	r := c.runner.(*opexec.FakeRunner)
-	if len(findCommands(r, "-n", defaultNamespace, "logs", "job/job-one", "--tail=100")) != 1 {
+	if len(findCommands(r, "-n", defaultNamespace, "logs", "job/job-one", "--all-containers=true", "--tail=100")) != 1 {
 		t.Fatalf("failure logs missing: %#v", r.Commands)
 	}
 }

@@ -201,12 +201,110 @@ func waitForJob(ctx context.Context, c commonOptions, jobName, failureMessage st
 	if err == nil {
 		return nil
 	}
-	fmt.Fprintln(c.stderr, failureMessage)
+	reportMigrationJobDiagnostics(ctx, c, jobName)
+	return fmt.Errorf("wait for Job %s: %w", jobName, err)
+}
+
+type migrationJobState struct {
+	complete bool
+	failed   bool
+	active   bool
+}
+
+func readMigrationJobState(ctx context.Context, c commonOptions, jobName string) (migrationJobState, error) {
+	complete, err := kubectlOutput(ctx, c,
+		"-n", c.namespace, "get", "job", jobName,
+		"-o", `jsonpath={.status.conditions[?(@.type=="Complete")].status}`,
+	)
+	if err != nil {
+		return migrationJobState{}, fmt.Errorf("read Job %s status: %w", jobName, err)
+	}
+	active, err := kubectlOutput(ctx, c,
+		"-n", c.namespace, "get", "job", jobName,
+		"-o", `jsonpath={.status.active}`,
+	)
+	if err != nil {
+		return migrationJobState{}, fmt.Errorf("read Job %s active count: %w", jobName, err)
+	}
+	failed, err := kubectlOutput(ctx, c,
+		"-n", c.namespace, "get", "job", jobName,
+		"-o", `jsonpath={.status.failed}`,
+	)
+	if err != nil {
+		return migrationJobState{}, fmt.Errorf("read Job %s failed count: %w", jobName, err)
+	}
+	state := migrationJobState{
+		complete: strings.TrimSpace(string(complete)) == "True",
+		active:   strings.TrimSpace(string(active)) != "" && strings.TrimSpace(string(active)) != "0",
+		failed:   strings.TrimSpace(string(failed)) != "" && strings.TrimSpace(string(failed)) != "0",
+	}
+	return state, nil
+}
+
+func reportMigrationJobDiagnostics(ctx context.Context, c commonOptions, jobName string) {
+	fmt.Fprintf(c.stderr, "Migration Job %s diagnostics:\n", jobName)
 	_ = kubectlRun(ctx, c,
-		[]string{"-n", c.namespace, "logs", "job/" + jobName, "--tail=100"},
+		[]string{"-n", c.namespace, "describe", "job/" + jobName},
 		nil, c.stderr, c.stderr,
 	)
-	return fmt.Errorf("wait for Job %s: %w", jobName, err)
+	_ = kubectlRun(ctx, c,
+		[]string{"-n", c.namespace, "logs", "job/" + jobName, "--all-containers=true", "--tail=100"},
+		nil, c.stderr, c.stderr,
+	)
+	fmt.Fprintf(c.stderr,
+		"Inspect with KUBECONFIG=/etc/rancher/k3s/k3s.yaml: kubectl -n %s describe job/%s\n",
+		c.namespace, jobName,
+	)
+}
+
+func handleExistingMigrationJob(ctx context.Context, c commonOptions, jobName, bundleSHA string) error {
+	annotation, err := kubectlOutput(ctx, c,
+		"-n", c.namespace, "get", "job", jobName,
+		"-o", `jsonpath={.metadata.annotations.sandtrap\.dev/migration-bundle-sha256}`,
+	)
+	if err != nil {
+		return fmt.Errorf("read Job %s checksum: %w", jobName, err)
+	}
+	if strings.TrimSpace(string(annotation)) != bundleSHA {
+		return fmt.Errorf("Job %s does not match bundle %s", jobName, bundleSHA)
+	}
+
+	state, err := readMigrationJobState(ctx, c, jobName)
+	if err != nil {
+		return err
+	}
+	if state.complete {
+		fmt.Fprintf(c.stdout, "Migration bundle %s already completed.\n", bundleSHA[:16])
+		return nil
+	}
+	if state.active {
+		fmt.Fprintf(c.stdout, "Waiting for in-progress migration Job %s.\n", jobName)
+		if err := waitForJob(ctx, c, jobName,
+			fmt.Sprintf("Migration Job %s did not complete; controller rollout is blocked.", jobName),
+		); err != nil {
+			return err
+		}
+		if err := kubectlRun(ctx, c,
+			[]string{"-n", c.namespace, "logs", "job/" + jobName, "--tail=100"},
+			nil, c.stdout, c.stderr,
+		); err != nil {
+			return fmt.Errorf("read migration Job logs: %w", err)
+		}
+		fmt.Fprintf(c.stdout, "Migration bundle %s completed.\n", bundleSHA[:16])
+		return nil
+	}
+
+	reportMigrationJobDiagnostics(ctx, c, jobName)
+	if state.failed {
+		return fmt.Errorf(
+			"migration Job %s failed; delete it after fixing the root cause, then rerun bootstrap: kubectl -n %s delete job/%s",
+			jobName, c.namespace, jobName,
+		)
+	}
+	return fmt.Errorf(
+		"migration Job %s is not complete; inspect diagnostics above or delete it and rerun bootstrap: kubectl -n %s delete job/%s",
+		jobName, c.namespace, jobName,
+	)
 }
 
 func readFile(path string) ([]byte, error) {
@@ -309,31 +407,7 @@ func Migrate(ctx context.Context, opts MigrateOptions) error {
 	jobName := "sandtrap-migrate-" + shortSHA
 
 	if _, getErr := kubectlOutput(ctx, c, "-n", c.namespace, "get", "job", jobName); getErr == nil {
-		annotation, annotationErr := kubectlOutput(ctx, c,
-			"-n", c.namespace, "get", "job", jobName,
-			"-o", `jsonpath={.metadata.annotations.sandtrap\.dev/migration-bundle-sha256}`,
-		)
-		if annotationErr != nil {
-			return fmt.Errorf("read Job %s checksum: %w", jobName, annotationErr)
-		}
-		if strings.TrimSpace(string(annotation)) != bundleSHA {
-			return fmt.Errorf("Job %s does not match bundle %s", jobName, bundleSHA)
-		}
-		complete, completeErr := kubectlOutput(ctx, c,
-			"-n", c.namespace, "get", "job", jobName,
-			"-o", `jsonpath={.status.conditions[?(@.type=="Complete")].status}`,
-		)
-		if completeErr != nil {
-			return fmt.Errorf("read Job %s status: %w", jobName, completeErr)
-		}
-		if strings.TrimSpace(string(complete)) == "True" {
-			fmt.Fprintf(c.stdout, "Migration bundle %s already completed.\n", shortSHA)
-			return nil
-		}
-		fmt.Fprintf(c.stderr, "Migration Job %s already exists but is not complete.\n", jobName)
-		fmt.Fprintf(c.stderr, "Inspect it with: kubectl -n %s describe job/%s\n", c.namespace, jobName)
-		fmt.Fprintf(c.stderr, "Logs: kubectl -n %s logs job/%s\n", c.namespace, jobName)
-		return fmt.Errorf("migration Job %s is not complete", jobName)
+		return handleExistingMigrationJob(ctx, c, jobName, bundleSHA)
 	}
 
 	created, err := ensureImmutableConfigMap(
