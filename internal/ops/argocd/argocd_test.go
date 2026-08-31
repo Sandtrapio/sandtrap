@@ -138,10 +138,13 @@ func TestApplyRootAppliesManifestAndWaits(t *testing.T) {
 	runner := &opexec.FakeRunner{Outputs: healthyAppOutputs()}
 	var stdout strings.Builder
 	err := ApplyRoot(context.Background(), ApplyRootOptions{
-		Runner: runner, Root: root, Timeout: time.Second, Stdout: &stdout,
+		Runner: runner, Root: root, Timeout: time.Second, Token: "test-token", Stdout: &stdout,
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(stdout.String(), "Ensuring ArgoCD repository credentials.") {
+		t.Fatalf("stdout = %q", stdout.String())
 	}
 	if !strings.Contains(stdout.String(), "Applying ArgoCD root Application.") {
 		t.Fatalf("stdout = %q", stdout.String())
@@ -204,7 +207,7 @@ func TestApplyRootApplyFailure(t *testing.T) {
 		},
 	}
 	err := ApplyRoot(context.Background(), ApplyRootOptions{
-		Runner: runner, Root: root, Timeout: time.Second, Stderr: io.Discard,
+		Runner: runner, Root: root, Timeout: time.Second, Token: "test-token", Stderr: io.Discard,
 	})
 	if err == nil || !strings.Contains(err.Error(), "apply ArgoCD root Application") {
 		t.Fatalf("error = %v", err)

@@ -412,7 +412,8 @@ func (w *workflow) run(ctx context.Context) error {
 	}
 	if !w.opts.SkipArgoCDApps {
 		if err := w.opts.ApplyArgoCD(ctx, argocd.ApplyRootOptions{
-			Runner: w.runner, Root: w.root, Stdout: w.stdout, Stderr: w.stderr,
+			Runner: w.runner, Root: w.root, TokenFile: w.opts.GHCRTokenFile,
+			Stdout: w.stdout, Stderr: w.stderr,
 		}); err != nil {
 			return fmt.Errorf("apply ArgoCD applications: %w", err)
 		}

@@ -583,7 +583,8 @@ defaults.
 | `fixture.Prepare(ctx, PrepareOptions)` | Builds a known catalog fixture (`http_api_fixture` or `dependency_emulator`), records `sha256` digest, imports into K3s, sets `SANDTRAP_CATALOG_DIGEST_<kind>` on the controller, and prints host-gate next steps. |
 | `bootstrap.Run(ctx, Options)` | Performs the full Ubuntu 24.04 control-plane bootstrap; requires `BackupConfirmed`, returns `bootstrap.ErrCancelled` when the prompt is declined, publishes the controller image to GHCR, and applies ArgoCD Applications unless `SkipArgoCDApps` is set. |
 | `image.SelectDocker(ctx, runner, desktopPath)` | Selects a reachable native Docker CLI, falling back to the supplied Docker Desktop path. |
-| `argocd.ApplyRoot(ctx, ApplyRootOptions)` | Waits for the ArgoCD server, applies `deploy/argocd/root-application.yaml`, and waits for control-plane Applications to become Synced and Healthy. |
+| `argocd.EnsureRepositorySecret(ctx, ApplyRootOptions)` | Creates or updates the Argo CD git repository Secret (`sandtrap-repository`) for `https://github.com/stbulmer/sandtrap.git` using `gh auth token`, `GITHUB_TOKEN`/`GHCR_TOKEN`, or `--ghcr-token-file`. |
+| `argocd.ApplyRoot(ctx, ApplyRootOptions)` | Ensures repository credentials, waits for the ArgoCD server, applies `deploy/argocd/root-application.yaml`, syncs `sandtrap-root`, and waits for control-plane Applications to become Synced and Healthy. Accepts optional `Token` and `TokenFile` for private repo access. |
 
 These package functions invoke external tools and return an error on validation,
 tool, apply, Job, evidence, or rollout failure. Unit tests use

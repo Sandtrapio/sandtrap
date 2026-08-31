@@ -57,11 +57,13 @@ type applicationStatus struct {
 
 // ApplyRootOptions configures ApplyRoot and WaitForApps.
 type ApplyRootOptions struct {
-	Runner  opexec.Runner
-	Root    string
-	Timeout time.Duration
-	Stdout  io.Writer
-	Stderr  io.Writer
+	Runner    opexec.Runner
+	Root      string
+	Timeout   time.Duration
+	Token     string
+	TokenFile string
+	Stdout    io.Writer
+	Stderr    io.Writer
 }
 
 // ApplyRoot applies the app-of-apps root Application manifest.
@@ -74,6 +76,10 @@ func ApplyRoot(ctx context.Context, opts ApplyRootOptions) error {
 		return err
 	}
 	if err := waitForServer(ctx, runner, root, timeout, stderr); err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, "Ensuring ArgoCD repository credentials.")
+	if err := EnsureRepositorySecret(ctx, opts); err != nil {
 		return err
 	}
 	manifest := filepath.Join(root, rootManifest)
