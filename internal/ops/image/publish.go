@@ -30,6 +30,9 @@ type PublishOptions struct {
 	RegistryTokenFile string
 	RegistryUsername  string
 	DockerDesktopPath string
+	// DockerConfigDir overrides the temp directory used for an isolated Docker
+	// config during build/login/push. Tests may set this to a fixed path.
+	DockerConfigDir string
 	Stdout            io.Writer
 	Stderr            io.Writer
 }
@@ -91,18 +94,25 @@ func Publish(ctx context.Context, opts PublishOptions) error {
 		return err
 	}
 
+	dockerConfigDir, cleanupDockerConfig, err := prepareIsolatedDockerConfig(opts.DockerConfigDir)
+	if err != nil {
+		return err
+	}
+	defer cleanupDockerConfig()
+	dockerEnv := opexec.EnvironWith(map[string]string{"DOCKER_CONFIG": dockerConfigDir})
+
 	if !opts.SkipBuild {
 		fmt.Fprintf(stdout, "Building %s.\n", image)
 		if err := runner.Run(ctx, opexec.Spec{
 			Name: docker, Args: []string{"build", "-t", image, "."}, Dir: root,
-			Stdout: stdout, Stderr: stderr,
+			Stdout: stdout, Stderr: stderr, Env: dockerEnv,
 		}); err != nil {
 			return fmt.Errorf("build controller image: %w", err)
 		}
 	}
 	if err := runner.Run(ctx, opexec.Spec{
 		Name: docker, Args: []string{"image", "inspect", image}, Dir: root,
-		Stdout: io.Discard, Stderr: io.Discard,
+		Stdout: io.Discard, Stderr: io.Discard, Env: dockerEnv,
 	}); err != nil {
 		return fmt.Errorf("local image %s was not found; build it first or omit --skip-build: %w", image, err)
 	}
@@ -124,13 +134,13 @@ func Publish(ctx context.Context, opts PublishOptions) error {
 		if username == "" {
 			username = "stbulmer"
 		}
-		if err := dockerLogin(ctx, runner, docker, username, token, stderr); err != nil {
+		if err := dockerLogin(ctx, runner, docker, username, token, stderr, dockerEnv); err != nil {
 			return err
 		}
 		fmt.Fprintf(stdout, "Pushing %s.\n", image)
 		if err := runner.Run(ctx, opexec.Spec{
 			Name: docker, Args: []string{"push", image}, Dir: root,
-			Stdout: stdout, Stderr: stderr,
+			Stdout: stdout, Stderr: stderr, Env: dockerEnv,
 		}); err != nil {
 			return fmt.Errorf("push controller image: %w", err)
 		}
@@ -161,10 +171,10 @@ func Publish(ctx context.Context, opts PublishOptions) error {
 	return nil
 }
 
-func dockerLogin(ctx context.Context, runner opexec.Runner, docker, username, token string, stderr io.Writer) error {
+func dockerLogin(ctx context.Context, runner opexec.Runner, docker, username, token string, stderr io.Writer, env []string) error {
 	if err := runner.Run(ctx, opexec.Spec{
 		Name: docker, Args: []string{"login", "ghcr.io", "-u", username, "--password-stdin"},
-		Stdin: strings.NewReader(token), Stderr: stderr,
+		Stdin: strings.NewReader(token), Stderr: stderr, Env: env,
 	}); err != nil {
 		return fmt.Errorf("docker login ghcr.io: %w", err)
 	}

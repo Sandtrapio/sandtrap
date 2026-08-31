@@ -104,6 +104,12 @@ Do this on the **dedicated Ubuntu 24.04 host** (or a disposable Ubuntu environme
    Update the working tree separately before bootstrap when you need a newer
    release (for example `git fetch origin` and `git checkout <ref>`).
 
+   If `docker build` fails with `docker-credential-desktop.exe` not found, your
+   `~/.docker/config.json` still references Docker Desktop credential helpers
+   from an earlier WSL setup. Remove `credsStore` / `credHelpers` entries that
+   point at Desktop, or rerun bootstrap from a revision that isolates Docker
+   config during image publish.
+
 | Flag | Effect |
 | --- | --- |
 | `--backup-confirmed` | Required confirmation that host backups cover `/var/lib/rancher/k3s` |

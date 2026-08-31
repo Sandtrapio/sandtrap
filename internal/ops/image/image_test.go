@@ -84,6 +84,48 @@ func TestPublishBuildPushBumpAndSync(t *testing.T) {
 	}
 }
 
+func TestPublishUsesIsolatedDockerConfig(t *testing.T) {
+	root := t.TempDir()
+	dockerConfigDir := filepath.Join(root, "docker-config")
+	r := &opexec.FakeRunner{}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GITHUB_TOKEN", "token")
+	t.Setenv("GITHUB_USER", "")
+	t.Setenv("GITHUB_ACTOR", "")
+	t.Setenv("SANDTRAP_GHCR_TOKEN_FILE", "")
+	err := Publish(context.Background(), PublishOptions{
+		Runner: r, Root: root, Tag: "0.2.0", Timeout: "5m",
+		SkipBump: true, SkipSync: true, DockerConfigDir: dockerConfigDir,
+		Stdout: io.Discard, Stderr: io.Discard,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(filepath.Join(dockerConfigDir, "config.json")); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range r.Commands {
+		if command.Name != "docker" {
+			continue
+		}
+		if len(command.Args) > 0 && command.Args[0] == "info" {
+			continue
+		}
+		if !envContains(command.Env, "DOCKER_CONFIG="+dockerConfigDir) {
+			t.Fatalf("command %#v missing isolated DOCKER_CONFIG", command)
+		}
+	}
+}
+
+func envContains(env []string, want string) bool {
+	for _, entry := range env {
+		if entry == want {
+			return true
+		}
+	}
+	return false
+}
+
 func TestPublishSkipPushAndSync(t *testing.T) {
 	root := t.TempDir()
 	r := &opexec.FakeRunner{}
