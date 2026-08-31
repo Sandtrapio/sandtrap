@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,11 +15,13 @@ import (
 )
 
 const (
-	namespace      = "argocd"
-	rootManifest   = "deploy/argocd/root-application.yaml"
-	defaultTimeout = 10 * time.Minute
-	pollInterval   = 5 * time.Second
+	namespace       = "argocd"
+	rootApplication = "sandtrap-root"
+	rootManifest    = "deploy/argocd/root-application.yaml"
+	defaultTimeout  = 10 * time.Minute
 )
+
+var pollInterval = 5 * time.Second
 
 var requiredApps = []string{
 	"observability-loki",
@@ -79,6 +82,10 @@ func ApplyRoot(ctx context.Context, opts ApplyRootOptions) error {
 	}); err != nil {
 		return fmt.Errorf("apply ArgoCD root Application: %w", err)
 	}
+	fmt.Fprintln(stdout, "Syncing ArgoCD root Application to create child Applications.")
+	if err := syncRootApplication(ctx, runner, stdout, stderr); err != nil {
+		return err
+	}
 	deadline := time.Now().Add(timeout)
 	if err := waitForRequiredApplications(ctx, runner, stdout, stderr, deadline); err != nil {
 		return err
@@ -134,17 +141,52 @@ func WaitForApps(ctx context.Context, opts ApplyRootOptions) error {
 
 func waitForRequiredApplications(ctx context.Context, runner opexec.Runner, stdout, stderr io.Writer, deadline time.Time) error {
 	fmt.Fprintln(stdout, "Waiting for ArgoCD child Applications to be created.")
+	var previousMissing []string
 	for time.Now().Before(deadline) {
 		missing := missingApplications(ctx, runner)
 		if len(missing) == 0 {
 			return nil
 		}
 		fmt.Fprintf(stdout, "  waiting for Applications: %s\n", strings.Join(missing, ", "))
+		if slices.Equal(missing, previousMissing) {
+			if err := nudgeRootApplication(ctx, runner, stdout, stderr); err != nil {
+				return err
+			}
+		}
+		previousMissing = missing
 		if err := waitForNextPoll(ctx, deadline); err != nil {
 			return err
 		}
 	}
-	return fmt.Errorf("timed out waiting for ArgoCD child Applications to be created")
+	syncStatus, healthStatus, statusErr := appStatus(ctx, runner, rootApplication, stderr)
+	if statusErr != nil {
+		return fmt.Errorf("timed out waiting for ArgoCD child Applications to be created: %w", statusErr)
+	}
+	missing := missingApplications(ctx, runner)
+	return fmt.Errorf(
+		"timed out waiting for ArgoCD child Applications to be created; sandtrap-root=%s/%s, still missing: %s",
+		syncStatus, healthStatus, strings.Join(missing, ", "),
+	)
+}
+
+func syncRootApplication(ctx context.Context, runner opexec.Runner, stdout, stderr io.Writer) error {
+	if err := hardRefreshApplication(ctx, runner, rootApplication, stderr); err != nil {
+		return fmt.Errorf("refresh ArgoCD root Application: %w", err)
+	}
+	if err := triggerApplicationSync(ctx, runner, rootApplication, stderr); err != nil {
+		return fmt.Errorf("sync ArgoCD root Application: %w", err)
+	}
+	syncStatus, healthStatus, err := appStatus(ctx, runner, rootApplication, stderr)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "  sandtrap-root status: %s/%s\n", syncStatus, healthStatus)
+	return nil
+}
+
+func nudgeRootApplication(ctx context.Context, runner opexec.Runner, stdout, stderr io.Writer) error {
+	fmt.Fprintln(stdout, "  child Applications unchanged; re-syncing sandtrap-root.")
+	return syncRootApplication(ctx, runner, stdout, stderr)
 }
 
 func missingApplications(ctx context.Context, runner opexec.Runner) []string {

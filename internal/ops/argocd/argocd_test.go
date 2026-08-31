@@ -37,6 +37,7 @@ func appNameKey(app string) string {
 
 func healthyAppOutputs() map[string]opexec.OutputResult {
 	outputs := make(map[string]opexec.OutputResult)
+	outputs[appStatusKey(rootApplication)] = opexec.OutputResult{Data: []byte("Synced Healthy")}
 	for _, app := range requiredApps {
 		outputs[appStatusKey(app)] = opexec.OutputResult{Data: []byte("Synced Healthy")}
 		outputs[appNameKey(app)] = opexec.OutputResult{Data: []byte("application.argoproj.io/" + app + "\n")}
@@ -144,6 +145,9 @@ func TestApplyRootAppliesManifestAndWaits(t *testing.T) {
 	if !strings.Contains(stdout.String(), "Applying ArgoCD root Application.") {
 		t.Fatalf("stdout = %q", stdout.String())
 	}
+	if !strings.Contains(stdout.String(), "Syncing ArgoCD root Application to create child Applications.") {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
 	if !strings.Contains(stdout.String(), "Waiting for ArgoCD child Applications to be created.") {
 		t.Fatalf("stdout = %q", stdout.String())
 	}
@@ -151,6 +155,7 @@ func TestApplyRootAppliesManifestAndWaits(t *testing.T) {
 		t.Fatalf("stdout = %q", stdout.String())
 	}
 	applied := false
+	rootSyncPatches := 0
 	syncPatches := 0
 	for _, cmd := range runner.Commands {
 		if cmd.Name == "kubectl" && len(cmd.Args) >= 2 && cmd.Args[0] == "apply" && cmd.Args[1] == "-f" {
@@ -159,7 +164,11 @@ func TestApplyRootAppliesManifestAndWaits(t *testing.T) {
 		if cmd.Name == "kubectl" && slicesContains(cmd.Args, "patch") && slicesContains(cmd.Args, "application") {
 			for _, arg := range cmd.Args {
 				if strings.Contains(arg, `"sync"`) {
-					syncPatches++
+					if slicesContains(cmd.Args, rootApplication) {
+						rootSyncPatches++
+					} else {
+						syncPatches++
+					}
 					break
 				}
 			}
@@ -167,6 +176,9 @@ func TestApplyRootAppliesManifestAndWaits(t *testing.T) {
 	}
 	if !applied {
 		t.Fatalf("commands = %#v", runner.Commands)
+	}
+	if rootSyncPatches != 1 {
+		t.Fatalf("rootSyncPatches = %d, want 1", rootSyncPatches)
 	}
 	if syncPatches != len(observabilityApps) {
 		t.Fatalf("syncPatches = %d, want %d", syncPatches, len(observabilityApps))
@@ -269,6 +281,40 @@ func TestWaitForRequiredApplicationsReturnsWhenAppsExist(t *testing.T) {
 	err := waitForRequiredApplications(context.Background(), runner, io.Discard, io.Discard, time.Now().Add(time.Second))
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestWaitForRequiredApplicationsNudgesRootWhenMissingListStagnates(t *testing.T) {
+	oldPollInterval := pollInterval
+	pollInterval = 5 * time.Millisecond
+	t.Cleanup(func() { pollInterval = oldPollInterval })
+
+	outputs := map[string]opexec.OutputResult{
+		appStatusKey(rootApplication): {Data: []byte("Synced Progressing")},
+	}
+	runner := &opexec.FakeRunner{Outputs: outputs}
+	var stdout strings.Builder
+	err := waitForRequiredApplications(context.Background(), runner, &stdout, io.Discard, time.Now().Add(20*time.Millisecond))
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("error = %v", err)
+	}
+	if !strings.Contains(stdout.String(), "child Applications unchanged; re-syncing sandtrap-root.") {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+	rootSyncPatches := 0
+	for _, cmd := range runner.Commands {
+		if cmd.Name != "kubectl" || !slicesContains(cmd.Args, rootApplication) {
+			continue
+		}
+		for _, arg := range cmd.Args {
+			if strings.Contains(arg, `"sync"`) {
+				rootSyncPatches++
+				break
+			}
+		}
+	}
+	if rootSyncPatches == 0 {
+		t.Fatalf("commands = %#v", runner.Commands)
 	}
 }
 
