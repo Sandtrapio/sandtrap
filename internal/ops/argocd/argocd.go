@@ -79,21 +79,17 @@ func ApplyRoot(ctx context.Context, opts ApplyRootOptions) error {
 	}); err != nil {
 		return fmt.Errorf("apply ArgoCD root Application: %w", err)
 	}
+	deadline := time.Now().Add(timeout)
+	if err := waitForRequiredApplications(ctx, runner, stdout, stderr, deadline); err != nil {
+		return err
+	}
 	if err := reconcileObservabilityDrift(ctx, runner, root, stdout, stderr); err != nil {
 		return err
 	}
-	return WaitForApps(ctx, ApplyRootOptions{
-		Runner: runner, Root: root, Timeout: timeout, Stdout: stdout, Stderr: stderr,
-	})
+	return waitForAppsUntil(ctx, runner, root, stdout, stderr, deadline)
 }
 
-// WaitForApps blocks until required Applications report Synced and Healthy.
-func WaitForApps(ctx context.Context, opts ApplyRootOptions) error {
-	runner, root, stdout, stderr, timeout, err := normalize(opts)
-	if err != nil {
-		return err
-	}
-	deadline := time.Now().Add(timeout)
+func waitForAppsUntil(ctx context.Context, runner opexec.Runner, root string, stdout, stderr io.Writer, deadline time.Time) error {
 	fmt.Fprintln(stdout, "Waiting for ArgoCD Applications to become Synced and Healthy.")
 	syncAttempted := make(map[string]bool)
 	for time.Now().Before(deadline) {
@@ -120,13 +116,52 @@ func WaitForApps(ctx context.Context, opts ApplyRootOptions) error {
 			return nil
 		}
 		fmt.Fprintf(stdout, "  still waiting: %s\n", strings.Join(pending, ", "))
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(pollInterval):
+		if err := waitForNextPoll(ctx, deadline); err != nil {
+			return err
 		}
 	}
-	return fmt.Errorf("timed out waiting for ArgoCD Applications after %s", timeout)
+	return fmt.Errorf("timed out waiting for ArgoCD Applications")
+}
+
+// WaitForApps blocks until required Applications report Synced and Healthy.
+func WaitForApps(ctx context.Context, opts ApplyRootOptions) error {
+	runner, root, stdout, stderr, timeout, err := normalize(opts)
+	if err != nil {
+		return err
+	}
+	return waitForAppsUntil(ctx, runner, root, stdout, stderr, time.Now().Add(timeout))
+}
+
+func waitForRequiredApplications(ctx context.Context, runner opexec.Runner, stdout, stderr io.Writer, deadline time.Time) error {
+	fmt.Fprintln(stdout, "Waiting for ArgoCD child Applications to be created.")
+	for time.Now().Before(deadline) {
+		missing := missingApplications(ctx, runner)
+		if len(missing) == 0 {
+			return nil
+		}
+		fmt.Fprintf(stdout, "  waiting for Applications: %s\n", strings.Join(missing, ", "))
+		if err := waitForNextPoll(ctx, deadline); err != nil {
+			return err
+		}
+	}
+	return fmt.Errorf("timed out waiting for ArgoCD child Applications to be created")
+}
+
+func missingApplications(ctx context.Context, runner opexec.Runner) []string {
+	var missing []string
+	for _, app := range requiredApps {
+		if !applicationExists(ctx, runner, app) {
+			missing = append(missing, app)
+		}
+	}
+	return missing
+}
+
+func applicationExists(ctx context.Context, runner opexec.Runner, name string) bool {
+	out, err := runner.Output(ctx, "kubectl", []string{
+		"-n", namespace, "get", "application", name, "-o", "name", "--ignore-not-found",
+	})
+	return err == nil && strings.TrimSpace(string(out)) != ""
 }
 
 // SyncApplication triggers a hard refresh on one Application and waits for health.
@@ -147,13 +182,28 @@ func SyncApplication(ctx context.Context, opts ApplyRootOptions, name string) er
 		if syncStatus == "Synced" && healthStatus == "Healthy" {
 			return nil
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(pollInterval):
+		if err := waitForNextPoll(ctx, deadline); err != nil {
+			return err
 		}
 	}
 	return fmt.Errorf("timed out waiting for ArgoCD application %s", name)
+}
+
+func waitForNextPoll(ctx context.Context, deadline time.Time) error {
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return nil
+	}
+	sleep := pollInterval
+	if remaining < sleep {
+		sleep = remaining
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(sleep):
+		return nil
+	}
 }
 
 func reconcileObservabilityDrift(ctx context.Context, runner opexec.Runner, root string, stdout, stderr io.Writer) error {
@@ -295,6 +345,7 @@ func appStatus(ctx context.Context, runner opexec.Runner, name string, stderr io
 		Name: "kubectl",
 		Args: []string{
 			"-n", namespace, "get", "application", name,
+			"--ignore-not-found",
 			"-o", "jsonpath={.status.sync.status} {.status.health.status}",
 		},
 		Stdout: &stdout, Stderr: stderr,

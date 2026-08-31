@@ -277,7 +277,7 @@ func TestPublishSyncsThroughArgoCD(t *testing.T) {
 	image := DefaultRepository + ":0.1.0"
 	r := &opexec.FakeRunner{
 		Outputs: map[string]opexec.OutputResult{
-			"kubectl -n argocd get application sandtrap-controller -o jsonpath={.status.sync.status} {.status.health.status}": {
+			"kubectl -n argocd get application sandtrap-controller --ignore-not-found -o jsonpath={.status.sync.status} {.status.health.status}": {
 				Data: []byte("Synced Healthy"),
 			},
 		},

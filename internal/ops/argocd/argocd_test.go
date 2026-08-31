@@ -27,11 +27,19 @@ func emptyApplicationJSON() []byte {
 	return []byte(`{"status":{"resources":[]}}`)
 }
 
+func appStatusKey(app string) string {
+	return "kubectl -n argocd get application " + app + " --ignore-not-found -o jsonpath={.status.sync.status} {.status.health.status}"
+}
+
+func appNameKey(app string) string {
+	return "kubectl -n argocd get application " + app + " -o name --ignore-not-found"
+}
+
 func healthyAppOutputs() map[string]opexec.OutputResult {
 	outputs := make(map[string]opexec.OutputResult)
 	for _, app := range requiredApps {
-		key := "kubectl -n argocd get application " + app + " -o jsonpath={.status.sync.status} {.status.health.status}"
-		outputs[key] = opexec.OutputResult{Data: []byte("Synced Healthy")}
+		outputs[appStatusKey(app)] = opexec.OutputResult{Data: []byte("Synced Healthy")}
+		outputs[appNameKey(app)] = opexec.OutputResult{Data: []byte("application.argoproj.io/" + app + "\n")}
 	}
 	for _, app := range observabilityApps {
 		key := "kubectl -n argocd get application " + app + " -o json"
@@ -65,7 +73,7 @@ func TestWaitForAppsRequiresHealthyAndSynced(t *testing.T) {
 func TestWaitForAppsTimesOutWhenUnhealthy(t *testing.T) {
 	runner := &opexec.FakeRunner{
 		Outputs: map[string]opexec.OutputResult{
-			"kubectl -n argocd get application observability-loki -o jsonpath={.status.sync.status} {.status.health.status}": {
+			appStatusKey("observability-loki"): {
 				Data: []byte("Synced Progressing"),
 			},
 		},
@@ -88,7 +96,7 @@ func TestWaitForAppsRespectsContextCancellation(t *testing.T) {
 	cancel()
 	runner := &opexec.FakeRunner{
 		Outputs: map[string]opexec.OutputResult{
-			"kubectl -n argocd get application observability-loki -o jsonpath={.status.sync.status} {.status.health.status}": {
+			appStatusKey("observability-loki"): {
 				Data: []byte("Synced Progressing"),
 			},
 		},
@@ -134,6 +142,9 @@ func TestApplyRootAppliesManifestAndWaits(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(stdout.String(), "Applying ArgoCD root Application.") {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "Waiting for ArgoCD child Applications to be created.") {
 		t.Fatalf("stdout = %q", stdout.String())
 	}
 	if !strings.Contains(stdout.String(), "Reconciling observability drift") {
@@ -187,7 +198,7 @@ func TestApplyRootApplyFailure(t *testing.T) {
 func TestSyncApplicationRefreshesAndWaits(t *testing.T) {
 	runner := &opexec.FakeRunner{
 		Outputs: map[string]opexec.OutputResult{
-			"kubectl -n argocd get application sandtrap-controller -o jsonpath={.status.sync.status} {.status.health.status}": {
+			appStatusKey("sandtrap-controller"): {
 				Data: []byte("Synced Healthy"),
 			},
 		},
@@ -233,12 +244,31 @@ func TestNormalizeRequiresRoot(t *testing.T) {
 func TestAppStatusReadFailure(t *testing.T) {
 	runner := &opexec.FakeRunner{
 		RunResults: map[string]error{
-			"kubectl -n argocd get application observability-loki -o jsonpath={.status.sync.status} {.status.health.status}": errors.New("get"),
+			appStatusKey("observability-loki"): errors.New("get"),
 		},
 	}
 	_, _, err := appStatus(context.Background(), runner, "observability-loki", io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "read ArgoCD application") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestAppStatusMissingApplication(t *testing.T) {
+	runner := &opexec.FakeRunner{}
+	sync, health, err := appStatus(context.Background(), runner, "observability-loki", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sync != "Unknown" || health != "Unknown" {
+		t.Fatalf("status = %s/%s, want Unknown/Unknown", sync, health)
+	}
+}
+
+func TestWaitForRequiredApplicationsReturnsWhenAppsExist(t *testing.T) {
+	runner := &opexec.FakeRunner{Outputs: healthyAppOutputs()}
+	err := waitForRequiredApplications(context.Background(), runner, io.Discard, io.Discard, time.Now().Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -274,7 +304,7 @@ func TestPruneApplicationExtrasDeletesRequiresPruningResources(t *testing.T) {
 }
 
 func TestWaitForAppsReconcilesOutOfSyncObservabilityApp(t *testing.T) {
-	promStatusKey := "kubectl -n argocd get application observability-prometheus -o jsonpath={.status.sync.status} {.status.health.status}"
+	promStatusKey := appStatusKey("observability-prometheus")
 	outputs := healthyAppOutputs()
 	outputs[promStatusKey] = opexec.OutputResult{Data: []byte("OutOfSync Healthy")}
 	runner := &statusTransitionRunner{
