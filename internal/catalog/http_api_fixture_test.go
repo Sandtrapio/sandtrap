@@ -55,6 +55,7 @@ func TestHTTPAPIManifestsAreNamespaceNeutralAndBounded(t *testing.T) {
 			"memory: 96Mi",
 			"serviceAccountName: sandbox-workload",
 			"runAsNonRoot: true",
+			"runAsUser: 65532",
 			"imagePullPolicy: Never",
 			entry.LocalDevImageRef(),
 		} {

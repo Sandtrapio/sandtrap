@@ -67,8 +67,37 @@ func TestLoadHTTPAPIFixtureCatalog(t *testing.T) {
 	if entry.LocalDevImageRef() != "sandtrap/http-api-fixture:0.1.0" {
 		t.Fatalf("LocalDevImageRef() = %q", entry.LocalDevImageRef())
 	}
+	if !entry.ReadyForAdmission() {
+		t.Fatal("published http_api_fixture catalog must record an immutable image digest")
+	}
+	ref, err := entry.AdmittedImageRef()
+	if err != nil {
+		t.Fatalf("AdmittedImageRef() error = %v", err)
+	}
+	if !strings.HasPrefix(ref, "sandtrap/http-api-fixture@sha256:") {
+		t.Fatalf("AdmittedImageRef() = %q, want repository@sha256:…", ref)
+	}
+	if strings.Contains(ref, ":0.1.0") {
+		t.Fatalf("AdmittedImageRef() must not use a mutable tag, got %q", ref)
+	}
+	if entry.Image.Digest != "sha256:2e7bba14ada24525dcc55556ceec16eb3a5c9095f8999a4f7d5123db7c6299d4" {
+		t.Fatalf("image.digest = %q, want recorded OCI digest", entry.Image.Digest)
+	}
+}
+
+func TestAdmittedImageRefRejectsTagOnlyImage(t *testing.T) {
+	t.Parallel()
+	entry := validEntry("")
+	if _, err := entry.AdmittedImageRef(); err == nil || !strings.Contains(err.Error(), "image digest required") {
+		t.Fatalf("AdmittedImageRef() error = %v, want digest required", err)
+	}
+	// Tag-shaped digest values must not admit.
+	entry.Image.Digest = "0.1.0"
 	if entry.ReadyForAdmission() {
-		t.Fatal("fixture catalog should not claim admission until a digest is recorded")
+		t.Fatal("ReadyForAdmission() = true for tag-shaped digest")
+	}
+	if _, err := entry.AdmittedImageRef(); err == nil {
+		t.Fatal("AdmittedImageRef() succeeded with tag-shaped digest")
 	}
 }
 

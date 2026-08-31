@@ -35,8 +35,9 @@ type Entry struct {
 type Image struct {
 	Repository string `json:"repository"`
 	Tag        string `json:"tag"`
-	// Digest is the immutable content digest (sha256:…). Empty means the
-	// entry is not yet ready for controller admission.
+	// Digest is the immutable OCI manifest digest (sha256:…). Empty means the
+	// entry is not yet ready for controller admission. Prefer the digest from
+	// `docker save` index.json / containerd after import—not Docker's local image ID.
 	Digest string `json:"digest"`
 }
 

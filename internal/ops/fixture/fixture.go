@@ -2,7 +2,6 @@
 package fixture
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -15,6 +14,10 @@ import (
 	"github.com/sandtrap/platform/internal/ops/reporoot"
 	"github.com/sandtrap/platform/internal/ops/validate"
 )
+
+// readOCIDigest resolves the containerd-compatible manifest digest from a
+// docker-save archive. Tests may swap this for a stub.
+var readOCIDigest = ociDigestFromDockerArchive
 
 const (
 	defaultKind      = "http_api_fixture"
@@ -152,26 +155,41 @@ func Prepare(ctx context.Context, opts PrepareOptions) error {
 		return fmt.Errorf("local image %s was not found; build it first or omit --skip-build: %w", imageRef, err)
 	}
 
-	var digestBuf bytes.Buffer
-	if err := runner.Run(ctx, opexec.Spec{
-		Name: docker, Args: []string{"image", "inspect", "--format", "{{.Id}}", imageRef}, Dir: root,
-		Stdout: &digestBuf, Stderr: stderr,
-	}); err != nil {
-		return fmt.Errorf("inspect fixture digest: %w", err)
+	archive, err := os.CreateTemp("", "sandtrap-fixture-*.tar")
+	if err != nil {
+		return fmt.Errorf("create fixture archive: %w", err)
 	}
-	digest := strings.TrimSpace(digestBuf.String())
-	if !strings.HasPrefix(digest, "sha256:") || len(digest) != len("sha256:")+64 {
-		return fmt.Errorf("fixture image digest %q is not sha256:<64-hex>", digest)
+	archivePath := archive.Name()
+	_ = archive.Close()
+	defer os.Remove(archivePath)
+
+	fmt.Fprintf(stdout, "Recording OCI digest for %s.\n", imageRef)
+	if err := runner.Run(ctx, opexec.Spec{
+		Name: docker, Args: []string{"save", "-o", archivePath, imageRef}, Dir: root,
+		Stdout: stdout, Stderr: stderr,
+	}); err != nil {
+		return fmt.Errorf("save fixture image: %w", err)
+	}
+	digest, err := readOCIDigest(archivePath)
+	if err != nil {
+		return fmt.Errorf("inspect fixture OCI digest: %w", err)
 	}
 
 	if !opts.SkipImport {
 		fmt.Fprintf(stdout, "Importing %s into local K3s containerd.\n", imageRef)
-		importName, importArgs := opexec.Prefixed(privileged, "k3s", "ctr", "images", "import", "-")
-		if err := opexec.Pipe(ctx, runner,
-			opexec.Spec{Name: docker, Args: []string{"save", imageRef}, Dir: root, Stderr: stderr},
-			opexec.Spec{Name: importName, Args: importArgs, Dir: root, Stdout: stdout, Stderr: stderr},
-		); err != nil {
+		importName, importArgs := opexec.Prefixed(privileged, "k3s", "ctr", "images", "import", archivePath)
+		if err := runner.Run(ctx, opexec.Spec{
+			Name: importName, Args: importArgs, Dir: root, Stdout: stdout, Stderr: stderr,
+		}); err != nil {
 			return fmt.Errorf("import fixture image into K3s: %w", err)
+		}
+		// CRI resolves digest refs only when the @sha256 name is present locally.
+		tagged := "docker.io/" + repo + "@" + digest
+		tagName, tagArgs := opexec.Prefixed(privileged, "k3s", "ctr", "images", "tag", "docker.io/"+imageRef, tagged)
+		if err := runner.Run(ctx, opexec.Spec{
+			Name: tagName, Args: tagArgs, Dir: root, Stdout: stdout, Stderr: stderr,
+		}); err != nil {
+			return fmt.Errorf("tag fixture image by digest: %w", err)
 		}
 	}
 

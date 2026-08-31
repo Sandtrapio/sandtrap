@@ -26,18 +26,41 @@ func matching(r *opexec.FakeRunner, name string, args ...string) []opexec.Record
 	return found
 }
 
+func matchingPrefix(r *opexec.FakeRunner, name string, argPrefix ...string) []opexec.Recorded {
+	var found []opexec.Recorded
+	for _, command := range r.Commands {
+		if command.Name != name || len(command.Args) < len(argPrefix) {
+			continue
+		}
+		match := true
+		for i, arg := range argPrefix {
+			if command.Args[i] != arg {
+				match = false
+				break
+			}
+		}
+		if match {
+			found = append(found, command)
+		}
+	}
+	return found
+}
+
+func stubOCIDigest(t *testing.T, digest string) {
+	t.Helper()
+	previous := readOCIDigest
+	readOCIDigest = func(string) (string, error) { return digest, nil }
+	t.Cleanup(func() { readOCIDigest = previous })
+}
+
 func TestPrepareBuildsImportsAndSetsDigestEnv(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "fixtures", "http-api"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	digest := "sha256:" + strings.Repeat("e", 64)
-	r := &opexec.FakeRunner{
-		Outputs: map[string]opexec.OutputResult{
-			commandKey("docker", "image", "inspect", "--format", "{{.Id}}", "sandtrap/http-api-fixture:0.1.0"): {Data: []byte(digest + "\n")},
-			commandKey("docker", "save", "sandtrap/http-api-fixture:0.1.0"):                                    {Data: []byte("archive")},
-		},
-	}
+	stubOCIDigest(t, digest)
+	r := &opexec.FakeRunner{}
 	var stdout strings.Builder
 	err := Prepare(context.Background(), PrepareOptions{
 		Runner: r, Root: root, EUID: 0, Stdout: &stdout, Stderr: io.Discard,
@@ -45,23 +68,26 @@ func TestPrepareBuildsImportsAndSetsDigestEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expected := []struct {
-		name string
-		args []string
-	}{
-		{name: "docker", args: []string{"info"}},
-		{name: "docker", args: []string{"build", "-t", "sandtrap/http-api-fixture:0.1.0", "."}},
-		{name: "docker", args: []string{"image", "inspect", "sandtrap/http-api-fixture:0.1.0"}},
-		{name: "docker", args: []string{"image", "inspect", "--format", "{{.Id}}", "sandtrap/http-api-fixture:0.1.0"}},
-		{name: "docker", args: []string{"save", "sandtrap/http-api-fixture:0.1.0"}},
-		{name: "k3s", args: []string{"ctr", "images", "import", "-"}},
-		{name: "kubectl", args: []string{"-n", "sandtrap-system", "set", "env", "deployment/sandtrap-controller", "SANDTRAP_CATALOG_DIGEST_http_api_fixture=" + digest}},
-		{name: "kubectl", args: []string{"-n", "sandtrap-system", "rollout", "status", "deployment/sandtrap-controller", "--timeout=2m"}},
+	if len(matching(r, "docker", "build", "-t", "sandtrap/http-api-fixture:0.1.0", ".")) != 1 {
+		t.Errorf("missing build; commands=%#v", r.Commands)
 	}
-	for _, want := range expected {
-		if len(matching(r, want.name, want.args...)) != 1 {
-			t.Errorf("missing %s %v; commands=%#v", want.name, want.args, r.Commands)
-		}
+	if len(matching(r, "docker", "image", "inspect", "sandtrap/http-api-fixture:0.1.0")) != 1 {
+		t.Errorf("missing inspect; commands=%#v", r.Commands)
+	}
+	saves := matchingPrefix(r, "docker", "save", "-o")
+	if len(saves) != 1 || len(saves[0].Args) != 4 || saves[0].Args[3] != "sandtrap/http-api-fixture:0.1.0" {
+		t.Errorf("missing docker save -o; commands=%#v", r.Commands)
+	}
+	imports := matchingPrefix(r, "k3s", "ctr", "images", "import")
+	if len(imports) != 1 || len(imports[0].Args) != 4 || imports[0].Args[3] == "-" {
+		t.Errorf("missing ctr import from archive path; commands=%#v", r.Commands)
+	}
+	tags := matchingPrefix(r, "k3s", "ctr", "images", "tag")
+	if len(tags) != 1 || len(tags[0].Args) != 5 || !strings.HasSuffix(tags[0].Args[4], "@"+digest) {
+		t.Errorf("missing ctr digest tag; commands=%#v", r.Commands)
+	}
+	if len(matching(r, "kubectl", "-n", "sandtrap-system", "set", "env", "deployment/sandtrap-controller", "SANDTRAP_CATALOG_DIGEST_http_api_fixture="+digest)) != 1 {
+		t.Errorf("missing digest env; commands=%#v", r.Commands)
 	}
 	if !strings.Contains(stdout.String(), "export SANDTRAP_CATALOG_DIGEST_http_api_fixture="+digest) {
 		t.Fatalf("stdout missing export: %s", stdout.String())
@@ -73,11 +99,12 @@ func TestPrepareRejectsMalformedDigest(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, "fixtures", "http-api"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	r := &opexec.FakeRunner{
-		Outputs: map[string]opexec.OutputResult{
-			commandKey("docker", "image", "inspect", "--format", "{{.Id}}", "sandtrap/http-api-fixture:0.1.0"): {Data: []byte("not-a-digest\n")},
-		},
+	previous := readOCIDigest
+	readOCIDigest = func(string) (string, error) {
+		return "", errors.New(`fixture image digest "not-a-digest" is not sha256:<64-hex>`)
 	}
+	t.Cleanup(func() { readOCIDigest = previous })
+	r := &opexec.FakeRunner{}
 	err := Prepare(context.Background(), PrepareOptions{
 		Runner: r, Root: root, SkipImport: true, SkipControllerEnv: true, EUID: 0,
 		Stdout: io.Discard, Stderr: io.Discard,
@@ -93,11 +120,8 @@ func TestPrepareSkipBuildImportAndControllerEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	digest := "sha256:" + strings.Repeat("f", 64)
-	r := &opexec.FakeRunner{
-		Outputs: map[string]opexec.OutputResult{
-			commandKey("docker", "image", "inspect", "--format", "{{.Id}}", "sandtrap/http-api-fixture:0.2.0"): {Data: []byte(digest + "\n")},
-		},
-	}
+	stubOCIDigest(t, digest)
+	r := &opexec.FakeRunner{}
 	err := Prepare(context.Background(), PrepareOptions{
 		Runner: r, Root: root, Tag: "0.2.0", SkipBuild: true, SkipImport: true, SkipControllerEnv: true, EUID: 0,
 		Stdout: io.Discard, Stderr: io.Discard,
@@ -110,12 +134,20 @@ func TestPrepareSkipBuildImportAndControllerEnv(t *testing.T) {
 		args []string
 	}{
 		{name: "docker", args: []string{"build", "-t", "sandtrap/http-api-fixture:0.2.0", "."}},
-		{name: "docker", args: []string{"save", "sandtrap/http-api-fixture:0.2.0"}},
-		{name: "k3s", args: []string{"ctr", "images", "import", "-"}},
+		{name: "k3s", args: []string{"ctr", "images", "import"}},
 	} {
+		if banned.name == "k3s" {
+			if len(matchingPrefix(r, banned.name, banned.args...)) != 0 {
+				t.Errorf("unexpected %#v %#v", banned.name, banned.args)
+			}
+			continue
+		}
 		if len(matching(r, banned.name, banned.args...)) != 0 {
 			t.Errorf("unexpected %#v %#v", banned.name, banned.args)
 		}
+	}
+	if len(matchingPrefix(r, "docker", "save", "-o")) != 1 {
+		t.Errorf("expected digest save even when skipping import; commands=%#v", r.Commands)
 	}
 }
 
@@ -165,11 +197,8 @@ func TestPrepareResolvesRepoRootWhenRootEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 	digest := "sha256:" + strings.Repeat("a", 64)
-	r := &opexec.FakeRunner{
-		Outputs: map[string]opexec.OutputResult{
-			commandKey("docker", "image", "inspect", "--format", "{{.Id}}", "sandtrap/http-api-fixture:0.1.0"): {Data: []byte(digest + "\n")},
-		},
-	}
+	stubOCIDigest(t, digest)
+	r := &opexec.FakeRunner{}
 	err = Prepare(context.Background(), PrepareOptions{
 		Runner: r, SkipBuild: true, SkipImport: true, SkipControllerEnv: true, EUID: 0,
 		Stdout: io.Discard, Stderr: io.Discard,
@@ -195,12 +224,8 @@ func TestPrepareDependencyEmulatorKind(t *testing.T) {
 		t.Fatal(err)
 	}
 	digest := "sha256:" + strings.Repeat("b", 64)
-	r := &opexec.FakeRunner{
-		Outputs: map[string]opexec.OutputResult{
-			commandKey("docker", "image", "inspect", "--format", "{{.Id}}", "sandtrap/dependency-emulator:0.1.0"): {Data: []byte(digest + "\n")},
-			commandKey("docker", "save", "sandtrap/dependency-emulator:0.1.0"):                                    {Data: []byte("archive")},
-		},
-	}
+	stubOCIDigest(t, digest)
+	r := &opexec.FakeRunner{}
 	var stdout strings.Builder
 	err := Prepare(context.Background(), PrepareOptions{
 		Runner: r, Root: root, Kind: "dependency_emulator", EUID: 0, Stdout: &stdout, Stderr: io.Discard,

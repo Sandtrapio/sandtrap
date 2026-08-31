@@ -217,17 +217,22 @@ Inspect sync health with `kubectl -n argocd get applications`.
 
 ### Phase 3 fixture host gate
 
-On the Ubuntu host (requires Docker + K3s), prepare the catalog fixture image,
-import it, and set `SANDTRAP_CATALOG_DIGEST_http_api_fixture` on the controller:
+On the Ubuntu host (requires Docker + K3s), prepare the catalog fixture image and
+import it. The published `fixtures/http-api/catalog.json` records an immutable
+OCI manifest digest so admission uses `sandtrap/http-api-fixture@sha256:…`
+(never a mutable tag). `fixture prepare` still imports into K3s and can set
+`SANDTRAP_CATALOG_DIGEST_http_api_fixture` when you rebuild the fixture before
+republishing the controller image:
 
 ```bash
 go run ./cmd/sandtrap-ops image publish
 go run ./cmd/sandtrap-ops fixture prepare
 ```
 
-`sandtrap-ops fixture prepare` builds `sandtrap/http-api-fixture:0.1.0`, prints
-`export SANDTRAP_CATALOG_DIGEST_http_api_fixture=sha256:…`, imports into K3s,
-and runs `kubectl set env` on the controller Deployment. Then prove
+`sandtrap-ops fixture prepare` builds `sandtrap/http-api-fixture:0.1.0`, records
+the OCI manifest digest from the `docker save` archive (the digest containerd
+indexes after import—not Docker's local image ID), imports into K3s, and runs
+`kubectl set env` on the controller Deployment. Then prove
 provision → telemetry → teardown:
 
 ```bash
@@ -269,10 +274,10 @@ Create/inspect/destroy print JSON `SandboxView` payloads. List prints a table by
 
 ### CLI catalog resource provision
 
-Admits a finite catalog kind into a running sandbox. Requires an immutable image digest on the catalog entry (set `image.digest` in `fixtures/*/catalog.json`, or override with `SANDTRAP_CATALOG_DIGEST_<kind>=sha256:…` on the controller). Teardown is sandbox destroy / idle expiry (namespace delete).
+Admits a finite catalog kind into a running sandbox. Requires an immutable image digest on the catalog entry (`image.digest` in `fixtures/*/catalog.json` is the OCI manifest digest; optional override `SANDTRAP_CATALOG_DIGEST_<kind>=sha256:…` on the controller). Admission applies `repository@sha256:…` only—never a mutable tag. Teardown is sandbox destroy / idle expiry (namespace delete).
 
 ```bash
-# After importing a digest-tagged fixture image into K3s and setting the controller digest override:
+# After importing the digest-tagged fixture image into K3s (see fixture prepare):
 go run ./cmd/sandtrap resource create \
   --sandbox sbx-example \
   --kind http_api_fixture \
@@ -580,7 +585,7 @@ defaults.
 | `postgres.RestoreDrill(ctx, RestoreDrillOptions)` | Runs an isolated restore Job, validates `RESTORE_EVIDENCE`, and writes sanitized Markdown evidence under `docs/operations/postgres-restore-drills` by default. |
 | `image.Publish(ctx, PublishOptions)` | Builds the controller image, pushes to GHCR, updates Helm values, and refreshes the ArgoCD `sandtrap-controller` Application; supports `SkipBuild`, `SkipPush`, `SkipBump`, and `SkipSync`. |
 | `image.Import(ctx, ImportOptions)` | Deprecated alias for `Publish` with `SkipSync` mapped from `SkipDeploy`. |
-| `fixture.Prepare(ctx, PrepareOptions)` | Builds a known catalog fixture (`http_api_fixture` or `dependency_emulator`), records `sha256` digest, imports into K3s, sets `SANDTRAP_CATALOG_DIGEST_<kind>` on the controller, and prints host-gate next steps. |
+| `fixture.Prepare(ctx, PrepareOptions)` | Builds a known catalog fixture (`http_api_fixture` or `dependency_emulator`), records the OCI manifest digest from `docker save` (containerd-compatible), imports into K3s, sets `SANDTRAP_CATALOG_DIGEST_<kind>` on the controller, and prints host-gate next steps. |
 | `bootstrap.Run(ctx, Options)` | Performs the full Ubuntu 24.04 control-plane bootstrap; requires `BackupConfirmed`, returns `bootstrap.ErrCancelled` when the prompt is declined, publishes the controller image to GHCR, and applies ArgoCD Applications unless `SkipArgoCDApps` is set. |
 | `image.SelectDocker(ctx, runner, desktopPath)` | Selects a reachable native Docker CLI, falling back to the supplied Docker Desktop path. |
 | `argocd.EnsureRepositorySecret(ctx, ApplyRootOptions)` | Creates or updates the Argo CD git repository Secret (`sandtrap-repository`) for `https://github.com/stbulmer/sandtrap.git` using `gh auth token`, `GITHUB_TOKEN`/`GHCR_TOKEN`, or `--ghcr-token-file`. |

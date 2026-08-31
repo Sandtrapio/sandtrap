@@ -347,10 +347,13 @@ go run ./cmd/sandtrap telemetry query --sandbox sbx-fixture-gate --signal traces
 go run ./cmd/sandtrap sandbox destroy --id sbx-fixture-gate --idempotency-key destroy-fixture-gate-1
 ```
 
-`fixture prepare` builds and imports `sandtrap/http-api-fixture:0.1.0`, prints
-`export SANDTRAP_CATALOG_DIGEST_http_api_fixture=sha256:…`, and sets that env on
-the controller Deployment so admission can rewrite the image to
-`repository@sha256:…`. Destroy / idle expiry tears down the namespace-owned
+`fixture prepare` builds and imports `sandtrap/http-api-fixture:0.1.0`, records
+the OCI manifest digest from the docker-save archive (matching what K3s
+containerd indexes), prints
+`export SANDTRAP_CATALOG_DIGEST_http_api_fixture=sha256:…`, and can set that env on
+the controller Deployment. The checked-in `fixtures/http-api/catalog.json` already
+pins that digest so a republished controller admits
+`repository@sha256:…` without a mutable tag. Destroy / idle expiry tears down the namespace-owned
 Deployment and Service with the sandbox.
 
 After this gate passes, the drafted second fixture can be prepared the same way:

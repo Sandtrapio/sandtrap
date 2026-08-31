@@ -6,7 +6,7 @@
   "image": {
     "repository": "sandtrap/http-api-fixture",
     "tag": "0.1.0",
-    "digest": ""
+    "digest": "sha256:2e7bba14ada24525dcc55556ceec16eb3a5c9095f8999a4f7d5123db7c6299d4"
   },
   "manifests": {
     "path": "fixtures/http-api/k8s"

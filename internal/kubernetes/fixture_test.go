@@ -53,6 +53,11 @@ func TestEnsureCatalogWorkloadAppliesDigestPinnedFixture(t *testing.T) {
 	if container["imagePullPolicy"] != "IfNotPresent" {
 		t.Fatalf("imagePullPolicy = %v", container["imagePullPolicy"])
 	}
+	podSpec := deployment["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+	sec := podSpec["securityContext"].(map[string]any)
+	if sec["runAsUser"] != 65532 && sec["runAsUser"] != float64(65532) {
+		t.Fatalf("runAsUser = %v, want 65532", sec["runAsUser"])
+	}
 	if _, ok := resources["Service"]; !ok {
 		t.Fatal("service was not applied")
 	}
@@ -119,5 +124,24 @@ func TestEnsureCatalogWorkloadRejectsUnknownKind(t *testing.T) {
 	)
 	if err == nil || !strings.Contains(err.Error(), "no Kubernetes provisioner") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestValidateAdmittedImageRejectsTagOnlyAcceptsDigest(t *testing.T) {
+	t.Parallel()
+	for _, tagOnly := range []string{
+		"sandtrap/http-api-fixture:0.1.0",
+		"sandtrap/http-api-fixture",
+		"sandtrap/http-api-fixture@0.1.0",
+		"sandtrap/http-api-fixture@sha256:deadbeef",
+	} {
+		if err := validateAdmittedImage(tagOnly); err == nil {
+			t.Fatalf("validateAdmittedImage(%q) succeeded, want rejection", tagOnly)
+		}
+	}
+	digest := "sha256:" + strings.Repeat("ab", 32)
+	ref := "sandtrap/http-api-fixture@" + digest
+	if err := validateAdmittedImage(ref); err != nil {
+		t.Fatalf("validateAdmittedImage(%q) error = %v", ref, err)
 	}
 }

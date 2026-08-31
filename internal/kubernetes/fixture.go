@@ -136,7 +136,11 @@ func fixtureDeployment(namespace string, sandbox lifecycle.Sandbox, entry catalo
 				"spec": map[string]any{
 					"serviceAccountName":           "sandbox-workload",
 					"automountServiceAccountToken": false,
-					"securityContext":              map[string]any{"runAsNonRoot": true, "seccompProfile": map[string]any{"type": "RuntimeDefault"}},
+					"securityContext": map[string]any{
+						"runAsNonRoot": true,
+						"runAsUser":    65532,
+						"seccompProfile": map[string]any{"type": "RuntimeDefault"},
+					},
 					"containers": []any{
 						map[string]any{
 							"name":            spec.containerName,
