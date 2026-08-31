@@ -116,14 +116,31 @@ func TestApplyRootAppliesManifestAndWaits(t *testing.T) {
 	if !strings.Contains(stdout.String(), "Applying ArgoCD root Application.") {
 		t.Fatalf("stdout = %q", stdout.String())
 	}
+	if !strings.Contains(stdout.String(), "Removing orphaned observability resources") {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
 	applied := false
+	orphanDeletes := 0
+	refreshes := 0
 	for _, cmd := range runner.Commands {
 		if cmd.Name == "kubectl" && len(cmd.Args) >= 2 && cmd.Args[0] == "apply" && cmd.Args[1] == "-f" {
 			applied = true
 		}
+		if cmd.Name == "kubectl" && len(cmd.Args) >= 3 && cmd.Args[0] == "-n" && cmd.Args[1] == platformNS && cmd.Args[2] == "delete" {
+			orphanDeletes++
+		}
+		if cmd.Name == "kubectl" && len(cmd.Args) >= 4 && cmd.Args[2] == "patch" && cmd.Args[3] == "application" {
+			refreshes++
+		}
 	}
 	if !applied {
 		t.Fatalf("commands = %#v", runner.Commands)
+	}
+	if orphanDeletes != len(observabilityOrphans) {
+		t.Fatalf("orphanDeletes = %d, want %d; commands = %#v", orphanDeletes, len(observabilityOrphans), runner.Commands)
+	}
+	if refreshes != len(requiredApps) {
+		t.Fatalf("refreshes = %d, want %d", refreshes, len(requiredApps))
 	}
 }
 

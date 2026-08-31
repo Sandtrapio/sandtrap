@@ -29,6 +29,22 @@ var requiredApps = []string{
 	"postgres-backup",
 }
 
+type orphanResource struct {
+	kind string
+	name string
+}
+
+// observabilityOrphans lists resources disabled in infra/values but left behind
+// when Argo CD sync policy keeps prune disabled.
+var observabilityOrphans = []orphanResource{
+	{kind: "daemonset", name: "prometheus-prometheus-node-exporter"},
+	{kind: "deployment", name: "prometheus-kube-state-metrics"},
+	{kind: "deployment", name: "prometheus-prometheus-pushgateway"},
+	{kind: "daemonset", name: "loki-canary"},
+	{kind: "statefulset", name: "loki-chunks-cache"},
+	{kind: "statefulset", name: "loki-results-cache"},
+}
+
 // ApplyRootOptions configures ApplyRoot and WaitForApps.
 type ApplyRootOptions struct {
 	Runner  opexec.Runner
@@ -57,6 +73,12 @@ func ApplyRoot(ctx context.Context, opts ApplyRootOptions) error {
 		Stdout: stdout, Stderr: stderr,
 	}); err != nil {
 		return fmt.Errorf("apply ArgoCD root Application: %w", err)
+	}
+	if err := pruneObservabilityOrphans(ctx, runner, root, stdout, stderr); err != nil {
+		return err
+	}
+	if err := refreshRequiredApplications(ctx, runner, stdout, stderr); err != nil {
+		return err
 	}
 	return WaitForApps(ctx, ApplyRootOptions{
 		Runner: runner, Root: root, Timeout: timeout, Stdout: stdout, Stderr: stderr,
@@ -101,22 +123,11 @@ func WaitForApps(ctx context.Context, opts ApplyRootOptions) error {
 
 // SyncApplication triggers a hard refresh on one Application and waits for health.
 func SyncApplication(ctx context.Context, opts ApplyRootOptions, name string) error {
-	runner, _, stdout, stderr, timeout, err := normalize(opts)
+	runner, _, _, stderr, timeout, err := normalize(opts)
 	if err != nil {
 		return err
 	}
-	patch := fmt.Sprintf(
-		`{"metadata":{"annotations":{"argocd.argoproj.io/refresh":"%s"}}}`,
-		"hard",
-	)
-	if err := runner.Run(ctx, opexec.Spec{
-		Name: "kubectl",
-		Args: []string{
-			"-n", namespace, "patch", "application", name,
-			"--type", "merge", "-p", patch,
-		},
-		Stdout: stdout, Stderr: stderr,
-	}); err != nil {
+	if err := hardRefreshApplication(ctx, runner, name, stderr); err != nil {
 		return fmt.Errorf("refresh ArgoCD application %s: %w", name, err)
 	}
 	deadline := time.Now().Add(timeout)
@@ -135,6 +146,44 @@ func SyncApplication(ctx context.Context, opts ApplyRootOptions, name string) er
 		}
 	}
 	return fmt.Errorf("timed out waiting for ArgoCD application %s", name)
+}
+
+func pruneObservabilityOrphans(ctx context.Context, runner opexec.Runner, root string, stdout, stderr io.Writer) error {
+	fmt.Fprintln(stdout, "Removing orphaned observability resources left by disabled chart subcharts.")
+	for _, orphan := range observabilityOrphans {
+		if err := runner.Run(ctx, opexec.Spec{
+			Name: "kubectl",
+			Args: []string{
+				"-n", platformNS, "delete", orphan.kind, orphan.name, "--ignore-not-found",
+			},
+			Dir: root, Stdout: stdout, Stderr: stderr,
+		}); err != nil {
+			return fmt.Errorf("delete orphan %s %s: %w", orphan.kind, orphan.name, err)
+		}
+	}
+	return nil
+}
+
+func refreshRequiredApplications(ctx context.Context, runner opexec.Runner, stdout, stderr io.Writer) error {
+	fmt.Fprintln(stdout, "Refreshing ArgoCD Applications after observability cleanup.")
+	for _, app := range requiredApps {
+		if err := hardRefreshApplication(ctx, runner, app, stderr); err != nil {
+			return fmt.Errorf("refresh ArgoCD application %s: %w", app, err)
+		}
+	}
+	return nil
+}
+
+func hardRefreshApplication(ctx context.Context, runner opexec.Runner, name string, stderr io.Writer) error {
+	patch := `{"metadata":{"annotations":{"argocd.argoproj.io/refresh":"hard"}}}`
+	return runner.Run(ctx, opexec.Spec{
+		Name: "kubectl",
+		Args: []string{
+			"-n", namespace, "patch", "application", name,
+			"--type", "merge", "-p", patch,
+		},
+		Stderr: stderr,
+	})
 }
 
 func waitForServer(ctx context.Context, runner opexec.Runner, root string, timeout time.Duration, stderr io.Writer) error {
