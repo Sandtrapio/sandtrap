@@ -68,6 +68,7 @@ type Options struct {
 	SkipController  bool
 	SkipArgoCDApps  bool
 	GroupRefreshed  bool
+	GHCRTokenFile   string
 
 	Stdin  io.Reader
 	Stdout io.Writer
@@ -362,12 +363,14 @@ func (w *workflow) run(ctx context.Context) error {
 		return err
 	}
 	if err := w.opts.EnsureGHCRSecret(ctx, ghcr.EnsurePullSecretOptions{
-		Runner: w.runner, Namespace: namespace, Stdout: w.stdout, Stderr: w.stderr,
+		Runner: w.runner, Namespace: namespace, TokenFile: w.opts.GHCRTokenFile,
+		Stdout: w.stdout, Stderr: w.stderr,
 	}); err != nil {
 		return fmt.Errorf("ensure GHCR pull Secret: %w", err)
 	}
 	if err := w.opts.Publish(ctx, opsimage.PublishOptions{
 		Runner: w.runner, Root: w.root, Namespace: namespace,
+		RegistryTokenFile: w.opts.GHCRTokenFile,
 		SkipSync: true, SkipBump: true, Stdout: w.stdout, Stderr: w.stderr,
 	}); err != nil {
 		return fmt.Errorf("publish controller image: %w", err)

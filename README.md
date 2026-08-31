@@ -84,7 +84,9 @@ Do this on the **dedicated Ubuntu 24.04 host** (or a disposable Ubuntu environme
    sudo go run ./cmd/sandtrap-ops host ensure-wsl-docker-mount
    ```
 
-3. **Bootstrap the control plane** — requires an existing host backup covering `/var/lib/rancher/k3s` and explicit confirmation:
+3. **Bootstrap the control plane** — from the repository root, with an existing
+   host backup covering `/var/lib/rancher/k3s`, [GHCR credentials](#ghcr-credentials)
+   available in the environment, and explicit confirmation:
 
    ```bash
    go run ./cmd/sandtrap-ops bootstrap --backup-confirmed
@@ -93,8 +95,14 @@ Do this on the **dedicated Ubuntu 24.04 host** (or a disposable Ubuntu environme
    Bootstrap validates Ubuntu 24.04 and required tools, installs K3s when
    needed, applies the OpenTofu foundation, creates or validates database role
    Secrets, runs the role contract, migrations, privilege verification, and a
-   proof backup, then deploys the controller. Declining the interactive prompt
-   prints `Cancelled.` and exits successfully without applying changes.
+   proof backup, publishes the controller image to GHCR, applies ArgoCD
+   Applications, and waits for the control plane to become healthy. Declining
+   the interactive prompt prints `Cancelled.` and exits successfully without
+   applying changes.
+
+   This step assumes the checkout on disk is the revision you intend to run.
+   Update the working tree separately before bootstrap when you need a newer
+   release (for example `git fetch origin` and `git checkout <ref>`).
 
 | Flag | Effect |
 | --- | --- |
@@ -102,6 +110,7 @@ Do this on the **dedicated Ubuntu 24.04 host** (or a disposable Ubuntu environme
 | `--yes` | Reviewed non-interactive apply |
 | `--skip-controller` | Skip the final ArgoCD controller sync (use with `--skip-argocd-apps` for database-only prep) |
 | `--skip-argocd-apps` | Skip applying ArgoCD control-plane Applications |
+| `--ghcr-token-file` | Path to GHCR token file (default: `~/.config/sandtrap/ghcr.token` when present) |
 
 Existing role Secrets are reused after username validation, so reruns do not rotate credentials.
 
@@ -136,17 +145,53 @@ objects, ledger checksums, foreign keys/indexes, and the controller privilege
 contract, then records sanitized Markdown evidence. Evidence defaults to
 `docs/operations/postgres-restore-drills/`; no live database data is changed.
 
-### Publish the controller image to GHCR
+### GHCR credentials
 
-After controller or status-probe changes, build, push, and sync through ArgoCD:
+Bootstrap and `image publish` need permission to push the controller image to
+GHCR and to create the in-cluster `ghcr-pull` imagePullSecret. Credentials are
+**never** committed to the repository and are **not** hard-coded into manifests
+or Helm values.
+
+**Recommended: host token file.** Store a fine-grained PAT (scoped to
+`read:packages` and `write:packages`) in a private file on the Ubuntu host:
 
 ```bash
-export GITHUB_TOKEN=...   # or GHCR_TOKEN
+mkdir -p ~/.config/sandtrap
+chmod 700 ~/.config/sandtrap
+printf '%s' 'ghp_your_token_here' > ~/.config/sandtrap/ghcr.token
+chmod 600 ~/.config/sandtrap/ghcr.token
+```
+
+`sandtrap-ops` reads that file automatically when you run bootstrap or
+`image publish`. The file must be owner-readable only (`chmod 600`); bootstrap
+refuses looser permissions. Override the path with `--ghcr-token-file` or
+`SANDTRAP_GHCR_TOKEN_FILE`.
+
+Fallbacks when the default file is absent:
+
+| Approach | Notes |
+| --- | --- |
+| `GHCR_TOKEN` env var | Session-scoped export for automation |
+| `gh auth token` | `export GHCR_TOKEN="$(gh auth token)"` when GitHub CLI is already authenticated |
+
+The token is used only by the running `sandtrap-ops` process. Bootstrap stores
+it in the Kubernetes `ghcr-pull` Secret so nodes can pull the controller image;
+`sandtrap-ops` does not copy it into the repository checkout.
+
+Optional username override: `GITHUB_USER` or `GITHUB_ACTOR` (defaults to
+`stbulmer`).
+
+### Publish the controller image to GHCR
+
+After controller or status-probe changes, with [GHCR credentials](#ghcr-credentials)
+in place, build, push, and sync through ArgoCD:
+
+```bash
 go run ./cmd/sandtrap-ops image publish
 ```
 
 `sandtrap-ops image publish [--tag <tag>] [--repository <name>] [--namespace <name>]
-[--timeout <duration>] [--skip-build] [--skip-push] [--skip-bump] [--skip-sync]` builds
+[--timeout <duration>] [--ghcr-token-file <path>] [--skip-build] [--skip-push] [--skip-bump] [--skip-sync]` builds
 the controller image, pushes it to GHCR, updates
 `deploy/charts/sandtrap-controller/values.yaml`, and refreshes the ArgoCD
 `sandtrap-controller` Application. Commit and push the values change so git
@@ -507,7 +552,8 @@ Image, migration, privilege, backup, and restore commands preserve
 `--namespace` and `--timeout`; image and relevant PostgreSQL commands accept
 `--image`. Migration requires `--runner-id`. Image import also accepts
 `--skip-build` and `--skip-sync`; restore accepts `--evidence-dir`; bootstrap
-accepts `--backup-confirmed`, `--yes`, `--skip-controller`, and `--skip-argocd-apps`. Prefer
+accepts `--backup-confirmed`, `--yes`, `--skip-controller`, `--skip-argocd-apps`, and
+`--ghcr-token-file`. Image publish also accepts `--ghcr-token-file`. Prefer
 `go run ./cmd/sandtrap-ops …` everywhere (ADR 0003 Phase 6 retired the Bash
 shims). Do not add new Bash maintainer logic. Host **contract verification**
 (bootstrap drill, checksum/privilege/backup Jobs, Phase 2/3 gates) is still

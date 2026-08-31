@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/sandtrap/platform/internal/ops/argocd"
+	"github.com/sandtrap/platform/internal/ops/ghcr"
 	"github.com/sandtrap/platform/internal/ops/opexec"
 	"github.com/sandtrap/platform/internal/ops/validate"
 )
@@ -26,6 +27,7 @@ type PublishOptions struct {
 	SkipBump          bool
 	SkipSync          bool
 	RegistryToken     string
+	RegistryTokenFile string
 	RegistryUsername  string
 	DockerDesktopPath string
 	Stdout            io.Writer
@@ -106,15 +108,11 @@ func Publish(ctx context.Context, opts PublishOptions) error {
 	}
 
 	if !opts.SkipPush {
-		token := opts.RegistryToken
-		if token == "" {
-			token = os.Getenv("GHCR_TOKEN")
-		}
-		if token == "" {
-			token = os.Getenv("GITHUB_TOKEN")
-		}
-		if token == "" {
-			return fmt.Errorf("GHCR_TOKEN or GITHUB_TOKEN is required to push %s", image)
+		token, err := ghcr.ResolveToken(ghcr.TokenResolveOptions{
+			Token: opts.RegistryToken, TokenFile: opts.RegistryTokenFile,
+		})
+		if err != nil {
+			return err
 		}
 		username := opts.RegistryUsername
 		if username == "" {

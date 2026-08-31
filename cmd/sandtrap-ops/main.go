@@ -30,13 +30,13 @@ Usage:
   sandtrap-ops host ensure-wsl-docker-mount
   sandtrap-ops secrets gen-password [length]
   sandtrap-ops image import [--image <reference>] [--namespace <name>] [--timeout <duration>] [--skip-build] [--skip-deploy]
-  sandtrap-ops image publish [--tag <tag>] [--repository <name>] [--namespace <name>] [--timeout <duration>] [--skip-build] [--skip-push] [--skip-bump] [--skip-sync]
+  sandtrap-ops image publish [--tag <tag>] [--repository <name>] [--namespace <name>] [--timeout <duration>] [--ghcr-token-file <path>] [--skip-build] [--skip-push] [--skip-bump] [--skip-sync]
   sandtrap-ops fixture prepare [--kind http_api_fixture|dependency_emulator] [--tag 0.1.0] [--namespace <name>] [--timeout <duration>] [--skip-build] [--skip-import] [--skip-controller-env]
   sandtrap-ops postgres migrate --runner-id <sha256:image-id> [--image <reference>] [--namespace <name>] [--timeout <duration>]
   sandtrap-ops postgres verify-privileges [--image <reference>] [--namespace <name>] [--timeout <duration>]
   sandtrap-ops postgres backup [--namespace <name>] [--timeout <duration>]
   sandtrap-ops postgres restore-drill [--namespace <name>] [--timeout <duration>] [--evidence-dir <path>]
-  sandtrap-ops bootstrap [--backup-confirmed] [--yes] [--skip-controller] [--skip-argocd-apps]
+  sandtrap-ops bootstrap [--backup-confirmed] [--yes] [--skip-controller] [--skip-argocd-apps] [--ghcr-token-file <path>]
 
 Exit codes: 0 success, 1 operation failure, 2 invalid arguments.`
 
@@ -55,14 +55,15 @@ type imageImportOptions struct {
 }
 
 type imagePublishOptions struct {
-	Repository string
-	Tag        string
-	Namespace  string
-	Timeout    string
-	SkipBuild  bool
-	SkipPush   bool
-	SkipBump   bool
-	SkipSync   bool
+	Repository      string
+	Tag             string
+	Namespace       string
+	Timeout         string
+	GHCRTokenFile   string
+	SkipBuild       bool
+	SkipPush        bool
+	SkipBump        bool
+	SkipSync        bool
 }
 
 type fixturePrepareOptions struct {
@@ -104,6 +105,7 @@ type bootstrapOptions struct {
 	AssumeYes       bool
 	SkipController  bool
 	SkipArgoCDApps  bool
+	GHCRTokenFile   string
 	OriginalArgs    []string
 }
 
@@ -189,7 +191,8 @@ func liveDependencies(stdout, stderr io.Writer) dependencies {
 			return opsimage.Publish(ctx, opsimage.PublishOptions{
 				Runner: runner, Root: root, Stdout: stdout, Stderr: stderr,
 				Repository: opts.Repository, Tag: opts.Tag, Namespace: opts.Namespace,
-				Timeout: opts.Timeout, SkipBuild: opts.SkipBuild, SkipPush: opts.SkipPush,
+				Timeout: opts.Timeout, RegistryTokenFile: opts.GHCRTokenFile,
+				SkipBuild: opts.SkipBuild, SkipPush: opts.SkipPush,
 				SkipBump: opts.SkipBump, SkipSync: opts.SkipSync,
 			})
 		},
@@ -233,7 +236,7 @@ func liveDependencies(stdout, stderr io.Writer) dependencies {
 				OriginalArgs:    opts.OriginalArgs,
 				BackupConfirmed: opts.BackupConfirmed,
 				AssumeYes:       opts.AssumeYes, SkipController: opts.SkipController,
-				SkipArgoCDApps:  opts.SkipArgoCDApps,
+				SkipArgoCDApps: opts.SkipArgoCDApps, GHCRTokenFile: opts.GHCRTokenFile,
 				GroupRefreshed: os.Getenv("SANDTRAP_K3S_GROUP_REFRESHED") == "1",
 				Stdin:          os.Stdin, Stdout: stdout, Stderr: stderr,
 			})
@@ -381,6 +384,7 @@ func runImagePublish(args []string, deps dependencies) int {
 	skipPush := flags.Bool("skip-push", false, "skip docker push")
 	skipBump := flags.Bool("skip-bump", false, "skip updating Helm values")
 	skipSync := flags.Bool("skip-sync", false, "skip ArgoCD sync")
+	ghcrTokenFile := flags.String("ghcr-token-file", "", "path to a GHCR token file (default: ~/.config/sandtrap/ghcr.token when present)")
 	if code, done := parseFlags(flags, args); done {
 		return code
 	}
@@ -396,7 +400,8 @@ func runImagePublish(args []string, deps dependencies) int {
 	}
 	return operationResult("image publish", deps.imagePublish(deps.ctx, imagePublishOptions{
 		Repository: *repository, Tag: *tag, Namespace: *namespace, Timeout: *timeout,
-		SkipBuild: *skipBuild, SkipPush: *skipPush, SkipBump: *skipBump, SkipSync: *skipSync,
+		GHCRTokenFile: *ghcrTokenFile, SkipBuild: *skipBuild, SkipPush: *skipPush,
+		SkipBump: *skipBump, SkipSync: *skipSync,
 	}), deps)
 }
 
@@ -549,6 +554,7 @@ func runBootstrap(args []string, deps dependencies) int {
 	assumeYes := flags.Bool("yes", false, "apply without the final confirmation prompt")
 	skipController := flags.Bool("skip-controller", false, "deploy infrastructure and metadata only")
 	skipArgoCDApps := flags.Bool("skip-argocd-apps", false, "skip applying ArgoCD control-plane Applications")
+	ghcrTokenFile := flags.String("ghcr-token-file", "", "path to a GHCR token file (default: ~/.config/sandtrap/ghcr.token when present)")
 	if code, done := parseFlags(flags, args); done {
 		return code
 	}
@@ -560,6 +566,7 @@ func runBootstrap(args []string, deps dependencies) int {
 		AssumeYes:       *assumeYes,
 		SkipController:  *skipController,
 		SkipArgoCDApps:  *skipArgoCDApps,
+		GHCRTokenFile:   *ghcrTokenFile,
 		OriginalArgs:    originalArgs,
 	})
 	if errors.Is(err, opsbootstrap.ErrCancelled) {

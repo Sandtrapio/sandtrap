@@ -26,6 +26,7 @@ type EnsurePullSecretOptions struct {
 	Namespace string
 	Username  string
 	Token     string
+	TokenFile string
 	Stdout    io.Writer
 	Stderr    io.Writer
 }
@@ -40,15 +41,9 @@ func EnsurePullSecret(ctx context.Context, opts EnsurePullSecretOptions) error {
 	if ns == "" {
 		ns = platformNamespace
 	}
-	token := opts.Token
-	if token == "" {
-		token = os.Getenv("GHCR_TOKEN")
-	}
-	if token == "" {
-		token = os.Getenv("GITHUB_TOKEN")
-	}
-	if token == "" {
-		return fmt.Errorf("GHCR_TOKEN or GITHUB_TOKEN is required to create %s", secretName)
+	token, err := ResolveToken(TokenResolveOptions{Token: opts.Token, TokenFile: opts.TokenFile})
+	if err != nil {
+		return err
 	}
 	username := opts.Username
 	if username == "" {

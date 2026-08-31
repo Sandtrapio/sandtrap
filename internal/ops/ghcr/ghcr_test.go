@@ -16,7 +16,7 @@ func TestEnsurePullSecretRequiresToken(t *testing.T) {
 	err := EnsurePullSecret(context.Background(), EnsurePullSecretOptions{
 		Runner: &opexec.FakeRunner{},
 	})
-	if err == nil || !strings.Contains(err.Error(), "GHCR_TOKEN") {
+	if err == nil || !strings.Contains(err.Error(), "GHCR token is required") {
 		t.Fatalf("error = %v", err)
 	}
 }
