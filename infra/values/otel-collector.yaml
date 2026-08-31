@@ -12,12 +12,23 @@ extraEnvs:
     valueFrom:
       fieldRef:
         fieldPath: status.podIP
+  - name: PLATFORM_OTEL_BEARER_TOKEN
+    valueFrom:
+      secretKeyRef:
+        name: sandtrap-otel-platform-auth
+        key: token
 clusterRole:
   create: true
-config:
+  rules:
+    - apiGroups: [""]
+      resources: ["pods", "namespaces"]
+      verbs: ["get", "list", "watch"]
+alternateConfig:
   extensions:
     health_check:
       endpoint: ${env:MY_POD_IP}:13133
+    bearertokenauth/platform:
+      token: ${env:PLATFORM_OTEL_BEARER_TOKEN}
   receivers:
     otlp/sandbox:
       protocols:
@@ -29,8 +40,12 @@ config:
       protocols:
         grpc:
           endpoint: ${env:MY_POD_IP}:14317
+          auth:
+            authenticator: bearertokenauth/platform
         http:
           endpoint: ${env:MY_POD_IP}:14318
+          auth:
+            authenticator: bearertokenauth/platform
   processors:
     memory_limiter:
       check_interval: 1s
@@ -86,7 +101,7 @@ config:
       resource_to_telemetry_conversion:
         enabled: true
   service:
-    extensions: [health_check]
+    extensions: [health_check, bearertokenauth/platform]
     pipelines:
       traces/sandbox:
         receivers: [otlp/sandbox]
@@ -113,15 +128,33 @@ config:
         processors: [memory_limiter, transform/platform, batch]
         exporters: [otlphttp/loki]
 ports:
+  otlp:
+    enabled: false
+  otlp-http:
+    enabled: false
+  jaeger-compact:
+    enabled: false
+  jaeger-thrift:
+    enabled: false
+  jaeger-grpc:
+    enabled: false
+  zipkin:
+    enabled: false
   health-check:
     enabled: true
     containerPort: 13133
     servicePort: 13133
     protocol: TCP
-  otlp:
+  sandbox-grpc:
     enabled: true
-  otlp-http:
+    containerPort: 4317
+    servicePort: 4317
+    protocol: TCP
+  sandbox-http:
     enabled: true
+    containerPort: 4318
+    servicePort: 4318
+    protocol: TCP
   platform-grpc:
     enabled: true
     containerPort: 14317

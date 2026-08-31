@@ -16,6 +16,10 @@ alertmanager:
   enabled: false
 pushgateway:
   enabled: false
+kube-state-metrics:
+  enabled: false
+prometheus-node-exporter:
+  enabled: false
 serverFiles:
   alerting_rules.yml:
     groups:

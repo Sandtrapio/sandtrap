@@ -8,6 +8,15 @@ tempo:
 persistence:
   enabled: true
   size: 30Gi
+  storageClassName: local-path
+serviceAccount:
+  create: true
+  automountServiceAccountToken: false
+securityContext:
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  runAsNonRoot: true
 resources:
   requests:
     cpu: 250m

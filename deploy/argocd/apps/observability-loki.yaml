@@ -9,9 +9,9 @@ spec:
     server: https://kubernetes.default.svc
     namespace: sandtrap-system
   sources:
-    - repoURL: https://grafana.github.io/helm-charts
+    - repoURL: https://grafana-community.github.io/helm-charts
       chart: loki
-      targetRevision: 6.24.0
+      targetRevision: 18.9.0
       helm:
         releaseName: loki
         valueFiles:
