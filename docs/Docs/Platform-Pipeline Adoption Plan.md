@@ -34,7 +34,7 @@ These supersede soft suggestions in the first draft of the review where they con
 
 ---
 
-## Target shape (v1 adoption — still deferred until PP `v1` exists)
+## Target shape (v1 adoption — pin `@v1`)
 
 ```text
 sandtrap/.github/workflows/
@@ -59,8 +59,10 @@ jobs:
     uses: stbulmer/platform-pipeline/.github/workflows/security.yml@v1
     with:
       language: go
+      enable-sast: false
       enable-iac: true
       iac-directory: "infra"
+      fail-on-findings: false
 ```
 
 Extension contract: shared checks come from PP stable names (`ci / build`, `security / …`); Sandtrap-required domain checks keep today’s job IDs so stacked PRs and future rulesets do not break.
@@ -78,19 +80,19 @@ Track these as follow-up issues/PRs. Do not block the review doc on implementati
 **Repo:** `stbulmer/platform-pipeline`  
 **Why:** Sandtrap (and other consumers) cannot adopt without a pin; `@main` is forbidden for production callers.
 
-- [ ] Merge Layer-2 reusable workflows ([PR #1](https://github.com/stbulmer/platform-pipeline/pull/1) + Go 1.24 default bump)
-- [ ] Tag annotated `v1.0.0` and float major tag `v1` per upstream `docs/VERSIONING.md`
-- [ ] Confirm private Actions access for `sandtrap` (and other consumers)
-- [ ] Record the pin string Sandtrap will use (`@v1` or `@v1.0.0`)
+- [x] Merge Layer-2 reusable workflows ([PR #1](https://github.com/stbulmer/platform-pipeline/pull/1) + Go 1.24 default bump)
+- [x] Tag annotated `v1.0.0` and float major tag `v1` per upstream `docs/VERSIONING.md`
+- [x] Confirm private Actions access for `sandtrap` (and other consumers)
+- [x] Record the pin string Sandtrap will use: `stbulmer/platform-pipeline/.github/workflows/*.yml@v1`
 
 ### B2 — Sandtrap: thin-caller adoption PR
 
 **Repo:** `stbulmer/sandtrap`  
 **Depends on:** B1
 
-- [ ] Add `.github/workflows/pipeline.yml` per the sketch above (`go-version: "1.24.x"`, `enable-lint: false`, `enable-unit-test: false`)
-- [ ] Leave `.github/workflows/test.yml` job IDs unchanged
-- [ ] Soft-land security if needed (`fail-on-findings: false` until baselines exist)
+- [x] Add `.github/workflows/pipeline.yml` per the sketch above (`go-version: "1.24.x"`, `enable-lint: false`, `enable-unit-test: false`, pin `@v1`)
+- [x] Leave `.github/workflows/test.yml` job IDs unchanged
+- [x] Soft-land security if needed (`fail-on-findings: false` until baselines exist; `enable-sast: false`)
 - [ ] Do **not** expand branch-protection required checks until green
 - [ ] Update PR template / coordination doc only when checks become required
 
@@ -104,17 +106,9 @@ Track these as follow-up issues/PRs. Do not block the review doc on implementati
 - [ ] Flip caller to `enable-lint: true`
 - [ ] After sustained green, add `ci / lint` to required checks + docs
 
-### B4 — Sandtrap: enable Dependabot (version bumps)
+### B4 — Sandtrap: Dependabot (dropped)
 
-**Repo:** `stbulmer/sandtrap`  
-**Why:** Easy bumps for Go modules, GitHub Actions, and (later) Docker base images — complementary to PP security scanners.
-
-- [ ] Add `.github/dependabot.yml` covering at least:
-  - `gomod` (root + fixture modules if desired)
-  - `github-actions`
-  - optional `docker` for root/`fixtures` Dockerfiles
-- [ ] Choose weekly schedule + PR limits so agent/human review stays manageable
-- [ ] Confirm Dependabot can open PRs against `master` with existing CI
+**Decision (2026-11-21):** Dropped. Dependabot is not available on this private repository without a paid plan, so `.github/dependabot.yml` was removed from the adoption branch. Dependency risk is covered by the platform-pipeline `security` caller; Renovate is a free alternative if automated version bumps are wanted later.
 
 ### B5 — Sandtrap: Actions `build-image` additive path
 
@@ -140,7 +134,7 @@ Track these as follow-up issues/PRs. Do not block the review doc on implementati
 - IaC directory expand (`deploy/` in addition to `infra/`)
 - `release.yml` with multi-binary `package-command`
 - Upstream PP: optional service-container input if a second consumer needs Postgres-style integration
-- CodeQL / Advanced Security enablement before requiring `security / sast`
+- CodeQL / `enable-sast`: **stays off by decision** (Advanced Security is paid on private repos); do not require `security / sast`
 
 ---
 
@@ -163,7 +157,7 @@ Still the decision tests for any new check:
 3. **Accept matrix** (maintainer) — checklist in the review doc  
 4. **B1** PP Go 1.24 default + merge + **pin `v1`**  
 5. **B2** Sandtrap thin caller (`enable-lint: false`)  
-6. **B4** Dependabot (can parallelize with B2/B3)  
+6. ~~**B4** Dependabot~~ — dropped (paid on private repos)  
 7. **B3** Lint enablement + clear findings  
 8. **B5** Additive `build-image` when ready  
 9. **B6** Naming refactor only if required  

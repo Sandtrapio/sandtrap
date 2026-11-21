@@ -13,5 +13,7 @@ Plan of record for remaining work: [[Sandbox Platform — Implementation Roadmap
 | [[adr/0001-single-node-infrastructure-and-telemetry]] | Single-node infra and telemetry ADR |
 | [[adr/0002-postgresql-delivery-access-migrations-and-recovery]] | PostgreSQL delivery, roles, recovery ADR |
 | [[adr/0003-migrate-ops-scripts-to-go]] | Go maintainer ops standard (`sandtrap-ops`); host contract verification still open |
+| [[Platform-Pipeline CI Split Review]] | Platform-pipeline vs sandtrap CI classification matrix |
+| [[Platform-Pipeline Adoption Plan]] | Adoption stages, backlog, and acceptance gates |
 
 The short [[sandbox-platform-prd]] note is an early draft and is superseded by the full PRD plus roadmap.

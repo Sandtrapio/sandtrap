@@ -105,7 +105,7 @@ func Run(ctx context.Context, connectionConfig *pgx.ConnConfig, config Config) e
 	if err != nil {
 		return fmt.Errorf("database connection failed")
 	}
-	defer conn.Close(context.Background())
+	defer func() { _ = conn.Close(context.Background()) }()
 
 	if err := acquireLock(ctx, conn, config.LockTimeout); err != nil {
 		return err
@@ -152,7 +152,7 @@ func prepareLedger(ctx context.Context, conn *pgx.Conn, migrations []file) error
 	if err != nil {
 		return databaseError("migration ledger transaction", err)
 	}
-	defer tx.Rollback(context.Background())
+	defer func() { _ = tx.Rollback(context.Background()) }()
 
 	var checksumColumnExisted bool
 	err = tx.QueryRow(ctx, `
@@ -244,7 +244,7 @@ func apply(ctx context.Context, conn *pgx.Conn, migration file, logf func(string
 	if err != nil {
 		return databaseError("migration transaction", err)
 	}
-	defer tx.Rollback(context.Background())
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 		return databaseError("migration "+migration.ID, err)
 	}

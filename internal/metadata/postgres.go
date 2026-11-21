@@ -706,7 +706,6 @@ WHERE 1=1`
 	if len(query.Tags) > 0 {
 		sql += fmt.Sprintf(" AND tags @> $%d", argNum)
 		args = append(args, query.Tags)
-		argNum++
 	}
 	if !query.IncludeArchived {
 		sql += " AND archived_at IS NULL"
@@ -771,7 +770,6 @@ WHERE embedding IS NOT NULL AND archived_at IS NULL`
 	if query.Domain != nil {
 		sql += fmt.Sprintf(" AND domain = $%d", argNum)
 		args = append(args, *query.Domain)
-		argNum++
 	}
 
 	sql += " ORDER BY importance_score DESC, last_accessed_at DESC"
@@ -909,7 +907,9 @@ func parsePgVector(s string) []float32 {
 	var result []float32
 	for _, part := range splitComma(s) {
 		var f float64
-		fmt.Sscanf(part, "%g", &f)
+		if _, err := fmt.Sscanf(part, "%g", &f); err != nil {
+			continue
+		}
 		result = append(result, float32(f))
 	}
 	return result

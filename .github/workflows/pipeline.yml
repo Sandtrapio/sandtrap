@@ -1,0 +1,52 @@
+# Thin caller: platform-pipeline ci + security + build-image @v1.
+# Domain jobs remain in test.yml. Lint/unit-test stay local until later backlog.
+# build-image is additive beside sandtrap-ops image publish (do not delete ops path).
+name: pipeline
+
+on:
+  pull_request:
+  push:
+    branches: [master, main]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ci:
+    uses: stbulmer/platform-pipeline/.github/workflows/ci.yml@v1
+    # A called workflow can never get more than its caller grants; without
+    # this, the top-level `permissions: {}` caused startup_failure because
+    # the shared jobs request contents: read.
+    permissions:
+      contents: read
+    with:
+      language: go
+      go-version: "1.24.x"
+      enable-lint: true
+      enable-unit-test: false
+  security:
+    uses: stbulmer/platform-pipeline/.github/workflows/security.yml@v1
+    # Ceiling for the shared jobs; each currently requests only contents: read.
+    permissions:
+      contents: read
+    with:
+      language: go
+      enable-sast: false
+      enable-iac: true
+      iac-directory: "infra"
+      fail-on-findings: false
+  build-image:
+    needs: [ci, security]
+    uses: stbulmer/platform-pipeline/.github/workflows/build-image.yml@v1
+    # Must cover everything the shared build job requests, even with
+    # push: false, because the permission check happens at startup.
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    with:
+      image-name: ghcr.io/stbulmer/sandtrap-controller
+      context: "."
+      dockerfile: Dockerfile
+      push: false

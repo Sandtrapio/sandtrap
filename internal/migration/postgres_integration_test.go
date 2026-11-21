@@ -39,7 +39,7 @@ func TestPostgresIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close(context.Background())
+	defer func() { _ = conn.Close(context.Background()) }()
 	var ledgerCount int
 	if err := conn.QueryRow(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&ledgerCount); err != nil || ledgerCount != len(migrations) {
 		t.Fatalf("unexpected ledger count %d: %v", ledgerCount, err)
@@ -60,7 +60,7 @@ func TestPostgresIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer lockConn.Close(context.Background())
+	defer func() { _ = lockConn.Close(context.Background()) }()
 	if _, err := lockConn.Exec(ctx, `SELECT pg_advisory_lock($1)`, advisoryLockKey); err != nil {
 		t.Fatal(err)
 	}

@@ -47,7 +47,7 @@ func (k *KubernetesClient) get(ctx context.Context, path string, out any) error 
 	if err != nil {
 		return fmt.Errorf("Kubernetes API unavailable")
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
 		return fmt.Errorf("Kubernetes API permission denied")
 	}

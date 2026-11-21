@@ -23,13 +23,13 @@ func GeneratePasswordFrom(r io.Reader, length int) (string, error) {
 		return "", fmt.Errorf("password length must be at least 1")
 	}
 	buf := make([]byte, length)
-	max := bigMod(len(alphabet))
+	limit := bigMod(len(alphabet))
 	for i := 0; i < length; {
 		var b [1]byte
 		if _, err := io.ReadFull(r, b[:]); err != nil {
 			return "", fmt.Errorf("read random: %w", err)
 		}
-		if int(b[0]) >= max {
+		if int(b[0]) >= limit {
 			continue
 		}
 		buf[i] = alphabet[int(b[0])%len(alphabet)]

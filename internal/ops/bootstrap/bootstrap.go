@@ -619,7 +619,7 @@ func (w *workflow) ensureRoleSecret(ctx context.Context, secretName, roleName st
 	if err := w.opts.WriteFile(passwordFile, []byte(password), 0o600); err != nil {
 		return fmt.Errorf("write password for Secret %s: %w", secretName, err)
 	}
-	defer w.opts.Remove(passwordFile)
+	defer func() { _ = w.opts.Remove(passwordFile) }()
 	if err := w.opts.Chmod(passwordFile, 0o600); err != nil {
 		return fmt.Errorf("protect password for Secret %s: %w", secretName, err)
 	}
@@ -835,7 +835,7 @@ func (w *workflow) ensureOTelPlatformAuthSecret(ctx context.Context) error {
 	if err := w.opts.WriteFile(tokenFile, []byte(token), 0o600); err != nil {
 		return fmt.Errorf("write token for Secret %s: %w", otelPlatformSecret, err)
 	}
-	defer w.opts.Remove(tokenFile)
+	defer func() { _ = w.opts.Remove(tokenFile) }()
 	if err := w.opts.Chmod(tokenFile, 0o600); err != nil {
 		return fmt.Errorf("protect token for Secret %s: %w", otelPlatformSecret, err)
 	}
@@ -865,7 +865,7 @@ func (w *workflow) createControllerSecret(ctx context.Context) error {
 	if err := w.opts.WriteFile(urlFile, []byte(databaseURL), 0o600); err != nil {
 		return fmt.Errorf("write controller database URL: %w", err)
 	}
-	defer w.opts.Remove(urlFile)
+	defer func() { _ = w.opts.Remove(urlFile) }()
 	if err := w.opts.Chmod(urlFile, 0o600); err != nil {
 		return fmt.Errorf("protect controller database URL: %w", err)
 	}

@@ -49,7 +49,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "open coverage profile: %v\n", err)
 		return 1
 	}
-	defer profile.Close()
+	defer func() { _ = profile.Close() }()
 
 	packages, err := parseCoverProfile(profile)
 	if err != nil {

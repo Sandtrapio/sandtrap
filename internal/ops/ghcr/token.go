@@ -87,12 +87,9 @@ func ResolveToken(opts TokenResolveOptions) (string, error) {
 			candidates = append(candidates, defaultPath)
 		}
 	}
-	for _, path := range candidates {
-		token, err := loadTokenFileWith(stat, readFile, path)
-		if err != nil {
-			return "", err
-		}
-		return token, nil
+	// Prefer the highest-priority candidate only; env token fallbacks follow.
+	if len(candidates) > 0 {
+		return loadTokenFileWith(stat, readFile, candidates[0])
 	}
 	if token := strings.TrimSpace(getenv("GHCR_TOKEN")); token != "" {
 		return token, nil

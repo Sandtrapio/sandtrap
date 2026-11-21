@@ -114,7 +114,7 @@ func Pipe(ctx context.Context, r Runner, left, right Spec) error {
 	pr, pw := io.Pipe()
 	errCh := make(chan error, 1)
 	go func() {
-		defer pw.Close()
+		defer func() { _ = pw.Close() }()
 		left.Stdout = pw
 		if left.Stderr == nil {
 			left.Stderr = right.Stderr

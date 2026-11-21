@@ -266,7 +266,7 @@ func platformStatus(args []string) {
 	if err != nil {
 		fatal("controller status endpoint is unavailable")
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		fatal(fmt.Sprintf("controller status endpoint returned HTTP %d", resp.StatusCode))
 	}
@@ -560,11 +560,11 @@ func hasFlag(args []string, flag string) bool {
 	return false
 }
 
-func truncate(s string, max int) string {
-	if len(s) <= max {
+func truncate(s string, limit int) string {
+	if len(s) <= limit {
 		return s
 	}
-	return s[:max-3] + "..."
+	return s[:limit-3] + "..."
 }
 
 func controllerClient(args []string, actor string) *controllerclient.Client {
@@ -630,13 +630,6 @@ func value(args []string, flag string) string {
 		}
 	}
 	return ""
-}
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }
 
 func fatal(message string) {

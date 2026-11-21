@@ -131,7 +131,7 @@ func doTelemetryJSONGet(ctx context.Context, client *http.Client, endpoint, back
 	if err != nil {
 		return nil, fmt.Errorf("%s query failed: %w", backend, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
 		return nil, fmt.Errorf("%s response could not be read", backend)

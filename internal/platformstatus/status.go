@@ -120,7 +120,7 @@ func PostgresProbes(databaseURL string) []Probe {
 			if err != nil {
 				return fmt.Errorf("database connection failed")
 			}
-			defer conn.Close(ctx)
+			defer func() { _ = conn.Close(ctx) }()
 			return conn.Ping(ctx)
 		}},
 		{Name: "postgres.schema", Critical: true, Run: func(ctx context.Context) error {
@@ -128,7 +128,7 @@ func PostgresProbes(databaseURL string) []Probe {
 			if err != nil {
 				return fmt.Errorf("database connection failed")
 			}
-			defer conn.Close(ctx)
+			defer func() { _ = conn.Close(ctx) }()
 			var applied bool
 			err = conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE id=$1)`, RequiredMigration).Scan(&applied)
 			if err != nil {
@@ -152,7 +152,7 @@ func HTTPProbe(name, endpoint string, critical bool, client *http.Client) Probe 
 		if err != nil {
 			return fmt.Errorf("endpoint unavailable")
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		if resp.StatusCode < 200 || resp.StatusCode >= 400 {
 			return fmt.Errorf("endpoint returned HTTP %d", resp.StatusCode)

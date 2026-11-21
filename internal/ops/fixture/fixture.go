@@ -161,7 +161,7 @@ func Prepare(ctx context.Context, opts PrepareOptions) error {
 	}
 	archivePath := archive.Name()
 	_ = archive.Close()
-	defer os.Remove(archivePath)
+	defer func() { _ = os.Remove(archivePath) }()
 
 	fmt.Fprintf(stdout, "Recording OCI digest for %s.\n", imageRef)
 	if err := runner.Run(ctx, opexec.Spec{

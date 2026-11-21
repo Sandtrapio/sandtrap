@@ -132,7 +132,7 @@ func (a *Adapter) DeleteSandboxNamespace(ctx context.Context, sandbox lifecycle.
 	if err != nil {
 		return fmt.Errorf("delete namespace %q: %w", namespace, err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode == http.StatusOK || response.StatusCode == http.StatusAccepted || response.StatusCode == http.StatusNotFound {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
 		return nil
@@ -158,7 +158,7 @@ func (a *Adapter) apply(ctx context.Context, path string, value any) error {
 	if err != nil {
 		return fmt.Errorf("apply %q: %w", path, err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode == http.StatusOK || response.StatusCode == http.StatusCreated {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
 		return nil
