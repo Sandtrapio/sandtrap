@@ -1,6 +1,7 @@
 package controllertest
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,7 +11,7 @@ import (
 
 func do(t *testing.T, server *httptest.Server, method, path, actor, key, body string) (int, string) {
 	t.Helper()
-	request, err := http.NewRequest(method, server.URL+path, strings.NewReader(body))
+	request, err := http.NewRequestWithContext(context.Background(), method, server.URL+path, strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
