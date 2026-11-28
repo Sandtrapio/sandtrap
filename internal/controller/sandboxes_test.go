@@ -233,7 +233,7 @@ func TestSandboxHandlerCreateContract(t *testing.T) {
 	service := testSandboxService(repository, &namespaceManagerFake{})
 	mux := http.NewServeMux()
 	SandboxHandler{Service: &service, Logf: func(string, ...any) {}}.Register(mux)
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/sandboxes", bytes.NewBufferString(`{"id":"sbx-1"}`))
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/sandboxes", bytes.NewBufferString(`{"id":"sbx-1"}`))
 	request.Header.Set(actorHeader, "owner-1")
 	request.Header.Set("Idempotency-Key", "request-1")
 	response := httptest.NewRecorder()
@@ -255,12 +255,12 @@ func TestSandboxHandlerRequiresActorAndIdempotency(t *testing.T) {
 	SandboxHandler{Service: &service, Logf: func(string, ...any) {}}.Register(mux)
 
 	missingActor := httptest.NewRecorder()
-	mux.ServeHTTP(missingActor, httptest.NewRequest(http.MethodGet, "/api/v1/sandboxes", nil))
+	mux.ServeHTTP(missingActor, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sandboxes", nil))
 	if missingActor.Code != http.StatusUnauthorized {
 		t.Fatalf("missing actor status = %d", missingActor.Code)
 	}
 
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/sandboxes", bytes.NewBufferString(`{"id":"sbx-1"}`))
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/sandboxes", bytes.NewBufferString(`{"id":"sbx-1"}`))
 	request.Header.Set(actorHeader, "owner-1")
 	missingKey := httptest.NewRecorder()
 	mux.ServeHTTP(missingKey, request)
@@ -406,7 +406,7 @@ func TestSandboxServiceDestroyRejectsFailedIdempotencyKeyReuse(t *testing.T) {
 func TestSandboxHandlerUnavailableDependenciesReturn503(t *testing.T) {
 	mux := http.NewServeMux()
 	SandboxHandler{}.Register(mux)
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/sandboxes", bytes.NewBufferString(`{"id":"sbx-1"}`))
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/sandboxes", bytes.NewBufferString(`{"id":"sbx-1"}`))
 	request.Header.Set(actorHeader, "owner-1")
 	request.Header.Set("Idempotency-Key", "request-1")
 	response := httptest.NewRecorder()

@@ -23,7 +23,7 @@ apt-get install -y ca-certificates curl git gnupg lsb-release postgresql-client
 
 ## 3. Install Go
 
-The repository's `go.mod` requires the standard Go 1.24.0 toolchain or newer. Ubuntu's `gccgo` command is not a compatible substitute and may report an older language version even when the host GCC package is current.
+The repository's `go.mod` requires the standard Go 1.27.4 toolchain or newer. Ubuntu's `gccgo` command is not a compatible substitute and may report an older language version even when the host GCC package is current.
 
 Follow the [official Go Linux installation instructions](https://go.dev/doc/install), ensure `/usr/local/go/bin` precedes distribution-provided Go commands in `PATH`, start a new shell, and verify:
 
@@ -33,7 +33,7 @@ go version
 go env GOROOT
 ```
 
-Require `go version` to report Go 1.24.0 or newer and not `gccgo` before running repository tests.
+Require `go version` to report Go 1.27.4 or newer and not `gccgo` before running repository tests.
 
 ## 4. Install OpenTofu
 

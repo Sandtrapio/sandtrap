@@ -53,7 +53,7 @@ func TestHandlerLivenessAndReadiness(t *testing.T) {
 		want int
 	}{{"/healthz", 200}, {"/readyz", 503}, {"/api/v1/platform/status", 200}} {
 		recorder := httptest.NewRecorder()
-		mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		mux.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.path, nil))
 		if recorder.Code != tc.want {
 			t.Errorf("%s: got %d want %d", tc.path, recorder.Code, tc.want)
 		}

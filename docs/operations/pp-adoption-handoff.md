@@ -7,7 +7,7 @@
 | repo | stbulmer/sandtrap |
 | integration | cursor/pp-adoption-integration-a448 |
 | pin | stbulmer/platform-pipeline/.github/workflows/*.yml@v1 |
-| go-version | 1.24.x |
+| go-version | 1.27.x |
 | enable-sast | false |
 | enable-lint | false |
 | enable-unit-test | false |

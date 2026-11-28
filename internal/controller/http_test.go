@@ -20,7 +20,7 @@ func TestSandboxHandlerListReturnsOwnerSandboxes(t *testing.T) {
 	mux := http.NewServeMux()
 	SandboxHandler{Service: &service}.Register(mux)
 
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/sandboxes", nil)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sandboxes", nil)
 	request.Header.Set(actorHeader, "owner-1")
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, request)
@@ -40,7 +40,7 @@ func TestSandboxHandlerInspectReturnsSandboxView(t *testing.T) {
 	mux := http.NewServeMux()
 	SandboxHandler{Service: &service}.Register(mux)
 
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/sandboxes/sbx-1", nil)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sandboxes/sbx-1", nil)
 	request.Header.Set(actorHeader, "owner-1")
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, request)
@@ -58,7 +58,7 @@ func TestSandboxHandlerInspectMapsForbiddenAndNotFound(t *testing.T) {
 	SandboxHandler{Service: &service}.Register(mux)
 
 	forbidden := httptest.NewRecorder()
-	reqForbidden := httptest.NewRequest(http.MethodGet, "/api/v1/sandboxes/sbx-1", nil)
+	reqForbidden := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sandboxes/sbx-1", nil)
 	reqForbidden.Header.Set(actorHeader, "owner-2")
 	mux.ServeHTTP(forbidden, reqForbidden)
 	if forbidden.Code != http.StatusForbidden || !strings.Contains(forbidden.Body.String(), "sandbox_forbidden") {
@@ -66,7 +66,7 @@ func TestSandboxHandlerInspectMapsForbiddenAndNotFound(t *testing.T) {
 	}
 
 	notFound := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/sandboxes/missing", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sandboxes/missing", nil)
 	req.Header.Set(actorHeader, "owner-1")
 	mux.ServeHTTP(notFound, req)
 	if notFound.Code != http.StatusNotFound || !strings.Contains(notFound.Body.String(), "sandbox_not_found") {
@@ -81,7 +81,7 @@ func TestSandboxHandlerDestroyRequiresIdempotencyKey(t *testing.T) {
 	mux := http.NewServeMux()
 	SandboxHandler{Service: &service}.Register(mux)
 
-	request := httptest.NewRequest(http.MethodDelete, "/api/v1/sandboxes/sbx-1", nil)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/sandboxes/sbx-1", nil)
 	request.Header.Set(actorHeader, "owner-1")
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, request)
@@ -99,7 +99,7 @@ func TestSandboxHandlerDestroyTearsDownSandbox(t *testing.T) {
 	mux := http.NewServeMux()
 	SandboxHandler{Service: &service}.Register(mux)
 
-	request := httptest.NewRequest(http.MethodDelete, "/api/v1/sandboxes/sbx-1", nil)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/sandboxes/sbx-1", nil)
 	request.Header.Set(actorHeader, "owner-1")
 	request.Header.Set("Idempotency-Key", "destroy-1")
 	response := httptest.NewRecorder()
@@ -120,7 +120,7 @@ func TestSandboxHandlerCreateReplayReturnsOK(t *testing.T) {
 	mux := http.NewServeMux()
 	SandboxHandler{Service: &service}.Register(mux)
 
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/sandboxes", bytes.NewBufferString(`{"id":"sbx-1"}`))
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/sandboxes", bytes.NewBufferString(`{"id":"sbx-1"}`))
 	request.Header.Set(actorHeader, "owner-1")
 	request.Header.Set("Idempotency-Key", "request-1")
 	response := httptest.NewRecorder()
@@ -168,7 +168,7 @@ func TestDecodeRequestRejectsUnknownFieldsAndDoubleObjects(t *testing.T) {
 			var input struct {
 				ID string `json:"id"`
 			}
-			err := decodeRequest(response, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.body)), &input)
+			err := decodeRequest(response, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(tc.body)), &input)
 			if err == nil {
 				t.Fatal("expected decode error")
 			}
@@ -181,7 +181,7 @@ func TestDecodeRequestAcceptsSingleObject(t *testing.T) {
 	var input struct {
 		ID string `json:"id"`
 	}
-	err := decodeRequest(response, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"id":"sbx-1"}`)), &input)
+	err := decodeRequest(response, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(`{"id":"sbx-1"}`)), &input)
 	if err != nil || input.ID != "sbx-1" {
 		t.Fatalf("decode = %v input=%#v", err, input)
 	}
@@ -193,7 +193,7 @@ func TestDecodeRequestRejectsOversizedBody(t *testing.T) {
 	var input struct {
 		ID string `json:"id"`
 	}
-	err := decodeRequest(response, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"id":"`+large+`"}`)), &input)
+	err := decodeRequest(response, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(`{"id":"`+large+`"}`)), &input)
 	if err == nil {
 		t.Fatal("expected oversize decode error")
 	}
