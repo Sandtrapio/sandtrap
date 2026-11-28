@@ -1,6 +1,6 @@
 module github.com/sandtrap/platform/fixtures/dependency-emulator
 
-go 1.24.0
+go 1.27.4
 
 require (
 	go.opentelemetry.io/otel v1.41.0

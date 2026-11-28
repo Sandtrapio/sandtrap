@@ -277,7 +277,7 @@ func TestSandboxHandlerTelemetryQueryContract(t *testing.T) {
 		{signal: "metrics", query: `up`, needle: "sandbox_id"},
 	} {
 		bodyBytes, _ := json.Marshal(map[string]string{"signal": tc.signal, "query": tc.query})
-		request := httptest.NewRequest(http.MethodPost, "/api/v1/sandboxes/sbx-1/telemetry/query", strings.NewReader(string(bodyBytes)))
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/sandboxes/sbx-1/telemetry/query", strings.NewReader(string(bodyBytes)))
 		request.Header.Set(actorHeader, "owner-1")
 		request.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()

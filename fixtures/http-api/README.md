@@ -15,7 +15,7 @@ Pass `X-Request-ID` to supply a correlation identifier. Otherwise, the fixture g
 
 ## Run locally
 
-Go 1.24 or later is required. The default OTLP endpoint is `http://127.0.0.1:4318`; exporter retries do not prevent the HTTP server from running when no local collector exists.
+Go 1.27 or later is required. The default OTLP endpoint is `http://127.0.0.1:4318`; exporter retries do not prevent the HTTP server from running when no local collector exists.
 
 ```bash
 cd fixtures/http-api
