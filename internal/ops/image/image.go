@@ -58,7 +58,7 @@ func SelectDocker(ctx context.Context, runner opexec.Runner, desktopPath string)
 			return desktopPath, nil
 		}
 	}
-	return "", fmt.Errorf("Docker is installed, but no Docker daemon is reachable; start the native Docker service or Docker Desktop, then retry")
+	return "", fmt.Errorf("no Docker daemon is reachable, although Docker is installed; start the native Docker service or Docker Desktop, then retry")
 }
 
 // ValidateImageReference checks a full image reference.

@@ -266,7 +266,7 @@ func handleExistingMigrationJob(ctx context.Context, c commonOptions, jobName, b
 		return fmt.Errorf("read Job %s checksum: %w", jobName, err)
 	}
 	if strings.TrimSpace(string(annotation)) != bundleSHA {
-		return fmt.Errorf("Job %s does not match bundle %s", jobName, bundleSHA)
+		return fmt.Errorf("existing Job %s does not match bundle %s", jobName, bundleSHA)
 	}
 
 	state, err := readMigrationJobState(ctx, c, jobName)
