@@ -68,7 +68,9 @@ func resolveRepositoryToken(ctx context.Context, runner opexec.Runner, opts Appl
 	if token, err := ghAuthToken(ctx, runner); err == nil && token != "" {
 		return token, nil
 	}
-	token, err := ghcr.ResolveToken(ghcr.TokenResolveOptions{TokenFile: opts.TokenFile})
+	resolve := opts.TokenResolve
+	resolve.TokenFile = opts.TokenFile
+	token, err := ghcr.ResolveToken(resolve)
 	if err != nil {
 		return "", fmt.Errorf("GitHub token is required for Argo CD repository access: run gh auth login, set GITHUB_TOKEN, or pass --ghcr-token-file")
 	}

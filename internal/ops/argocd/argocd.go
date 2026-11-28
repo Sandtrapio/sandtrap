@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sandtrap/platform/internal/ops/ghcr"
 	"github.com/sandtrap/platform/internal/ops/opexec"
 )
 
@@ -62,8 +63,12 @@ type ApplyRootOptions struct {
 	Timeout   time.Duration
 	Token     string
 	TokenFile string
-	Stdout    io.Writer
-	Stderr    io.Writer
+	// TokenResolve overrides how the GHCR token lookup reads the environment
+	// and the home directory. Tests set it so they do not depend on the
+	// machine's credentials; leave it zero in production.
+	TokenResolve ghcr.TokenResolveOptions
+	Stdout       io.Writer
+	Stderr       io.Writer
 }
 
 // ApplyRoot applies the app-of-apps root Application manifest.
