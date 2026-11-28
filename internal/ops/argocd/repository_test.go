@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sandtrap/platform/internal/ops/ghcr"
 	"github.com/sandtrap/platform/internal/ops/opexec"
 )
 
@@ -102,8 +103,19 @@ func TestResolveRepositoryTokenUsesGHAuthToken(t *testing.T) {
 	}
 }
 
+// noMachineCredentials makes the token lookup see an empty environment and an
+// empty home directory, whatever the machine running the test has.
+func noMachineCredentials(t *testing.T) ghcr.TokenResolveOptions {
+	t.Helper()
+	home := t.TempDir()
+	return ghcr.TokenResolveOptions{
+		Getenv:  func(string) string { return "" },
+		HomeDir: func() (string, error) { return home, nil },
+	}
+}
+
 func TestResolveRepositoryTokenRequiresCredential(t *testing.T) {
-	_, err := resolveRepositoryToken(context.Background(), &opexec.FakeRunner{}, ApplyRootOptions{})
+	_, err := resolveRepositoryToken(context.Background(), &opexec.FakeRunner{}, ApplyRootOptions{TokenResolve: noMachineCredentials(t)})
 	if err == nil || !strings.Contains(err.Error(), "GitHub token is required for Argo CD repository access") {
 		t.Fatalf("error = %v", err)
 	}
