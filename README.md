@@ -46,7 +46,7 @@ Day-to-day maintainers: after the host is installed, use the [Maintainer Runbook
 
 ## Local development
 
-Work from a WSL-native clone. Install Go 1.24+ inside Ubuntu (see the [toolchain guide](docs/Docs/Ubuntu%20Host%20Toolchain%20Installation%20Guide.md)).
+Work from a WSL-native clone. Install Go 1.27.4 or newer inside Ubuntu (see the [toolchain guide](docs/Docs/Ubuntu%20Host%20Toolchain%20Installation%20Guide.md)).
 
 ```bash
 go test ./...
