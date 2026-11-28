@@ -19,9 +19,6 @@ linters:
     staticcheck:
       checks:
         - all
-        # v2 folded stylecheck into staticcheck; v1 never ran ST1005, and the
-        # flagged messages start with proper nouns (Kubernetes, Secret).
-        - "-ST1005"
         # The rest is golangci-lint v2's default list, kept explicit.
         - "-ST1000"
         - "-ST1003"

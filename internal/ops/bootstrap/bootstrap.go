@@ -601,12 +601,12 @@ func (w *workflow) ensureRoleSecret(ctx context.Context, secretName, roleName st
 		}
 		if existingUsername != roleName {
 			fmt.Fprintf(w.stderr, "Secret %s has username %s; expected %s.\n", secretName, existingUsername, roleName)
-			return fmt.Errorf("Secret %s username mismatch", secretName)
+			return fmt.Errorf("username mismatch in Secret %s", secretName)
 		}
 		if strings.TrimSpace(string(existingType)) != "kubernetes.io/basic-auth" ||
 			!secrets.PasswordOK(existingPassword, 24) {
 			fmt.Fprintf(w.stderr, "Secret %s must be kubernetes.io/basic-auth with a 24+ character URL-safe password.\n", secretName)
-			return fmt.Errorf("Secret %s does not satisfy the credential contract", secretName)
+			return fmt.Errorf("existing Secret %s does not satisfy the credential contract", secretName)
 		}
 		return w.labelRoleSecret(ctx, secretName)
 	}
@@ -822,7 +822,7 @@ func (w *workflow) ensureOTelPlatformAuthSecret(ctx context.Context) error {
 		}
 		if !secrets.PasswordOK(token, 24) {
 			fmt.Fprintf(w.stderr, "Secret %s must contain a 24+ character URL-safe token.\n", otelPlatformSecret)
-			return fmt.Errorf("Secret %s does not satisfy the platform auth contract", otelPlatformSecret)
+			return fmt.Errorf("existing Secret %s does not satisfy the platform auth contract", otelPlatformSecret)
 		}
 		return nil
 	}

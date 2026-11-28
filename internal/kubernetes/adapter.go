@@ -46,7 +46,7 @@ func NewInCluster() (*Adapter, error) {
 	host := os.Getenv("KUBERNETES_SERVICE_HOST")
 	port := os.Getenv("KUBERNETES_SERVICE_PORT")
 	if host == "" || port == "" {
-		return nil, errors.New("Kubernetes service environment is unavailable")
+		return nil, errors.New("in-cluster Kubernetes service environment is unavailable")
 	}
 
 	token, err := os.ReadFile(filepath.Join(serviceAccountDirectory, "token"))
@@ -59,7 +59,7 @@ func NewInCluster() (*Adapter, error) {
 	}
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(ca) {
-		return nil, errors.New("Kubernetes service CA is invalid")
+		return nil, errors.New("invalid Kubernetes service CA")
 	}
 
 	transport := &http.Transport{
@@ -73,17 +73,17 @@ func NewInCluster() (*Adapter, error) {
 func New(baseURL string, client httpDoer, token string) (*Adapter, error) {
 	parsed, err := url.Parse(baseURL)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return nil, errors.New("Kubernetes API base URL is invalid")
+		return nil, errors.New("invalid Kubernetes API base URL")
 	}
 	loopbackHTTP := parsed.Scheme == "http" && (parsed.Hostname() == "127.0.0.1" || parsed.Hostname() == "localhost" || parsed.Hostname() == "::1")
 	if parsed.Scheme != "https" && !loopbackHTTP {
-		return nil, errors.New("Kubernetes API base URL must use HTTPS")
+		return nil, errors.New("the Kubernetes API base URL must use HTTPS")
 	}
 	if client == nil {
-		return nil, errors.New("Kubernetes HTTP client is required")
+		return nil, errors.New("a Kubernetes HTTP client is required")
 	}
 	if strings.TrimSpace(token) == "" {
-		return nil, errors.New("Kubernetes bearer token is required")
+		return nil, errors.New("a Kubernetes bearer token is required")
 	}
 	return &Adapter{baseURL: strings.TrimRight(baseURL, "/"), client: client, token: token}, nil
 }
@@ -193,7 +193,7 @@ func responseError(operation, resource string, response *http.Response) error {
 	if message == "" {
 		message = http.StatusText(response.StatusCode)
 	}
-	return fmt.Errorf("Kubernetes %s %q failed with status %d: %s", operation, resource, response.StatusCode, message)
+	return fmt.Errorf("kubernetes: %s %q failed with status %d: %s", operation, resource, response.StatusCode, message)
 }
 
 func sandboxNamespace(sandbox lifecycle.Sandbox) (string, error) {
