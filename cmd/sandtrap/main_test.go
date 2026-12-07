@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sandtrap/platform/internal/platformstatus"
 	controllerapi "github.com/sandtrap/platform/internal/controller"
+	"github.com/sandtrap/platform/internal/platformstatus"
 )
 
 func TestValueParsesFlagPairs(t *testing.T) {
@@ -104,5 +104,11 @@ func TestRenderPlatformStatusTable(t *testing.T) {
 		if !strings.Contains(output, want) {
 			t.Fatalf("output missing %q: %s", want, output)
 		}
+	}
+}
+
+func TestUsageMentionsHealthGateway(t *testing.T) {
+	if !strings.Contains(usage, "sandtrap health-gateway") {
+		t.Fatal("usage does not mention the health-gateway subcommand")
 	}
 }

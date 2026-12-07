@@ -1,0 +1,67 @@
+# PROPOSAL, not part of the kustomization.
+#
+# Lets a holder update, roll back and inspect the health gateway in
+# sandtrap-system. Mutating rights are limited by resourceNames to
+# sandtrap-health-gateway. There is no `create` (Kubernetes cannot scope create
+# by name): a cluster admin performs the first `kubectl apply -k
+# deploy/health-gateway` (or grants create temporarily). After that this Role
+# covers patch/update/delete. list/watch cannot be name-scoped and stay
+# namespace-wide. No cluster-scoped rights, no direct secrets access.
+#
+# RESIDUAL RISK: patching the named Deployment can still change its
+# serviceAccountName or volumes (e.g. run as the sandtrap-controller
+# ServiceAccount or mount a Secret). The holder must be trusted at
+# namespace-admin level for that one workload. An admission policy is the real
+# control; this Role is not a substitute.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sandtrap-health-gateway-operator
+  namespace: sandtrap-system
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["sandtrap-health-gateway"]
+    verbs: ["get", "patch", "update", "delete"]
+  - apiGroups: [""]
+    resources: ["services", "serviceaccounts"]
+    resourceNames: ["sandtrap-health-gateway"]
+    verbs: ["get", "patch", "update", "delete"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    resourceNames: ["sandtrap-health-gateway"]
+    verbs: ["get", "patch", "update", "delete"]
+  # list/watch cannot be restricted by resourceNames.
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets"]
+    verbs: ["list", "watch"]
+  - apiGroups: [""]
+    resources: ["services", "serviceaccounts", "pods"]
+    verbs: ["list", "watch"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["list", "watch"]
+  # Read-only pre-flight and evidence.
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["endpoints", "pods", "pods/log", "events"]
+    verbs: ["get", "list"]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sandtrap-health-gateway-operator
+  namespace: sandtrap-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: sandtrap-health-gateway-operator
+subjects:
+  - kind: User
+    name: REPLACE_ME_OPERATOR_IDENTITY # PLACEHOLDER
+    apiGroup: rbac.authorization.k8s.io

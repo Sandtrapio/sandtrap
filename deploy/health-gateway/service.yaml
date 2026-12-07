@@ -1,0 +1,37 @@
+# Published to the tailnet by the Tailscale Kubernetes Operator (cluster ingress,
+# L3 proxy). The operator creates a single-replica proxy StatefulSet (in the
+# operator's namespace, normally `tailscale`) that joins the tailnet as
+# tag:sandtrap-health-gateway and forwards to this ClusterIP.
+# Docs: https://tailscale.com/kb/1439/kubernetes-operator-cluster-ingress
+#       https://tailscale.com/docs/kubernetes-operator/ingress
+# VERIFIED in docs: tailscale.com/expose: "true" on a Service; single-replica
+#   StatefulSet + state Secret; ingress is not public by default.
+# VERIFIED (reviewer): tailscale.com/hostname
+#   https://tailscale.com/docs/kubernetes-operator/ingress/expose-workload-to-tailnet-l3
+# VERIFIED (reviewer): tailscale.com/tags, and the operator's tag (tag:k8s-operator)
+#   must own the proxy tags: https://tailscale.com/docs/kubernetes-operator/reference/tags
+#   Tags apply only when the proxy is created; changing them later means
+#   recreating the Service (delete and re-apply).
+# Never set tailscale.com/funnel here.
+apiVersion: v1
+kind: Service
+metadata:
+  name: sandtrap-health-gateway
+  namespace: sandtrap-system
+  labels:
+    app.kubernetes.io/name: sandtrap-health-gateway
+    app.kubernetes.io/part-of: sandtrap
+    sandtrap.dev/trial: sb-143
+  annotations:
+    tailscale.com/expose: "true"
+    tailscale.com/hostname: sandtrap-health-gateway
+    tailscale.com/tags: "tag:sandtrap-health-gateway"
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: sandtrap-health-gateway
+  ports:
+    - name: http
+      protocol: TCP
+      port: 8080
+      targetPort: http

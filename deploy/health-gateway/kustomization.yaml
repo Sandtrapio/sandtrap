@@ -1,0 +1,21 @@
+# Applied MANUALLY (not by Argo CD): kubectl apply -k deploy/health-gateway
+# Rollback: kubectl delete -k deploy/health-gateway
+#   (or: kubectl -n sandtrap-system delete deploy,svc,sa,networkpolicy -l sandtrap.dev/trial=sb-143)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: sandtrap-system
+resources:
+  - serviceaccount.yaml
+  - deployment.yaml
+  - service.yaml
+  - networkpolicy.yaml
+# ROLLOUT HANDOFF: the published tag 0.1.0 does NOT contain the health-gateway
+# subcommand. Before applying, pin the image to a digest built from the merged
+# commit, e.g.:
+#   cd deploy/health-gateway && kustomize edit set image \
+#     ghcr.io/stbulmer/sandtrap-controller=ghcr.io/stbulmer/sandtrap-controller@sha256:<DIGEST>
+# or edit digest below. Do not apply with the placeholder.
+images:
+  - name: ghcr.io/stbulmer/sandtrap-controller
+    newName: ghcr.io/stbulmer/sandtrap-controller
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000 # PLACEHOLDER: replace before apply

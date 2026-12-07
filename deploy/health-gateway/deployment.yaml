@@ -1,0 +1,72 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sandtrap-health-gateway
+  namespace: sandtrap-system
+  labels:
+    app.kubernetes.io/name: sandtrap-health-gateway
+    app.kubernetes.io/part-of: sandtrap
+    sandtrap.dev/trial: sb-143
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sandtrap-health-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sandtrap-health-gateway
+        app.kubernetes.io/part-of: sandtrap
+        sandtrap.dev/trial: sb-143
+    spec:
+      serviceAccountName: sandtrap-health-gateway
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: ghcr-pull
+      securityContext:
+        runAsNonRoot: true
+        # Image USER is non-numeric (nonroot:nonroot); kubelet needs numeric ids to verify runAsNonRoot.
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gateway
+          # Tag/digest is overridden by the kustomization images entry.
+          image: ghcr.io/stbulmer/sandtrap-controller
+          imagePullPolicy: IfNotPresent
+          args: ["health-gateway"]
+          env:
+            - name: HEALTH_GATEWAY_LISTEN_ADDR
+              value: ":8080"
+            - name: HEALTH_GATEWAY_UPSTREAM_URL
+              value: http://sandtrap-controller.sandtrap-system.svc.cluster.local:8080
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          readinessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
