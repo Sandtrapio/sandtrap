@@ -1,0 +1,28 @@
+# PROPOSAL, not part of the kustomization. Read-only evidence of the Tailscale
+# operator's proxy for the gateway Service, in namespace `tailscale`. No secrets.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sandtrap-health-gateway-evidence
+  namespace: tailscale
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sandtrap-health-gateway-evidence
+  namespace: tailscale
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: sandtrap-health-gateway-evidence
+subjects:
+  - kind: User
+    name: REPLACE_ME_OPERATOR_IDENTITY # PLACEHOLDER
+    apiGroup: rbac.authorization.k8s.io

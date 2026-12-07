@@ -24,6 +24,7 @@ import (
 	"github.com/sandtrap/platform/internal/catalog"
 	controllerapi "github.com/sandtrap/platform/internal/controller"
 	"github.com/sandtrap/platform/internal/controllerclient"
+	"github.com/sandtrap/platform/internal/healthgateway"
 	"github.com/sandtrap/platform/internal/kubernetes"
 	"github.com/sandtrap/platform/internal/metadata"
 	"github.com/sandtrap/platform/internal/migration"
@@ -40,6 +41,7 @@ Usage:
   sandtrap sandbox destroy --id <sandbox-id> [--owner <owner-id>] [--idempotency-key <key>] [--controller-url <url>]
   sandtrap sandbox list [--owner <owner-id>] [--controller-url <url>]
   sandtrap resource create --sandbox <sandbox-id> --kind <catalog-kind> [--owner <owner-id>] [--idempotency-key <key>] [--controller-url <url>]
+  sandtrap health-gateway   (env: HEALTH_GATEWAY_UPSTREAM_URL, HEALTH_GATEWAY_LISTEN_ADDR)
   sandtrap migrate [--dir /migrations] [--lock-timeout 60s]
   sandtrap platform status [--output json] [--controller-url <url>]
   sandtrap telemetry query --sandbox <sandbox-id> --signal <logs|traces|metrics> --query <query> [--owner <owner-id>] [--controller-url <url>]
@@ -69,6 +71,10 @@ func main() {
 	actor := localActor()
 	if args[0] == "controller" {
 		runController()
+		return
+	}
+	if args[0] == "health-gateway" {
+		runHealthGateway(args[1:])
 		return
 	}
 	if args[0] == "migrate" {
@@ -114,6 +120,22 @@ func main() {
 			}
 		}
 		fatal("unknown command\n\n" + usage)
+	}
+}
+
+func runHealthGateway(args []string) {
+	if len(args) != 0 {
+		fatal("health-gateway does not accept arguments; configure it with HEALTH_GATEWAY_* environment variables")
+	}
+	cfg, err := healthgateway.LoadConfig(os.Getenv)
+	if err != nil {
+		fatal(err.Error())
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	fmt.Printf("health-gateway listening on %s, forwarding GET /healthz only\n", cfg.ListenAddr)
+	if err := healthgateway.Run(ctx, cfg, healthgateway.NewLogger(os.Stdout)); err != nil {
+		fatal(err.Error())
 	}
 }
 
@@ -295,7 +317,6 @@ func renderPlatformStatusTable(w io.Writer, report platformstatus.Report) {
 	}
 	_ = tab.Flush()
 }
-
 
 func sandboxCreate(args []string, defaultActor string) {
 	actor := actorFrom(args, defaultActor)
