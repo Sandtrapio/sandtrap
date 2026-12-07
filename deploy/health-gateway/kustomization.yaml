@@ -9,13 +9,12 @@ resources:
   - deployment.yaml
   - service.yaml
   - networkpolicy.yaml
-# ROLLOUT HANDOFF: the published tag 0.1.0 does NOT contain the health-gateway
-# subcommand. Before applying, pin the image to a digest built from the merged
-# commit, e.g.:
-#   cd deploy/health-gateway && kustomize edit set image \
-#     ghcr.io/stbulmer/sandtrap-controller=ghcr.io/stbulmer/sandtrap-controller@sha256:<DIGEST>
-# or edit digest below. Do not apply with the placeholder.
+# The image is pinned by digest to a build that contains the health-gateway
+# subcommand: commit 88cb6488262dd72eee20da8d777801f2086f1968 on master, pushed
+# by a manual run of the pipeline workflow (run 47752003279). To move it, push
+# a new build the same way and replace the digest. Do not use
+# `sandtrap-ops image publish` for this: it rolls the live controller.
 images:
   - name: ghcr.io/stbulmer/sandtrap-controller
     newName: ghcr.io/stbulmer/sandtrap-controller
-    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000 # PLACEHOLDER: replace before apply
+    digest: sha256:fe7af101b86e4b4fdae83f88f2f8163de3200f74ec9d7ee2d753232eae1c827f

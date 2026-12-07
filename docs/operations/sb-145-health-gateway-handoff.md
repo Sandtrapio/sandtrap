@@ -134,7 +134,7 @@ Stop at the first failure. Roll back that step.
    The workflow pushes with the Actions token. The GHCR package must grant this repository write access (package settings, "Manage Actions access"). Unverified: whether that is already set.
 
    Read the digest from the push output or the `inspect` output (`Digest: sha256:...`). Record it as `<IMAGE_DIGEST>`. Run the image check from section 3. Log in to GHCR first with a token that has package write. Do not echo the token.
-3. **Pin the digest.** The kustomization has a placeholder digest `sha256:0000...`. Applying it unchanged fails. Pick one:
+3. **Pin the digest.** The kustomization is already pinned to `sha256:fe7af101b86e4b4fdae83f88f2f8163de3200f74ec9d7ee2d753232eae1c827f`, built from master commit `88cb648` by a manual `pipeline` run. Skip this step unless you push a newer build. To change the digest, pick one:
    - Edit `deploy/health-gateway/kustomization.yaml` and replace the `digest:` line by hand. This needs no extra tool.
    - Or use the standalone `kustomize` binary (`kubectl kustomize` has no `edit`):
 
