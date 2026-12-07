@@ -59,3 +59,23 @@ go run ./cmd/sandtrap resource create --sandbox "$SANDBOX_ID" --kind http_api_fi
 ```
 
 Platform-created ResourceQuota / NetworkPolicy come from sandbox create. Teardown is sandbox destroy or idle expiry (namespace delete).
+
+## Run the Hydro health probe from a sandbox
+
+Use the rebuilt fixture image in the designated Sandtrap workload. With the
+workload-scoped egress policy and HTTP CONNECT proxy approved in
+[ADR 0006](../../docs/Docs/adr/0006-private-railway-health-probes.md), run this from
+the operator shell:
+
+```bash
+kubectl -n "$SANDBOX_NAMESPACE" exec "$FIXTURE_POD" -c http-api -- \
+  /http-api-fixture probe-hydro-health --proxy "$EGRESS_PROXY_URL"
+```
+
+Set `EGRESS_PROXY_URL` to the approved proxy's credential-free `http://host:port`
+URL. The command sends a single HTTPS GET to Hydro's fixed `/healthz` URL with a
+10-second timeout, certificate verification, and redirects disabled. It prints
+one JSON result with a UTC timestamp and destination. HTTP 200 with
+`{"status":"ok"}` exits successfully. Other responses or connection failures
+exit nonzero. Record the namespace and pod alongside the result for
+[SB-144](https://linear.app/stbulmer/issue/SB-144/prove-a-sandtrap-workload-can-reach-hydro-health-on-railway).
