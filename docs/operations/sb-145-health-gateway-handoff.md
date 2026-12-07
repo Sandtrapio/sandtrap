@@ -21,7 +21,7 @@ Merging this PR changes nothing live.
 - The controller Helm chart is untouched.
 - Nothing is applied to the tailnet, Railway, or the cluster until a person runs the steps below.
 
-Do NOT use `go run ./cmd/sandtrap-ops image publish` for this trial. It rewrites `deploy/charts/sandtrap-controller/values.yaml` and refreshes Argo CD. That rolls the live controller. CI builds with `push: false`, so it does not publish an image either. Section 4 gives a separate build and push.
+Do NOT use `go run ./cmd/sandtrap-ops image publish` for this trial. It rewrites `deploy/charts/sandtrap-controller/values.yaml` and refreshes Argo CD. That rolls the live controller. CI only builds on pull requests and merges. A manual run of the `pipeline` workflow also pushes the image, tagged with the commit SHA. Section 4 gives both ways to get the trial image.
 
 ## 2. Roles and access
 
@@ -122,6 +122,16 @@ Stop at the first failure. Roll back that step.
      -t ghcr.io/stbulmer/sandtrap-controller:sb145-<SHORT_SHA> .
    docker buildx imagetools inspect ghcr.io/stbulmer/sandtrap-controller:sb145-<SHORT_SHA>
    ```
+
+   Alternative without local Docker: run the `pipeline` workflow by hand on `master`. A manual run pushes the image tagged with the full commit SHA and never moves the tag the chart pins.
+
+   ```bash
+   gh workflow run pipeline --ref master
+   gh run watch <RUN_ID>
+   docker buildx imagetools inspect ghcr.io/stbulmer/sandtrap-controller:<FULL_SHA>   # or read the digest in the build step log
+   ```
+
+   The workflow pushes with the Actions token. The GHCR package must grant this repository write access (package settings, "Manage Actions access"). Unverified: whether that is already set.
 
    Read the digest from the push output or the `inspect` output (`Digest: sha256:...`). Record it as `<IMAGE_DIGEST>`. Run the image check from section 3. Log in to GHCR first with a token that has package write. Do not echo the token.
 3. **Pin the digest.** The kustomization has a placeholder digest `sha256:0000...`. Applying it unchanged fails. Pick one:
