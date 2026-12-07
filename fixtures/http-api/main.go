@@ -177,6 +177,13 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	if len(os.Args) > 1 && os.Args[1] == "probe-hydro-health" {
+		if err := runHydroHealthProbe(ctx, os.Args[2:], os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+
 	shutdownTelemetry, err := configureTelemetry(ctx)
 	if err != nil {
 		log.Fatalf("configure telemetry: %v", err)
