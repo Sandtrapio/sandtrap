@@ -63,7 +63,8 @@ func (f *KubectlForwarder) Forward(ctx context.Context, namespace string) (strin
 	stop := func() {
 		cancel()
 		select {
-		case <-done:
+		case err := <-done:
+			_ = err // the process was cancelled; its exit error carries no information
 		case <-time.After(5 * time.Second):
 		}
 	}
@@ -75,7 +76,8 @@ func (f *KubectlForwarder) Forward(ctx context.Context, namespace string) (strin
 			return base, stop, nil
 		}
 		select {
-		case <-done:
+		case err := <-done:
+			_ = err // reported below without the process output
 			cancel()
 			return "", nil, fmt.Errorf("kubectl port-forward stopped before the fixture was reachable")
 		case <-ctx.Done():
@@ -105,7 +107,7 @@ func ready(ctx context.Context, client *http.Client, url string) bool {
 }
 
 func kernelFreePort() (int, error) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		return 0, err
 	}
