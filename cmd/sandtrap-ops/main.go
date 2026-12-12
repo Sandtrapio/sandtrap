@@ -39,7 +39,7 @@ Usage:
   sandtrap-ops postgres verify-privileges [--image <reference>] [--namespace <name>] [--timeout <duration>]
   sandtrap-ops postgres backup [--namespace <name>] [--timeout <duration>]
   sandtrap-ops postgres restore-drill [--namespace <name>] [--timeout <duration>] [--evidence-dir <path>]
-  sandtrap-ops telemetry smoke [--controller-url <url>] [--namespace <name>] [--timeout <duration>] [--keep]
+  sandtrap-ops telemetry smoke [--controller-url <url>] [--timeout <duration>] [--keep]
   sandtrap-ops bootstrap [--backup-confirmed] [--yes] [--skip-controller] [--skip-argocd-apps] [--ghcr-token-file <path>]
 
 telemetry smoke drives the http-api fixture through the controller (default http://127.0.0.1:8080,
@@ -111,7 +111,6 @@ type postgresRestoreOptions struct {
 
 type telemetrySmokeOptions struct {
 	ControllerURL string
-	Namespace     string
 	Timeout       string
 	Keep          bool
 }
@@ -256,7 +255,7 @@ func liveDependencies(stdout, stderr io.Writer) dependencies {
 					BaseURL: controllerclient.ResolveURL(opts.ControllerURL),
 					ActorID: controllerclient.LocalActor(),
 				},
-				Runner: runner, Namespace: opts.Namespace, Timeout: timeout,
+				Runner: runner, Timeout: timeout,
 				Keep: opts.Keep, Stdout: stdout,
 			})
 		},
@@ -593,8 +592,7 @@ func runTelemetry(args []string, deps dependencies) int {
 
 	flags := commandFlagSet("telemetry smoke", "sandtrap-ops telemetry smoke [options]", deps)
 	controllerURL := flags.String("controller-url", "", "controller URL (default: SANDTRAP_CONTROLLER_URL, else "+controllerclient.DefaultURL+")")
-	namespace := flags.String("namespace", "", "sandbox namespace (default: the generated sandbox ID; the collector uses the namespace as sandbox.id)")
-	timeout := flags.String("timeout", "3m", "rollout wait and telemetry polling timeout, each")
+	timeout := flags.String("timeout", "3m", "timeout for the fixture rollout wait and, separately, for telemetry polling (each may take this long)")
 	keep := flags.Bool("keep", false, "keep the sandbox instead of destroying it")
 	if code, done := parseFlags(flags, args[1:]); done {
 		return code
@@ -602,16 +600,11 @@ func runTelemetry(args []string, deps dependencies) int {
 	if flags.NArg() != 0 {
 		return commandError(deps, "telemetry smoke does not accept positional arguments")
 	}
-	if *namespace != "" {
-		if err := validate.Namespace(*namespace); err != nil {
-			return commandError(deps, err.Error())
-		}
-	}
 	if err := validate.Timeout(*timeout); err != nil {
 		return commandError(deps, err.Error())
 	}
 	return operationResult("telemetry smoke", deps.telemetrySmoke(deps.ctx, telemetrySmokeOptions{
-		ControllerURL: *controllerURL, Namespace: *namespace, Timeout: *timeout, Keep: *keep,
+		ControllerURL: *controllerURL, Timeout: *timeout, Keep: *keep,
 	}), deps)
 }
 

@@ -186,9 +186,9 @@ func TestRunDispatchesEverySubcommandAndPreservesFlags(t *testing.T) {
 		},
 		{
 			name:        "telemetry smoke flags",
-			args:        []string{"telemetry", "smoke", "--controller-url", "http://127.0.0.1:9999", "--namespace", "smoke-ns", "--timeout", "90s", "--keep"},
+			args:        []string{"telemetry", "smoke", "--controller-url", "http://127.0.0.1:9999", "--timeout", "90s", "--keep"},
 			wantCommand: "telemetry smoke",
-			wantOptions: telemetrySmokeOptions{ControllerURL: "http://127.0.0.1:9999", Namespace: "smoke-ns", Timeout: "90s", Keep: true},
+			wantOptions: telemetrySmokeOptions{ControllerURL: "http://127.0.0.1:9999", Timeout: "90s", Keep: true},
 		},
 		{
 			name:        "bootstrap",
@@ -290,7 +290,6 @@ func TestInvalidArgumentsReturnUsageExitCode(t *testing.T) {
 		{"telemetry"},
 		{"telemetry", "unknown"},
 		{"telemetry", "smoke", "extra"},
-		{"telemetry", "smoke", "--namespace", "Bad"},
 		{"telemetry", "smoke", "--timeout", "soon"},
 		{"telemetry", "smoke", "--unknown"},
 		{"bootstrap", "extra"},

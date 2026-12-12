@@ -461,7 +461,6 @@ func TestDestroyFailureIsReported(t *testing.T) {
 func TestNamespaceComesFromInspectedSandbox(t *testing.T) {
 	h := newHarness(t)
 	h.ctrl.namespace = "custom-ns"
-	h.opts.Namespace = "custom-ns"
 	if err := h.run(); err != nil {
 		t.Fatalf("Run() = %v", err)
 	}

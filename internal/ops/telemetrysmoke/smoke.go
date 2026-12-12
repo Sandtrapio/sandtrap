@@ -68,8 +68,6 @@ type Options struct {
 	Forwarder  Forwarder
 	HTTP       *http.Client
 
-	// Namespace overrides the sandbox namespace. Empty means the sandbox ID.
-	Namespace string
 	// Timeout bounds the rollout wait and, separately, the telemetry polling.
 	Timeout        time.Duration
 	PollInterval   time.Duration
@@ -217,7 +215,7 @@ func notAttempted(cause error) []SignalResult {
 }
 
 func setup(ctx context.Context, opts Options, sandboxID, marker string) (string, error) {
-	if _, _, err := opts.Controller.Create(ctx, sandboxID, opts.Namespace, "smoke-create-"+marker); err != nil {
+	if _, _, err := opts.Controller.Create(ctx, sandboxID, "", "smoke-create-"+marker); err != nil {
 		return "", fmt.Errorf("create sandbox: %s", describe(err))
 	}
 	if _, _, err := opts.Controller.ProvisionResource(ctx, sandboxID, fixtureKind, "smoke-provision-"+marker); err != nil {
@@ -228,9 +226,6 @@ func setup(ctx context.Context, opts Options, sandboxID, marker string) (string,
 		return "", fmt.Errorf("inspect sandbox: %s", describe(err))
 	}
 	namespace := view.Sandbox.Namespace
-	if namespace == "" {
-		namespace = opts.Namespace
-	}
 	if namespace == "" {
 		namespace = sandboxID
 	}

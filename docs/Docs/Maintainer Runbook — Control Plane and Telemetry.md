@@ -234,7 +234,7 @@ What it does:
 1. Creates a sandbox with a fresh ID such as `smoke-20261212-101500-abcdef01`. The same string is the marker.
 2. Provisions the `http_api_fixture` through the controller and waits for its Deployment to roll out.
 3. Starts its own `kubectl port-forward` to the fixture Service and sends one `GET /api/work` with `X-Request-ID: <marker>`. It stops the port-forward when done.
-4. Reads each signal back through the controller's scoped telemetry queries, the same path as `sandtrap telemetry query`. It polls until the data appears or `--timeout` (default `3m`) runs out.
+4. Reads each signal back through the controller's scoped telemetry queries, the same path as `sandtrap telemetry query`. It polls until the data appears or `--timeout` (default `3m`) runs out. The timeout applies separately to the rollout wait and to the polling, so a run can take up to twice that long.
 5. Destroys the sandbox, also on failure, unless you pass `--keep`.
 
 How each signal is matched:
