@@ -193,7 +193,7 @@ func runController() {
 		platformstatus.HTTPProbe("backend.loki", envOr("LOKI_HEALTH_URL", "http://loki-gateway/loki/api/v1/status/buildinfo"), false, client),
 		platformstatus.HTTPProbe("backend.tempo", envOr("TEMPO_HEALTH_URL", "http://tempo:3200/ready"), false, client),
 		platformstatus.HTTPProbe("backend.prometheus", envOr("PROMETHEUS_HEALTH_URL", "http://prometheus-server/-/ready"), false, client),
-		platformstatus.HTTPProbe("backend.otel_collector", envOr("OTEL_COLLECTOR_HEALTH_URL", "http://otel-collector-opentelemetry-collector:13133/"), false, client),
+		platformstatus.HTTPProbe("backend.otel_collector", envOr("OTEL_COLLECTOR_HEALTH_URL", kubernetes.CollectorHealthURL), false, client),
 	)
 	mux := http.NewServeMux()
 	platformstatus.Handler{Checker: checker}.Register(mux)

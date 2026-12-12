@@ -80,7 +80,7 @@ kubectl -n sandtrap-system get pvc
 kubectl -n sandtrap-system get svc
 ```
 
-The expected releases are `postgresql`, `loki`, `tempo`, `prometheus`, and `otel-collector`. If a chart version or generated Service name differs, use `kubectl -n sandtrap-system get svc` as the source of truth rather than guessing endpoint names.
+The expected releases are `postgresql`, `loki`, `tempo`, `prometheus`, and `otel-collector`. The collector Service is named `otel-collector`. The name is set explicitly with `fullnameOverride` in `infra/values/otel-collector.yaml`; the chart would otherwise generate `otel-collector-opentelemetry-collector`. If a chart version or generated Service name for another component differs, use `kubectl -n sandtrap-system get svc` as the source of truth rather than guessing endpoint names.
 
 ## 3. Initialize platform metadata
 
@@ -222,6 +222,19 @@ kubectl -n sandtrap-system get pods
 ```
 
 
+
+### Collector rename (SB-160)
+
+Before SB-160 the chart generated the collector objects with the name `otel-collector-opentelemetry-collector`. They are now named `otel-collector`. The Argo CD application has `prune: false`, so sync creates the new objects and leaves the old ones. Skip this note on a cluster that never ran the old name.
+
+After the sync is healthy and `kubectl -n sandtrap-system get svc otel-collector` shows the Service, delete the old objects:
+
+```bash
+kubectl -n sandtrap-system delete deployment,service,configmap otel-collector-opentelemetry-collector
+kubectl delete clusterrolebinding,clusterrole otel-collector-opentelemetry-collector
+```
+
+The ServiceAccount `sandtrap-otel-collector` has a fixed name and is reused. Do not delete it. Until the old Deployment is gone, its pod also matches the new Service selector, so some telemetry may reach the old pod.
 
 ## 6. Maintainer-only telemetry access
 
