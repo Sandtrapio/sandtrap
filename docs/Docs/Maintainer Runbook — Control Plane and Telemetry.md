@@ -225,7 +225,7 @@ kubectl -n sandtrap-system get pods
 
 ## 6. Maintainer-only telemetry access
 
-Direct backend access remains temporary and restricted to host/platform maintainers for deep debugging. Do not expose these Services through an ingress, NodePort, or user credentials. Owner-scoped log, trace, and metric queries should go through `sandtrap telemetry query`, which enforces PostgreSQL ownership checks and adds the sandbox filter before calling Loki, Tempo, or Prometheus.
+Direct backend access remains temporary and restricted to host/platform maintainers for deep debugging. Do not expose these Services publicly through an ingress or NodePort, and do not hand out shared credentials for them. A narrow gateway published privately to the tailnet is allowed where an ADR defines it: the health gateway in [ADR 0006](adr/0006-private-railway-health-probes.md) and the push-only log ingest gateway in [ADR 0007](adr/0007-central-log-store-and-apps-outside-the-cluster.md). Owner-scoped log, trace, and metric queries should go through `sandtrap telemetry query`, which enforces PostgreSQL ownership checks and adds the sandbox filter before calling Loki, Tempo, or Prometheus.
 
 First find the installed service names and ports:
 
