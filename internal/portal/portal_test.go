@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -21,7 +22,7 @@ var ui = fstest.MapFS{
 
 func get(t *testing.T, h http.Handler, target string, hdr map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodGet, target, nil)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, target, nil)
 	for k, v := range hdr {
 		req.Header.Set(k, v)
 	}
@@ -202,7 +203,7 @@ func TestRoutesAndMethods(t *testing.T) {
 	if rec.Code != 404 || !strings.Contains(rec.Body.String(), `"error"`) || strings.Contains(rec.Body.String(), "<title>") {
 		t.Fatalf("unknown api: %d %s", rec.Code, rec.Body)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/api/status", nil)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/status", nil)
 	post := httptest.NewRecorder()
 	h.ServeHTTP(post, req)
 	if post.Code != 405 {
