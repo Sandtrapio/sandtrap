@@ -231,9 +231,16 @@ func pushBody(marker, origin string) []byte {
 		origin, time.Now().UnixNano(), marker))
 }
 
-// OTLP protobuf encodes the resource attribute telemetry.origin=external as
-// key, then field 2 (AnyValue) holding string_value "external".
-var externalOrigin = []byte("telemetry.origin\x12\x0a\x0a\x08external")
+// hasExternalOrigin reports whether the forwarded OTLP protobuf holds the
+// attribute telemetry.origin with the string value "external". A KeyValue is
+// key (field 1) and an AnyValue (field 2) holding string_value. Encoders may
+// write the two fields in either order; collector 0.158.0 writes the value
+// first.
+func hasExternalOrigin(body []byte) bool {
+	key := "\x0a\x10telemetry.origin"
+	value := "\x12\x0a\x0a\x08external"
+	return bytes.Contains(body, []byte(key+value)) || bytes.Contains(body, []byte(value+key))
+}
 
 func TestDockerGatewayWithRealCollector(t *testing.T) {
 	e := setupDocker(t)
@@ -289,8 +296,8 @@ func TestDockerGatewayWithRealCollector(t *testing.T) {
 			if r.Method != "POST" || r.Path != "/otlp/v1/logs" {
 				t.Errorf("forwarded %s %s, want POST /otlp/v1/logs", r.Method, r.Path)
 			}
-			if !bytes.Contains(r.Body, externalOrigin) {
-				t.Errorf("forwarded body lacks telemetry.origin=external; bytes after the key: %q", afterKey(r.Body))
+			if !hasExternalOrigin(r.Body) {
+				t.Errorf("forwarded body lacks telemetry.origin=external; bytes around the key: %q", aroundKey(r.Body))
 			}
 			if !bytes.Contains(r.Body, []byte("loggw-test")) {
 				t.Errorf("service.name did not pass through")
@@ -305,8 +312,8 @@ func TestDockerGatewayWithRealCollector(t *testing.T) {
 			t.Fatalf("push: status=%d err=%v", code, err)
 		}
 		for _, r := range e.waitFor(marker) {
-			if !bytes.Contains(r.Body, externalOrigin) {
-				t.Errorf("forwarded body lacks telemetry.origin=external; bytes after the key: %q", afterKey(r.Body))
+			if !hasExternalOrigin(r.Body) {
+				t.Errorf("forwarded body lacks telemetry.origin=external; bytes around the key: %q", aroundKey(r.Body))
 			}
 			for _, bad := range []string{"sbx-x", "owner-x", "res-x", "sandbox", "platform", "telemetry_origin", "sandbox_id"} {
 				if bytes.Contains(r.Body, []byte(bad)) {
@@ -320,18 +327,14 @@ func TestDockerGatewayWithRealCollector(t *testing.T) {
 	})
 }
 
-// afterKey returns the bytes that follow the telemetry.origin key, for failure output.
-func afterKey(body []byte) []byte {
+// aroundKey returns the bytes on both sides of the telemetry.origin key, for failure output.
+func aroundKey(body []byte) []byte {
 	key := []byte("telemetry.origin")
 	i := bytes.Index(body, key)
 	if i < 0 {
 		return nil
 	}
-	rest := body[i+len(key):]
-	if len(rest) > 24 {
-		rest = rest[:24]
-	}
-	return rest
+	return body[max(0, i-16):min(len(body), i+len(key)+16)]
 }
 
 func oversized() []byte {
