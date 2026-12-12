@@ -290,7 +290,7 @@ func TestDockerGatewayWithRealCollector(t *testing.T) {
 				t.Errorf("forwarded %s %s, want POST /otlp/v1/logs", r.Method, r.Path)
 			}
 			if !bytes.Contains(r.Body, externalOrigin) {
-				t.Errorf("forwarded body lacks telemetry.origin=external")
+				t.Errorf("forwarded body lacks telemetry.origin=external; bytes after the key: %q", afterKey(r.Body))
 			}
 			if !bytes.Contains(r.Body, []byte("loggw-test")) {
 				t.Errorf("service.name did not pass through")
@@ -299,14 +299,14 @@ func TestDockerGatewayWithRealCollector(t *testing.T) {
 	})
 
 	t.Run("a claim of sandbox origin is stored as external with no tenancy attributes", func(t *testing.T) {
-		marker := "loggw-claim-sandbox-1"
+		marker := "loggw-claim-1"
 		code, err := e.do("POST", "/v1/logs", "application/json", pushBody(marker, "sandbox"))
 		if err != nil || code != http.StatusOK {
 			t.Fatalf("push: status=%d err=%v", code, err)
 		}
 		for _, r := range e.waitFor(marker) {
 			if !bytes.Contains(r.Body, externalOrigin) {
-				t.Errorf("forwarded body lacks telemetry.origin=external")
+				t.Errorf("forwarded body lacks telemetry.origin=external; bytes after the key: %q", afterKey(r.Body))
 			}
 			for _, bad := range []string{"sbx-x", "owner-x", "res-x", "sandbox", "platform", "telemetry_origin", "sandbox_id"} {
 				if bytes.Contains(r.Body, []byte(bad)) {
@@ -318,6 +318,20 @@ func TestDockerGatewayWithRealCollector(t *testing.T) {
 			}
 		}
 	})
+}
+
+// afterKey returns the bytes that follow the telemetry.origin key, for failure output.
+func afterKey(body []byte) []byte {
+	key := []byte("telemetry.origin")
+	i := bytes.Index(body, key)
+	if i < 0 {
+		return nil
+	}
+	rest := body[i+len(key):]
+	if len(rest) > 24 {
+		rest = rest[:24]
+	}
+	return rest
 }
 
 func oversized() []byte {
