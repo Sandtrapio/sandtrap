@@ -1,0 +1,602 @@
+package telemetrysmoke
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sandtrap/platform/internal/controller"
+	"github.com/sandtrap/platform/internal/controllerclient"
+	"github.com/sandtrap/platform/internal/metadata"
+	"github.com/sandtrap/platform/internal/ops/opexec"
+)
+
+const canary = "CANARY-secret-log-body-4f1c"
+
+// fakeController serves the controller routes the check uses.
+type fakeController struct {
+	mu        sync.Mutex
+	server    *httptest.Server
+	results   map[string]string // signal -> backend JSON; missing means empty
+	failQuery map[string]string // signal -> error message to return with HTTP 502
+	queries   map[string][]string
+	created   int
+	destroyed int
+	namespace string
+
+	createStatus    int
+	provisionStatus int
+	inspectStatus   int
+	destroyStatus   int
+}
+
+func newFakeController(t *testing.T) *fakeController {
+	t.Helper()
+	f := &fakeController{
+		results:   map[string]string{},
+		failQuery: map[string]string{},
+		queries:   map[string][]string{},
+	}
+	mux := http.NewServeMux()
+	view := func(w http.ResponseWriter, id, state string) {
+		ns := f.namespace
+		if ns == "" {
+			ns = id
+		}
+		_ = json.NewEncoder(w).Encode(controller.SandboxView{Sandbox: metadata.Sandbox{ID: id, OwnerID: "alex", Namespace: ns, State: state}})
+	}
+	apiError := func(w http.ResponseWriter, status int, message string) {
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": "backend_error", "message": message}})
+	}
+	mux.HandleFunc("POST /api/v1/sandboxes", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.createStatus != 0 {
+			apiError(w, f.createStatus, canary)
+			return
+		}
+		f.created++
+		w.WriteHeader(http.StatusCreated)
+		var body struct{ ID string }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		view(w, body.ID, "running")
+	})
+	mux.HandleFunc("POST /api/v1/sandboxes/{id}/resources", func(w http.ResponseWriter, r *http.Request) {
+		if f.provisionStatus != 0 {
+			apiError(w, f.provisionStatus, canary)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		view(w, r.PathValue("id"), "running")
+	})
+	mux.HandleFunc("GET /api/v1/sandboxes/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if f.inspectStatus != 0 {
+			apiError(w, f.inspectStatus, canary)
+			return
+		}
+		view(w, r.PathValue("id"), "running")
+	})
+	mux.HandleFunc("DELETE /api/v1/sandboxes/{id}", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.destroyStatus != 0 {
+			apiError(w, f.destroyStatus, canary)
+			return
+		}
+		f.destroyed++
+		view(w, r.PathValue("id"), "torn_down")
+	})
+	mux.HandleFunc("POST /api/v1/sandboxes/{id}/telemetry/query", func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Signal, Query string }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.mu.Lock()
+		f.queries[body.Signal] = append(f.queries[body.Signal], body.Query)
+		message, fail := f.failQuery[body.Signal]
+		result, ok := f.results[body.Signal]
+		f.mu.Unlock()
+		if fail {
+			apiError(w, http.StatusBadGateway, message)
+			return
+		}
+		if !ok {
+			result = `{"data":{"result":[]},"traces":[]}`
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"sandbox_id":     r.PathValue("id"),
+			"signal":         body.Signal,
+			"scoped_query":   "scoped(" + body.Signal + "):" + body.Query,
+			"applied_filter": "x",
+			"result":         json.RawMessage(result),
+		})
+	})
+	f.server = httptest.NewServer(mux)
+	t.Cleanup(f.server.Close)
+	return f
+}
+
+func (f *fakeController) client() *controllerclient.Client {
+	return &controllerclient.Client{BaseURL: f.server.URL, ActorID: "alex"}
+}
+
+func (f *fakeController) passAll() {
+	f.results[SignalLogs] = `{"data":{"result":[{"stream":{"a":"b"},"values":[["1","` + canary + `"]]}]}}`
+	f.results[SignalMetrics] = `{"data":{"result":[{"metric":{},"values":[[1,"0"],[2,"3"]]}]}}`
+	f.results[SignalTraces] = `{"traces":[{"traceID":"abc","rootTraceName":"` + canary + `"}]}`
+}
+
+// fakeFixture is the workload behind the forwarder.
+type fakeFixture struct {
+	server  *httptest.Server
+	mu      sync.Mutex
+	work    []string // X-Request-ID of each /api/work call
+	status  int
+	stopped int
+}
+
+func newFakeFixture(t *testing.T) *fakeFixture {
+	t.Helper()
+	f := &fakeFixture{}
+	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/work" || r.Method != http.MethodGet {
+			http.NotFound(w, r)
+			return
+		}
+		f.mu.Lock()
+		f.work = append(f.work, r.Header.Get("X-Request-ID"))
+		status := f.status
+		f.mu.Unlock()
+		if status != 0 {
+			w.WriteHeader(status)
+		}
+		_, _ = w.Write([]byte(`{"status":"completed"}`))
+	}))
+	t.Cleanup(f.server.Close)
+	return f
+}
+
+type fakeForwarder struct {
+	fixture   *fakeFixture
+	err       error
+	namespace string
+}
+
+func (f *fakeForwarder) Forward(_ context.Context, namespace string) (string, func(), error) {
+	f.namespace = namespace
+	if f.err != nil {
+		return "", nil, f.err
+	}
+	return f.fixture.server.URL, func() { f.fixture.mu.Lock(); f.fixture.stopped++; f.fixture.mu.Unlock() }, nil
+}
+
+// scriptedRunner answers kubectl Output calls.
+type scriptedRunner struct {
+	rolloutErr   error
+	endpoint     string
+	endpointErr  error
+	commands     [][]string
+	runStarted   chan struct{}
+	runErr       error
+	runReturnNow bool
+}
+
+func (r *scriptedRunner) Output(_ context.Context, name string, args []string) ([]byte, error) {
+	r.commands = append(r.commands, append([]string{name}, args...))
+	joined := strings.Join(args, " ")
+	switch {
+	case strings.Contains(joined, "rollout status"):
+		return []byte("deployment successfully rolled out"), r.rolloutErr
+	case strings.Contains(joined, "jsonpath"):
+		return []byte(r.endpoint), r.endpointErr
+	}
+	return nil, fmt.Errorf("unexpected command %s", joined)
+}
+
+func (r *scriptedRunner) Run(ctx context.Context, spec opexec.Spec) error {
+	r.commands = append(r.commands, append([]string{spec.Name}, spec.Args...))
+	if r.runStarted != nil {
+		close(r.runStarted)
+	}
+	if r.runReturnNow {
+		return r.runErr
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (r *scriptedRunner) LookPath(file string) (string, error) { return "/usr/bin/" + file, nil }
+
+type harness struct {
+	ctrl    *fakeController
+	fixture *fakeFixture
+	fwd     *fakeForwarder
+	runner  *scriptedRunner
+	out     *bytes.Buffer
+	opts    Options
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	h := &harness{
+		ctrl:    newFakeController(t),
+		fixture: newFakeFixture(t),
+		runner:  &scriptedRunner{endpoint: "http://collector.example.invalid:4318"},
+		out:     &bytes.Buffer{},
+	}
+	h.ctrl.passAll()
+	h.fwd = &fakeForwarder{fixture: h.fixture}
+	h.opts = Options{
+		Controller:     h.ctrl.client(),
+		Runner:         h.runner,
+		Forwarder:      h.fwd,
+		Timeout:        300 * time.Millisecond,
+		PollInterval:   5 * time.Millisecond,
+		CleanupTimeout: time.Second,
+		Stdout:         h.out,
+		Now:            func() time.Time { return time.Date(2026, 12, 12, 10, 15, 0, 0, time.UTC) },
+		Rand:           bytes.NewReader([]byte{0xab, 0xcd, 0xef, 0x01}),
+	}
+	return h
+}
+
+func (h *harness) run() error { return Run(context.Background(), h.opts) }
+
+const wantMarker = "smoke-20261212-101500-abcdef01"
+
+func line(out, prefix string) string {
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, prefix) {
+			return l
+		}
+	}
+	return ""
+}
+
+func TestAllSignalsPass(t *testing.T) {
+	h := newHarness(t)
+	if err := h.run(); err != nil {
+		t.Fatalf("Run() = %v\n%s", err, h.out)
+	}
+	out := h.out.String()
+	for _, want := range []string{
+		"sandbox: " + wantMarker, "marker: " + wantMarker,
+		"started: 2026-12-12T10:15:00Z", "finished: 2026-12-12T10:15:00Z",
+		"sandbox cleanup: destroyed", "result: PASS (3 of 3 signals)",
+		"matched on the sandbox ID",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	for signal, path := range map[string]string{SignalLogs: "/v1/logs", SignalMetrics: "/v1/metrics", SignalTraces: "/v1/traces"} {
+		l := line(out, signal+":")
+		if !strings.Contains(l, "PASS") || !strings.Contains(l, "endpoint=http://collector.example.invalid:4318"+path) || !strings.Contains(l, "query=scoped("+signal+")") {
+			t.Errorf("%s line = %q", signal, l)
+		}
+	}
+	if strings.Contains(out, canary) {
+		t.Errorf("output leaked backend payload:\n%s", out)
+	}
+	if !strings.Contains(h.out.String(), wantMarker) {
+		t.Error("marker missing")
+	}
+
+	if got := h.fixture.work; len(got) != 1 || got[0] != wantMarker {
+		t.Errorf("fixture requests = %v, want exactly one with the marker", got)
+	}
+	if h.fixture.stopped != 1 {
+		t.Errorf("forwarder stop called %d times", h.fixture.stopped)
+	}
+	if h.ctrl.created != 1 || h.ctrl.destroyed != 1 {
+		t.Errorf("created=%d destroyed=%d", h.ctrl.created, h.ctrl.destroyed)
+	}
+	if got := h.ctrl.queries[SignalLogs]; len(got) != 1 || got[0] != `| request_id="`+wantMarker+`"` {
+		t.Errorf("log queries = %v", got)
+	}
+	if got := h.ctrl.queries[SignalTraces]; len(got) != 1 || got[0] != `{ span.request.id = "`+wantMarker+`" }` {
+		t.Errorf("trace queries = %v", got)
+	}
+	if got := h.ctrl.queries[SignalMetrics]; len(got) != 1 || got[0] != "sandtrap_fixture_requests_total" {
+		t.Errorf("metric queries = %v", got)
+	}
+	if h.fwd.namespace != wantMarker {
+		t.Errorf("forward namespace = %q", h.fwd.namespace)
+	}
+}
+
+func TestOneSignalMissingStillReportsOthers(t *testing.T) {
+	h := newHarness(t)
+	delete(h.ctrl.results, SignalTraces)
+	err := h.run()
+	if !errors.Is(err, ErrSignalsFailed) {
+		t.Fatalf("Run() = %v, want ErrSignalsFailed", err)
+	}
+	out := h.out.String()
+	if l := line(out, "traces:"); !strings.Contains(l, "FAIL") || !strings.Contains(l, "not found within 300ms") {
+		t.Errorf("traces line = %q", l)
+	}
+	for _, signal := range []string{SignalLogs, SignalMetrics} {
+		if l := line(out, signal+":"); !strings.Contains(l, "PASS") {
+			t.Errorf("%s line = %q", signal, l)
+		}
+	}
+	if !strings.Contains(out, "result: FAIL (1 of 3 signals)") {
+		t.Errorf("output:\n%s", out)
+	}
+	if h.ctrl.destroyed != 1 {
+		t.Errorf("destroyed = %d", h.ctrl.destroyed)
+	}
+	if len(h.ctrl.queries[SignalTraces]) < 2 {
+		t.Errorf("traces were not polled: %d", len(h.ctrl.queries[SignalTraces]))
+	}
+	if len(h.ctrl.queries[SignalLogs]) != 1 {
+		t.Errorf("passed signal was polled again: %d", len(h.ctrl.queries[SignalLogs]))
+	}
+}
+
+func TestMetricBelowOneFails(t *testing.T) {
+	h := newHarness(t)
+	h.ctrl.results[SignalMetrics] = `{"data":{"result":[{"value":[1,"0"]}]}}`
+	if err := h.run(); !errors.Is(err, ErrSignalsFailed) {
+		t.Fatalf("Run() = %v", err)
+	}
+	if l := line(h.out.String(), "metrics:"); !strings.Contains(l, "FAIL") {
+		t.Errorf("metrics line = %q", l)
+	}
+}
+
+func TestQueryErrorsAreSanitised(t *testing.T) {
+	h := newHarness(t)
+	h.ctrl.failQuery[SignalLogs] = canary + strings.Repeat(" body", 100)
+	h.ctrl.results[SignalMetrics] = `{"data":{"result":"x"}}`
+	err := h.run()
+	if !errors.Is(err, ErrSignalsFailed) {
+		t.Fatalf("Run() = %v", err)
+	}
+	out := h.out.String()
+	if strings.Contains(out, canary) {
+		t.Errorf("output leaked error body:\n%s", out)
+	}
+	if l := line(out, "logs:"); !strings.Contains(l, "FAIL") || !strings.Contains(l, "controller HTTP 502 (backend_error)") {
+		t.Errorf("logs line = %q", l)
+	}
+	if l := line(out, "metrics:"); !strings.Contains(l, "FAIL") || !strings.Contains(l, "unreadable response") {
+		t.Errorf("metrics line = %q", l)
+	}
+	if l := line(out, "traces:"); !strings.Contains(l, "PASS") {
+		t.Errorf("traces line = %q", l)
+	}
+}
+
+func TestCleanupHappensOnSetupFailure(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*harness)
+		want   string
+	}{
+		{"provision", func(h *harness) { h.ctrl.provisionStatus = 500 }, "provision fixture: controller HTTP 500 (backend_error)"},
+		{"inspect", func(h *harness) { h.ctrl.inspectStatus = 404 }, "inspect sandbox: controller HTTP 404"},
+		{"rollout", func(h *harness) { h.runner.rolloutErr = errors.New("timed out") }, "fixture deployment did not become ready within 300ms"},
+		{"forward", func(h *harness) { h.fwd.err = errors.New("no port") }, "port-forward to fixture: no port"},
+		{"fixture status", func(h *harness) { h.fixture.status = 503 }, "fixture request returned HTTP 503"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			h := newHarness(t)
+			test.mutate(h)
+			if err := h.run(); !errors.Is(err, ErrSignalsFailed) {
+				t.Fatalf("Run() = %v", err)
+			}
+			out := h.out.String()
+			if !strings.Contains(out, test.want) {
+				t.Errorf("output lacks %q:\n%s", test.want, out)
+			}
+			if h.ctrl.destroyed != 1 {
+				t.Errorf("destroyed = %d, want 1", h.ctrl.destroyed)
+			}
+			for _, signal := range []string{SignalLogs, SignalMetrics, SignalTraces} {
+				if l := line(out, signal+":"); !strings.Contains(l, "FAIL") || !strings.Contains(l, "not queried") {
+					t.Errorf("%s line = %q", signal, l)
+				}
+			}
+			if strings.Contains(out, canary) {
+				t.Errorf("output leaked body:\n%s", out)
+			}
+			if len(h.ctrl.queries) != 0 {
+				t.Errorf("telemetry was queried after setup failure: %v", h.ctrl.queries)
+			}
+		})
+	}
+}
+
+func TestCreateFailureStillAttemptsDestroy(t *testing.T) {
+	h := newHarness(t)
+	h.ctrl.createStatus = 500
+	if err := h.run(); !errors.Is(err, ErrSignalsFailed) {
+		t.Fatalf("Run() = %v", err)
+	}
+	if !strings.Contains(h.out.String(), "create sandbox: controller HTTP 500") {
+		t.Errorf("output:\n%s", h.out)
+	}
+	if strings.Contains(h.out.String(), canary) {
+		t.Error("leaked body")
+	}
+}
+
+func TestKeepSkipsDestroy(t *testing.T) {
+	h := newHarness(t)
+	h.opts.Keep = true
+	if err := h.run(); err != nil {
+		t.Fatalf("Run() = %v", err)
+	}
+	if h.ctrl.destroyed != 0 {
+		t.Errorf("destroyed = %d", h.ctrl.destroyed)
+	}
+	if !strings.Contains(h.out.String(), "sandbox cleanup: kept (--keep)") {
+		t.Errorf("output:\n%s", h.out)
+	}
+}
+
+func TestDestroyFailureIsReported(t *testing.T) {
+	h := newHarness(t)
+	h.ctrl.destroyStatus = 500
+	if err := h.run(); err != nil {
+		t.Fatalf("Run() = %v", err)
+	}
+	out := h.out.String()
+	if !strings.Contains(out, "FAILED to destroy (controller HTTP 500") || strings.Contains(out, canary) {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
+func TestNamespaceComesFromInspectedSandbox(t *testing.T) {
+	h := newHarness(t)
+	h.ctrl.namespace = "custom-ns"
+	h.opts.Namespace = "custom-ns"
+	if err := h.run(); err != nil {
+		t.Fatalf("Run() = %v", err)
+	}
+	if h.fwd.namespace != "custom-ns" {
+		t.Errorf("namespace = %q", h.fwd.namespace)
+	}
+	found := false
+	for _, c := range h.runner.commands {
+		if strings.Contains(strings.Join(c, " "), "-n custom-ns rollout status deployment/sandtrap-http-fixture") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("rollout command not found: %v", h.runner.commands)
+	}
+}
+
+func TestEndpointUnknownDoesNotFailSignals(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		endpoint string
+		err      error
+		want     string
+	}{
+		{"read error", "", errors.New("boom"), "unknown (could not read the fixture Deployment)"},
+		{"empty", "  ", nil, "unknown (OTEL_EXPORTER_OTLP_ENDPOINT is not set)"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.runner.endpoint, h.runner.endpointErr = test.endpoint, test.err
+			if err := h.run(); err != nil {
+				t.Fatalf("Run() = %v", err)
+			}
+			if !strings.Contains(h.out.String(), test.want) {
+				t.Errorf("output:\n%s", h.out)
+			}
+		})
+	}
+}
+
+func TestContextCancelStillCleansUp(t *testing.T) {
+	h := newHarness(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	h.ctrl.results = map[string]string{}
+	h.opts.Timeout = time.Minute
+	go func() { time.Sleep(30 * time.Millisecond); cancel() }()
+	if err := Run(ctx, h.opts); !errors.Is(err, ErrSignalsFailed) {
+		t.Fatalf("Run() = %v", err)
+	}
+	if h.ctrl.destroyed != 1 {
+		t.Errorf("destroyed = %d", h.ctrl.destroyed)
+	}
+}
+
+func TestMarkerIsValidSandboxID(t *testing.T) {
+	marker, err := NewMarker(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), bytes.NewReader([]byte{1, 2, 3, 4}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if marker != "smoke-20260102-030405-01020304" {
+		t.Errorf("marker = %q", marker)
+	}
+	if !regexp.MustCompile(`^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$`).MatchString(marker) || len(marker) > 63 {
+		t.Errorf("marker %q is not a DNS label", marker)
+	}
+	if _, err := NewMarker(time.Now(), bytes.NewReader(nil)); err == nil {
+		t.Error("NewMarker succeeded without randomness")
+	}
+}
+
+func TestRunFailsWhenRandomnessFails(t *testing.T) {
+	h := newHarness(t)
+	h.opts.Rand = bytes.NewReader(nil)
+	if err := h.run(); err == nil || errors.Is(err, ErrSignalsFailed) {
+		t.Fatalf("Run() = %v", err)
+	}
+}
+
+func TestDefaultsFillIn(t *testing.T) {
+	var o Options
+	o.defaults()
+	if o.Timeout != defaultTimeout || o.PollInterval != defaultPollInterval || o.CleanupTimeout != defaultCleanup {
+		t.Errorf("durations = %v %v %v", o.Timeout, o.PollInterval, o.CleanupTimeout)
+	}
+	if o.Runner == nil || o.HTTP == nil || o.Forwarder == nil || o.Stdout == nil || o.Now == nil || o.Rand == nil {
+		t.Errorf("defaults missing: %+v", o)
+	}
+}
+
+func TestCountParsers(t *testing.T) {
+	tests := []struct {
+		name  string
+		count func(json.RawMessage) (int, error)
+		body  string
+		want  int
+		bad   bool
+	}{
+		{"loki two", countLoki, `{"data":{"result":[{},{}]}}`, 2, false},
+		{"loki empty", countLoki, `{"data":{"result":[]}}`, 0, false},
+		{"loki bad", countLoki, `x`, 0, true},
+		{"tempo one", countTempo, `{"traces":[{}]}`, 1, false},
+		{"tempo none", countTempo, `{"traces":[]}`, 0, false},
+		{"tempo bad", countTempo, `x`, 0, true},
+		{"prom range", countPrometheus, `{"data":{"result":[{"values":[[1,"0"],[2,"1"]]},{"values":[[1,"0"]]}]}}`, 1, false},
+		{"prom instant", countPrometheus, `{"data":{"result":[{"value":[1,"2.5"]}]}}`, 1, false},
+		{"prom low", countPrometheus, `{"data":{"result":[{"value":[1,"0.5"]}]}}`, 0, false},
+		{"prom malformed sample", countPrometheus, `{"data":{"result":[{"value":[1]},{"value":[1,5]},{"value":[1,"x"]}]}}`, 0, false},
+		{"prom bad", countPrometheus, `x`, 0, true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := test.count(json.RawMessage(test.body))
+			if (err != nil) != test.bad || got != test.want {
+				t.Fatalf("got %d, %v; want %d, bad=%v", got, err, test.want, test.bad)
+			}
+		})
+	}
+}
+
+func TestSanitizeAndDescribe(t *testing.T) {
+	long := errors.New("line one\n\tline two " + strings.Repeat("x", 300))
+	got := sanitize(long)
+	if strings.ContainsAny(got, "\n\t") || len(got) > maxErrorLength+3 || !strings.HasSuffix(got, "...") {
+		t.Errorf("sanitize = %q", got)
+	}
+	if got := describe(&controllerclient.APIError{Status: 500, Message: canary}); got != "controller HTTP 500" {
+		t.Errorf("describe = %q", got)
+	}
+	if got := describe(&controllerclient.APIError{Status: 500, Code: "bad code!\n" + canary[:3], Message: canary}); strings.ContainsAny(got, "! \n") && strings.Contains(got, canary) {
+		t.Errorf("describe = %q", got)
+	}
+	if got := describe(errors.New("plain")); got != "plain" {
+		t.Errorf("describe = %q", got)
+	}
+	if orNone("") != "none" || orNone("x") != "x" {
+		t.Error("orNone")
+	}
+}

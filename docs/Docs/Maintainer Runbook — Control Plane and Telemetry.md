@@ -221,7 +221,45 @@ kubectl -n sandtrap-system logs deployment/otel-collector --tail=100
 kubectl -n sandtrap-system get pods
 ```
 
+### Smoke check: logs, metrics and traces end to end
 
+One command shows that the shared collector carries all three signals from a sandbox workload to Loki, Prometheus and Tempo:
+
+```bash
+go run ./cmd/sandtrap-ops telemetry smoke
+```
+
+What it does:
+
+1. Creates a sandbox with a fresh ID such as `smoke-20261212-101500-abcdef01`. The same string is the marker.
+2. Provisions the `http_api_fixture` through the controller and waits for its Deployment to roll out.
+3. Starts its own `kubectl port-forward` to the fixture Service and sends one `GET /api/work` with `X-Request-ID: <marker>`. It stops the port-forward when done.
+4. Reads each signal back through the controller's scoped telemetry queries, the same path as `sandtrap telemetry query`. It polls until the data appears or `--timeout` (default `3m`) runs out.
+5. Destroys the sandbox, also on failure, unless you pass `--keep`.
+
+How each signal is matched:
+
+- Logs: the log attribute `request.id`, which Loki stores as `request_id`. The marker is the value.
+- Traces: the span attribute `request.id`. The marker is the value.
+- Metrics: the counter `sandtrap_fixture_requests_total` has no per-request marker, because that would be a cardinality problem. The marker is the sandbox ID, which the controller adds to the query. The check needs a sample with a value of at least 1.
+
+It prints one line per signal with the OTLP endpoint the workload sent to (read from the fixture Deployment), the scoped query the controller ran, and PASS or FAIL. A failure in one signal does not hide the others. Exit code is `0` if all three pass, `1` if any fail, `2` for bad arguments.
+
+It needs:
+
+- The controller port-forward from section 4, or `--controller-url` / `SANDTRAP_CONTROLLER_URL`.
+- `kubectl` access to the cluster.
+- The http-api fixture digest set on the controller. Run `go run ./cmd/sandtrap-ops fixture prepare` first if provisioning is refused.
+
+Record on the Linear issue:
+
+- The sandbox ID, the marker, and the UTC `started` and `finished` times from the output.
+- The Git revision you ran (`git rev-parse HEAD`).
+- The three result lines.
+
+Do not paste credentials or raw log bodies. The command prints neither.
+
+If it passes, the sandbox is already gone. Use `--keep` only when you need to inspect the sandbox by hand, and destroy it afterwards with `sandtrap sandbox destroy`.
 
 ## 6. Maintainer-only telemetry access
 
