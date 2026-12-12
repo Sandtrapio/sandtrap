@@ -1,0 +1,163 @@
+# Log ingest gateway (SB-164, ADR 0007).
+#
+# A second OpenTelemetry Collector with one OTLP/HTTP receiver and one logs
+# pipeline. Apps outside the cluster push logs here over the tailnet. It is
+# separate from the shared collector (infra/values/otel-collector.yaml), whose
+# sandbox pipeline and ports are untouched.
+#
+# Port 9318 is deliberate. The sandbox egress policy
+# (internal/kubernetes/adapter.go) allows TCP 4317 and 4318 into sandtrap-system.
+# The gateway must listen on neither. The NetworkPolicy below admits only the
+# Tailscale operator namespace.
+#
+# The tailnet name, tag and the operator are prerequisites, see
+# the Maintainer Runbook (section "Log ingest gateway").
+mode: deployment
+replicaCount: 1
+fullnameOverride: log-ingest-gateway
+image:
+  repository: otel/opentelemetry-collector-contrib
+command:
+  name: otelcol-contrib
+serviceAccount:
+  create: true
+  name: log-ingest-gateway
+  automountServiceAccountToken: false
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+alternateConfig:
+  extensions:
+    health_check:
+      endpoint: ${env:MY_POD_IP}:13133
+  receivers:
+    otlp/external:
+      protocols:
+        # HTTP only. No gRPC. Without a traces or metrics pipeline the
+        # receiver does not register /v1/traces or /v1/metrics.
+        http:
+          endpoint: ${env:MY_POD_IP}:9318
+          # 1 MiB per request, measured by the receiver.
+          max_request_body_size: 1048576
+  processors:
+    memory_limiter:
+      check_interval: 1s
+      limit_mib: 192
+      spike_limit_mib: 48
+    # Whatever the sender set, the platform owns these attributes. Loki turns
+    # "." into "_" when it makes labels, so both spellings are removed. This is
+    # done at resource, scope and log record level. error_mode propagate drops
+    # a batch if a statement fails, rather than letting it through unchanged.
+    transform/external:
+      error_mode: propagate
+      log_statements:
+        - context: resource
+          statements:
+            - delete_matching_keys(attributes, "^(sandbox|platform)[._].*")
+            - delete_matching_keys(attributes, "^telemetry[._]origin$")
+            - set(attributes["telemetry.origin"], "external")
+        - context: scope
+          statements:
+            - delete_matching_keys(attributes, "^(sandbox|platform)[._].*")
+            - delete_matching_keys(attributes, "^telemetry[._]origin$")
+        - context: log
+          statements:
+            - delete_matching_keys(attributes, "^(sandbox|platform)[._].*")
+            - delete_matching_keys(attributes, "^telemetry[._]origin$")
+    batch:
+      timeout: 5s
+      send_batch_size: 1000
+      send_batch_max_size: 2000
+  exporters:
+    otlphttp/loki:
+      endpoint: http://loki-gateway:80/otlp
+  service:
+    extensions: [health_check]
+    pipelines:
+      logs/external:
+        receivers: [otlp/external]
+        processors: [memory_limiter, transform/external, batch]
+        exporters: [otlphttp/loki]
+ports:
+  otlp:
+    enabled: false
+  otlp-http:
+    enabled: false
+  jaeger-compact:
+    enabled: false
+  jaeger-thrift:
+    enabled: false
+  jaeger-grpc:
+    enabled: false
+  zipkin:
+    enabled: false
+  metrics:
+    enabled: false
+  health-check:
+    enabled: false
+  ingest-http:
+    enabled: true
+    containerPort: 9318
+    servicePort: 9318
+    protocol: TCP
+# The health check port is not declared, so it is not on the Service or in the
+# NetworkPolicy. Kubelet probes it by number.
+livenessProbe:
+  httpGet:
+    port: 13133
+    path: /
+readinessProbe:
+  httpGet:
+    port: 13133
+    path: /
+service:
+  type: ClusterIP
+  annotations:
+    # Published to the tailnet by the Tailscale Kubernetes Operator, as the
+    # health gateway is (deploy/health-gateway/service.yaml). Never set
+    # tailscale.com/funnel. Tags apply only when the proxy is created.
+    tailscale.com/expose: "true"
+    tailscale.com/hostname: sandtrap-log-gateway
+    tailscale.com/tags: "tag:sandtrap-log-gateway"
+networkPolicy:
+  enabled: true
+  allowIngressFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: tailscale
+  egressRules:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: loki
+              app.kubernetes.io/component: gateway
+      ports:
+        - protocol: TCP
+          port: 8080
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53

@@ -31,6 +31,7 @@ var requiredApps = []string{
 	"observability-tempo",
 	"observability-prometheus",
 	"observability-otel-collector",
+	"observability-otel-log-gateway",
 	"sandtrap-controller",
 	"postgres-backup",
 }
@@ -40,6 +41,7 @@ var observabilityApps = []string{
 	"observability-tempo",
 	"observability-prometheus",
 	"observability-otel-collector",
+	"observability-otel-log-gateway",
 }
 
 type applicationResource struct {

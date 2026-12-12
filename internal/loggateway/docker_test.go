@@ -1,0 +1,327 @@
+package loggateway
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+// This test runs the real collector-contrib image with the gateway's committed
+// config against a fake Loki. It runs only when SANDTRAP_LOGGATEWAY_DOCKER=1.
+//
+//	SANDTRAP_LOGGATEWAY_DOCKER=1 go test ./internal/loggateway -run Docker -v
+//
+// SANDTRAP_LOGGATEWAY_IMAGE overrides the image. The default is the tag the
+// chart opentelemetry-collector 0.170.0 deploys (its appVersion).
+const defaultImage = "otel/opentelemetry-collector-contrib:0.158.0"
+
+type recorded struct {
+	Method string `json:"method"`
+	Path   string `json:"path"`
+	Body   []byte `json:"body"`
+}
+
+type dockerEnv struct {
+	t       *testing.T
+	ctx     context.Context
+	network string
+	gateway string // host:port of the published gateway port
+	control string // host:port of the fake Loki control port
+}
+
+func docker(ctx context.Context, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	err := cmd.Run()
+	if err != nil {
+		return out.String(), fmt.Errorf("docker %s: %w: %s", strings.Join(args, " "), err, errb.String())
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+func mustDocker(ctx context.Context, t *testing.T, args ...string) string {
+	t.Helper()
+	out, err := docker(ctx, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func publishedAddr(ctx context.Context, t *testing.T, name, port string) string {
+	t.Helper()
+	out := mustDocker(ctx, t, "port", name, port)
+	line := strings.Split(out, "\n")[0]
+	addr := strings.TrimSpace(line)
+	addr = strings.Replace(addr, "0.0.0.0", "127.0.0.1", 1)
+	return addr
+}
+
+func setupDocker(t *testing.T) *dockerEnv {
+	t.Helper()
+	if os.Getenv("SANDTRAP_LOGGATEWAY_DOCKER") != "1" {
+		t.Skip("set SANDTRAP_LOGGATEWAY_DOCKER=1 to run the collector image test")
+	}
+	if _, err := exec.LookPath("docker"); err != nil {
+		t.Skip("docker not found")
+	}
+	image := os.Getenv("SANDTRAP_LOGGATEWAY_IMAGE")
+	if image == "" {
+		image = defaultImage
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	t.Cleanup(cancel)
+
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil { //nolint:gosec // the container user must read the mount
+		t.Fatal(err)
+	}
+	// The config the chart renders into relay.yaml is alternateConfig as it is.
+	raw, err := yaml.Marshal(config(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "relay.yaml"), raw, 0o644); err != nil { //nolint:gosec // see above
+		t.Fatal(err)
+	}
+	fake := filepath.Join(dir, "fakeloki")
+	build := exec.CommandContext(ctx, "go", "build", "-o", fake, "./internal/loggateway/testdata/fakeloki")
+	build.Dir = repoRoot(t)
+	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build fakeloki: %v: %s", err, out)
+	}
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	e := &dockerEnv{t: t, ctx: ctx, network: "loggw-net-" + suffix}
+	lokiName, gwName := "loggw-loki-"+suffix, "loggw-gateway-"+suffix
+	t.Cleanup(func() {
+		cctx, ccancel := context.WithTimeout(context.Background(), time.Minute)
+		defer ccancel()
+		if t.Failed() {
+			if logs, err := docker(cctx, "logs", "--tail", "60", gwName); err == nil || logs != "" {
+				t.Logf("gateway container log (tail):\n%s", logs)
+			}
+		}
+		for _, n := range []string{gwName, lokiName} {
+			if _, err := docker(cctx, "rm", "-f", n); err != nil {
+				t.Logf("cleanup: %v", err)
+			}
+		}
+		if _, err := docker(cctx, "network", "rm", e.network); err != nil {
+			t.Logf("cleanup: %v", err)
+		}
+	})
+
+	mustDocker(ctx, t, "network", "create", e.network)
+	// The fake Loki answers as loki-gateway:80, the name in the committed config.
+	mustDocker(ctx, t, "run", "-d", "--name", lokiName, "--network", e.network,
+		"--network-alias", "loki-gateway", "-p", "127.0.0.1::8081",
+		"-v", fake+":/fakeloki:ro", "--entrypoint", "/fakeloki", image)
+	mustDocker(ctx, t, "run", "-d", "--name", gwName, "--network", e.network,
+		"-p", "127.0.0.1::9318", "-e", "MY_POD_IP=0.0.0.0",
+		"-v", filepath.Join(dir, "relay.yaml")+":/conf/relay.yaml:ro",
+		image, "--config=/conf/relay.yaml")
+	e.control = publishedAddr(ctx, t, lokiName, "8081/tcp")
+	e.gateway = publishedAddr(ctx, t, gwName, "9318/tcp")
+
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		resp, err := e.do("POST", "/v1/logs", "application/json", []byte(`{"resourceLogs":[]}`))
+		if err == nil && resp < 300 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("gateway not ready: status=%d err=%v", resp, err)
+		}
+		time.Sleep(time.Second)
+	}
+	return e
+}
+
+// do sends one request to the gateway and returns the status code.
+func (e *dockerEnv) do(method, path, contentType string, body []byte) (int, error) {
+	req, err := http.NewRequestWithContext(e.ctx, method, "http://"+e.gateway+path, bytes.NewReader(body))
+	if err != nil {
+		return 0, err
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.StatusCode, nil
+}
+
+func (e *dockerEnv) recorded() []recorded {
+	e.t.Helper()
+	req, err := http.NewRequestWithContext(e.ctx, http.MethodGet, "http://"+e.control+"/recorded", nil)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var out []recorded
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		e.t.Fatal(err)
+	}
+	return out
+}
+
+func (e *dockerEnv) waitFor(marker string) []recorded {
+	e.t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		var hits []recorded
+		for _, r := range e.recorded() {
+			if bytes.Contains(r.Body, []byte(marker)) {
+				hits = append(hits, r)
+			}
+		}
+		if len(hits) > 0 {
+			return hits
+		}
+		if time.Now().After(deadline) {
+			e.t.Fatalf("marker %q never reached the fake Loki", marker)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+// pushBody builds an OTLP/JSON log push. Resource, scope and record carry the
+// attributes a hostile sender might set.
+func pushBody(marker, origin string) []byte {
+	return []byte(fmt.Sprintf(`{"resourceLogs":[{"resource":{"attributes":[
+  {"key":"service.name","value":{"stringValue":"loggw-test"}},
+  {"key":"telemetry.origin","value":{"stringValue":%q}},
+  {"key":"sandbox.id","value":{"stringValue":"sbx-x"}},
+  {"key":"sandbox.owner.id","value":{"stringValue":"owner-x"}},
+  {"key":"platform.resource.id","value":{"stringValue":"res-x"}},
+  {"key":"sandbox_id","value":{"stringValue":"sbx-x"}}]},
+ "scopeLogs":[{"scope":{"name":"s","attributes":[
+    {"key":"sandbox.id","value":{"stringValue":"sbx-x"}},
+    {"key":"telemetry.origin","value":{"stringValue":"sandbox"}}]},
+  "logRecords":[{"timeUnixNano":"%d","severityText":"INFO","body":{"stringValue":%q},
+    "attributes":[
+      {"key":"sandbox_id","value":{"stringValue":"sbx-x"}},
+      {"key":"sandbox.id","value":{"stringValue":"sbx-x"}},
+      {"key":"telemetry_origin","value":{"stringValue":"sandbox"}},
+      {"key":"telemetry.origin","value":{"stringValue":"sandbox"}},
+      {"key":"platform.resource.id","value":{"stringValue":"res-x"}}]}]}]}]}`,
+		origin, time.Now().UnixNano(), marker))
+}
+
+// OTLP protobuf encodes the resource attribute telemetry.origin=external as
+// key, then field 2 (AnyValue) holding string_value "external".
+var externalOrigin = []byte("telemetry.origin\x12\x0a\x0a\x08external")
+
+func TestDockerGatewayWithRealCollector(t *testing.T) {
+	e := setupDocker(t)
+
+	t.Run("rejects everything that is not a log push", func(t *testing.T) {
+		cases := []struct {
+			name, method, path, ctype string
+			body                      []byte
+		}{
+			{"traces", "POST", "/v1/traces", "application/json", []byte(`{"resourceSpans":[]}`)},
+			{"metrics", "POST", "/v1/metrics", "application/json", []byte(`{"resourceMetrics":[]}`)},
+			{"loki query_range", "GET", "/loki/api/v1/query_range?query=%7Bjob%3D~%22.%2B%22%7D", "", nil},
+			{"loki query_range post", "POST", "/loki/api/v1/query_range", "application/x-www-form-urlencoded", []byte("query={job=~\".+\"}")},
+			{"loki delete", "POST", "/loki/api/v1/delete?query=%7Bjob%3D~%22.%2B%22%7D", "", nil},
+			{"loki delete method", "DELETE", "/loki/api/v1/delete?query=%7Bjob%3D~%22.%2B%22%7D", "", nil},
+			{"loki push", "POST", "/loki/api/v1/push", "application/json", []byte(`{"streams":[]}`)},
+			{"otlp path on loki prefix", "POST", "/otlp/v1/logs", "application/json", pushBody("loggw-rej-prefix", "external")},
+			{"logs GET", "GET", "/v1/logs", "", nil},
+			{"logs PUT", "PUT", "/v1/logs", "application/json", pushBody("loggw-rej-put", "external")},
+			{"logs DELETE", "DELETE", "/v1/logs", "", nil},
+			{"root", "GET", "/", "", nil},
+			{"metrics endpoint", "GET", "/metrics", "", nil},
+			{"oversized body", "POST", "/v1/logs", "application/json", oversized()},
+		}
+		for _, c := range cases {
+			code, err := e.do(c.method, c.path, c.ctype, c.body)
+			if err != nil {
+				// A closed connection also counts as a rejection, and is shown in the log.
+				t.Logf("%-26s %-6s -> connection error: %v", c.name, c.method, err)
+				continue
+			}
+			t.Logf("%-26s %-6s %s -> %d", c.name, c.method, strings.SplitN(c.path, "?", 2)[0], code)
+			if code < 400 {
+				t.Errorf("%s: status %d, want a 4xx or 5xx", c.name, code)
+			}
+		}
+		// Wait longer than the batch timeout, then check that nothing was forwarded.
+		time.Sleep(8 * time.Second)
+		if got := e.recorded(); len(got) != 0 {
+			for _, r := range got {
+				t.Errorf("fake Loki received %s %s (%d bytes)", r.Method, r.Path, len(r.Body))
+			}
+		}
+	})
+
+	t.Run("accepts a log push and marks it external", func(t *testing.T) {
+		marker := "loggw-accepted-1"
+		code, err := e.do("POST", "/v1/logs", "application/json", pushBody(marker, "external"))
+		if err != nil || code != http.StatusOK {
+			t.Fatalf("push: status=%d err=%v", code, err)
+		}
+		for _, r := range e.waitFor(marker) {
+			if r.Method != "POST" || r.Path != "/otlp/v1/logs" {
+				t.Errorf("forwarded %s %s, want POST /otlp/v1/logs", r.Method, r.Path)
+			}
+			if !bytes.Contains(r.Body, externalOrigin) {
+				t.Errorf("forwarded body lacks telemetry.origin=external")
+			}
+			if !bytes.Contains(r.Body, []byte("loggw-test")) {
+				t.Errorf("service.name did not pass through")
+			}
+		}
+	})
+
+	t.Run("a claim of sandbox origin is stored as external with no tenancy attributes", func(t *testing.T) {
+		marker := "loggw-claim-sandbox-1"
+		code, err := e.do("POST", "/v1/logs", "application/json", pushBody(marker, "sandbox"))
+		if err != nil || code != http.StatusOK {
+			t.Fatalf("push: status=%d err=%v", code, err)
+		}
+		for _, r := range e.waitFor(marker) {
+			if !bytes.Contains(r.Body, externalOrigin) {
+				t.Errorf("forwarded body lacks telemetry.origin=external")
+			}
+			for _, bad := range []string{"sbx-x", "owner-x", "res-x", "sandbox", "platform", "telemetry_origin", "sandbox_id"} {
+				if bytes.Contains(r.Body, []byte(bad)) {
+					t.Errorf("forwarded body still contains %q", bad)
+				}
+			}
+			if n := bytes.Count(r.Body, []byte("telemetry.origin")); n != 1 {
+				t.Errorf("telemetry.origin appears %d times, want 1", n)
+			}
+		}
+	})
+}
+
+func oversized() []byte {
+	// A valid push whose body is well over 1 MiB.
+	pad := strings.Repeat("x", 2<<20)
+	return pushBody(pad, "external")
+}

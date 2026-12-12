@@ -363,3 +363,143 @@ go run ./cmd/sandtrap-ops fixture prepare --kind dependency_emulator
 go run ./cmd/sandtrap resource create --sandbox sbx-fixture-gate --kind dependency_emulator --idempotency-key resource-dep-gate-1
 go run ./cmd/sandtrap telemetry query --sandbox sbx-fixture-gate --signal traces --query 'name="fixture.dependency.call"'
 ```
+
+## 10. Log ingest gateway (apps outside the cluster)
+
+[ADR 0007](adr/0007-central-log-store-and-apps-outside-the-cluster.md) decides this. Apps outside the cluster push OTLP logs to a gateway on the tailnet. Sandbox workloads keep using the shared collector.
+
+### What it is
+
+| Item | Value |
+| --- | --- |
+| Release | Argo CD Application `observability-otel-log-gateway`, chart `opentelemetry-collector` 0.170.0, release `log-ingest-gateway` |
+| Values | [`infra/values/otel-log-gateway.yaml`](../../infra/values/otel-log-gateway.yaml) |
+| Image | `otel/opentelemetry-collector-contrib`, the chart's appVersion (0.158.0 for chart 0.170.0) |
+| Service | `log-ingest-gateway` in `sandtrap-system`, ClusterIP, port `9318` |
+| Tailnet name and tag | `sandtrap-log-gateway`, `tag:sandtrap-log-gateway` |
+| Sender tag | `tag:sandtrap-log-sender` (shared, see `deploy/tailscale/README.md`) |
+| Grant | [`deploy/tailscale/log-sender-grant.json`](../../deploy/tailscale/log-sender-grant.json): sender tag to gateway tag, `tcp:9318` only |
+| Path | sender, tailnet, operator proxy in namespace `tailscale`, `log-ingest-gateway:9318`, `http://loki-gateway:80/otlp` |
+
+What it accepts and does:
+
+- One receiver: OTLP/HTTP on 9318. No gRPC. One pipeline: logs. The receiver registers `POST /v1/logs` only. Other paths and other methods are rejected. The gateway has no route to Loki's query or delete APIs, and its NetworkPolicy lets it reach only Loki's gateway and DNS.
+- Port 9318 is not 4317 or 4318. The sandbox egress policy allows those two ports into `sandtrap-system`, and the gateway must stay outside it. Sandbox pods have no allowed path to 9318, and the gateway NetworkPolicy admits only the `tailscale` namespace.
+- It deletes every `sandbox.*` and `platform.*` attribute (this covers `sandbox.id`, `sandbox.owner.id` and `platform.resource.id`) and any `telemetry.origin`, at resource, scope and log record level. Both `.` and `_` spellings are deleted, because Loki turns `.` into `_` in label names. It then sets `telemetry.origin=external` on the resource. `service.name` passes through.
+- Limits: 1 MiB per request body (`max_request_body_size`), `memory_limiter` at 192 MiB inside a 256 Mi container limit, batches of at most 2000 records.
+- **No sustained rate limit.** The collector image has no rate limiting processor or extension. The memory limiter protects the gateway, not the Loki volume. The only rate bound today is Loki's own `ingestion_rate_mb: 4` for the whole tenant. It is shared with sandbox and platform logs, so a noisy outside app can starve them, and 4 MB/s would still fill 40 Gi in under three hours. The gateway adds no protection against this. What limits the risk today: only tagged tailnet devices can push, and each sender is one of the owner's own apps. The smallest honest step beyond that is a separate Loki tenant or stream limit for `telemetry.origin=external`, or a rate-limiting proxy in front of the gateway. Both need a decision and a change to `loki.yaml` or a new component. Until then, watch the Loki volume (section 7) and use the rollback below if it grows unexpectedly.
+
+### Prerequisites and secrets
+
+- The Tailscale Kubernetes Operator is not declared in this repository. As for the health gateway, it is a prerequisite. See `docs/operations/sb-145-health-gateway-handoff.md` section 2b. It must run in namespace `tailscale`, and `tag:k8s-operator` must own `tag:sandtrap-log-gateway`.
+- Tailnet credentials live in Infisical. Agents cannot reach it, so these steps are manual. Names proposed here, to be created by the owner:
+
+| Secret name | What it is | Where it comes from | Used by |
+| --- | --- | --- | --- |
+| `TAILSCALE_OPERATOR_OAUTH_CLIENT_ID`, `TAILSCALE_OPERATOR_OAUTH_CLIENT_SECRET` | OAuth client of the operator | Tailscale admin console, existing if the health gateway uses it | the operator install only |
+| `SANDTRAP_LOG_SENDER_TS_AUTHKEY_<APP>` | Tagged, reusable or one-off auth key for one sender's tailnet client, tag `tag:sandtrap-log-sender` | Tailscale admin console, one per sender | that sender only (for example Hydro on Railway, SB-168) |
+
+- The gateway itself holds no secret. No value in this table is stored in the repository, in Linear or in a report.
+
+### 10.1 Rollout
+
+Run from the repository root at the merged commit. Stop at the first failure and roll back. Record each outcome with a UTC timestamp.
+
+1. Tailnet admin merges `deploy/tailscale/log-sender-grant.json` into the live policy, as described in `deploy/tailscale/README.md`, and runs the policy tests. Record the policy revision and `date -u`.
+2. Check that the operator runs, and record the commit:
+
+   ```bash
+   git rev-parse HEAD
+   kubectl -n tailscale get deploy operator
+   ```
+
+3. Argo CD syncs the new Application from `master`. Check it:
+
+   ```bash
+   kubectl -n argocd get application observability-otel-log-gateway \
+     -o jsonpath='{.status.sync.status} {.status.health.status} {.status.sync.revision}{"\n"}'
+   kubectl -n sandtrap-system get deploy,pod,svc,networkpolicy -l app.kubernetes.io/instance=log-ingest-gateway
+   kubectl -n sandtrap-system logs deployment/log-ingest-gateway --tail=50
+   ```
+
+   Pass: `Synced Healthy`, one Ready pod, one Service port `9318`, one NetworkPolicy, no errors in the log.
+4. Check the proxy node. It can take a minute. Record the tailnet name and tag, not keys:
+
+   ```bash
+   kubectl -n tailscale get statefulset,pod | grep -i log-ingest
+   ```
+
+   Pass: one proxy pod, Ready. In the admin console the device `sandtrap-log-gateway` carries `tag:sandtrap-log-gateway` only. If the tag is wrong, delete the Service and let Argo CD recreate it, because tags apply only when the proxy is created.
+5. Enroll one sender device with `tag:sandtrap-log-sender`, from an auth key held in Infisical. Do not paste the key into a shell history or a ticket. Use a second device with no tag, or a different tag, as the negative case.
+6. Stage 1 confirmation. Pick a marker, for example `MARK=sb164-$(date -u +%Y%m%dT%H%M%SZ)`. From the tagged peer:
+
+   ```bash
+   GW=http://sandtrap-log-gateway:9318
+   NOW=$(date +%s)000000000
+   push() { # $1 = telemetry.origin to claim
+   curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$GW/v1/logs" \
+     -H 'Content-Type: application/json' -d '{
+     "resourceLogs":[{"resource":{"attributes":[
+       {"key":"service.name","value":{"stringValue":"sb164-check"}},
+       {"key":"telemetry.origin","value":{"stringValue":"'"$1"'"}},
+       {"key":"sandbox.id","value":{"stringValue":"sbx-x"}}]},
+       "scopeLogs":[{"logRecords":[{"timeUnixNano":"'"$NOW"'","severityText":"INFO",
+         "body":{"stringValue":"'"$MARK-$1"'"},
+         "attributes":[{"key":"sandbox_id","value":{"stringValue":"sbx-x"}},
+                       {"key":"telemetry_origin","value":{"stringValue":"sandbox"}}]}]}]}]}'
+   }
+   push external      # a plain push: expect 200
+   push sandbox       # a push that claims sandbox: expect 200, stored as external
+   # Rejected: expect a 4xx for each, and nothing stored
+   curl -sS -o /dev/null -w '%{http_code}\n' "$GW/loki/api/v1/query_range?query=%7Bjob%3D~%22.%2B%22%7D"
+   curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$GW/loki/api/v1/delete?query=%7Bjob%3D~%22.%2B%22%7D"
+   curl -sS -o /dev/null -w '%{http_code}\n' "$GW/v1/logs"
+   curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$GW/v1/traces" -H 'Content-Type: application/json' -d '{}'
+   ```
+
+   From the untagged device, the same `push external` must fail to connect or time out (tailnet refusal). Record that it failed, and how.
+7. Read the lines back on the host. Use the label names the installed Loki gives. Check `labels` first (section 6):
+
+   ```bash
+   kubectl -n sandtrap-system port-forward svc/loki-gateway 3100:80 &
+   curl -G -s http://127.0.0.1:3100/loki/api/v1/query_range \
+     --data-urlencode 'query={telemetry_origin="external"} |= "'"$MARK"'"' \
+     --data-urlencode "start=$(date -u -d '15 minutes ago' +%s%N)" --data-urlencode "end=$(date -u +%s%N)" \
+     | jq '[.data.result[] | .stream | {telemetry_origin, sandbox_id, service_name}]'
+   curl -G -s http://127.0.0.1:3100/loki/api/v1/query_range \
+     --data-urlencode 'query={sandbox_id="sbx-x"}' \
+     --data-urlencode "start=$(date -u -d '15 minutes ago' +%s%N)" --data-urlencode "end=$(date -u +%s%N)" \
+     | jq '.data.result | length'
+   ```
+
+   Pass: both marked lines are found with `telemetry_origin="external"` and no `sandbox_id`; the second query returns `0`. The ADR's `telemetry.origin` label depends on Loki's OTLP label config (PR 61). If the label is absent, say so in the record and read the stream by `service_name` instead.
+8. Check that the sandbox path is unaffected: `go run ./cmd/sandtrap platform status` (or the section 5 sample workload) still shows the shared collector healthy.
+
+Evidence to record on the Linear issue (no credentials, no raw logs):
+
+| Item | Record |
+| --- | --- |
+| Commit and Argo CD revision | SHA, `date -u` |
+| Policy revision and test result | id, pass or fail |
+| Steps 3 and 4 | outcome, pod and proxy Ready, UTC time |
+| Tagged push, plain and claiming sandbox | HTTP status, UTC time |
+| Rejected requests | the four status codes, and that the marker count in Loki did not change |
+| Untagged push | refused or timed out, UTC time |
+| Read-back | count of marked lines, `external` label present, `sandbox_id` absent, second query count |
+
+### 10.2 Rollback
+
+Argo CD runs with `prune: false` and the root Application recreates a deleted Application from `master`. So remove the file from `master` first.
+
+1. Fast stop for outside senders, no cluster change: remove the grant from the tailnet policy, or disable the sender keys. Record the UTC time.
+2. Revert the merge commit that added `deploy/argocd/apps/observability-otel-log-gateway.yaml`, through a pull request, and let it merge. The shared collector, Loki and sandbox policy are not touched by it.
+3. Delete the Application and what it created (it has no cascade finalizer):
+
+   ```bash
+   kubectl -n argocd delete application observability-otel-log-gateway
+   kubectl -n sandtrap-system delete deploy,svc,cm,sa,networkpolicy -l app.kubernetes.io/instance=log-ingest-gateway
+   kubectl -n tailscale get statefulset,pod | grep -i log-ingest   # the operator removes its proxy
+   ```
+
+4. In the tailnet, revoke the sender devices and auth keys, then remove the grant, its tests and both tagOwners entries. Delete the Infisical secrets for the senders.
+5. Check that the shared collector still works (section 5 sample workload) and that `kubectl -n sandtrap-system get svc,networkpolicy` shows no `log-ingest-gateway`. Loki keeps the logs already stored until retention removes them. Record revision, outcome and UTC times.

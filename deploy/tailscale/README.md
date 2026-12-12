@@ -37,3 +37,35 @@ live policy and validate that copy. Do not commit credentials.
 Remove the grant, the added tests and both tagOwners entries; revoke the probe
 node and its auth key; delete the gateway Service (`kubectl delete -k
 deploy/health-gateway`) so the operator removes its proxy node.
+
+# Log sender tailnet policy patch (SB-164)
+
+`log-sender-grant.json` is a proposed PATCH in the same style as
+`health-probe-grant.json`. It lets `tag:sandtrap-log-sender` reach
+`tag:sandtrap-log-gateway` on `tcp:9318` and nothing else. It belongs to the log
+ingest gateway of [ADR 0007](../../docs/Docs/adr/0007-central-log-store-and-apps-outside-the-cluster.md).
+Rollout and rollback steps are in section 10 of the Maintainer Runbook.
+
+Apply it with the same checks as above: read the live policy, look for wildcard
+or `autogroup` rules that cover the gateway tag or port 9318, merge on a copy,
+run the tests, then save. The tests include a deny for the health probe tag and
+for `tag:k8s-operator`. Add deny tests for your real other tags and users.
+
+Tags:
+
+- `tag:sandtrap-log-gateway` is owned by `tag:k8s-operator`, because the
+  operator must own the tag it gives to the proxy. Tags apply only when the
+  proxy is created.
+- `tag:sandtrap-log-sender` is owned by `autogroup:admin`. This is an explicit
+  choice, as for the probe tag.
+
+One shared sender tag or one tag per app. This patch uses one shared tag as the
+default. The gateway does not check `service.name`, so any sender with the
+shared tag can claim any `service.name`, including another app's. With one tag
+per app (for example `tag:sandtrap-log-sender-hydro`) the grant lists each tag,
+and a leaked key exposes only one app's access. It still does not bind a tag to
+a `service.name`, because the gateway does not read the tag. That would need a
+gateway per app. Decide this before the second app is added.
+
+Rollback: remove the grant, the added tests and both tagOwners entries; revoke
+the sender nodes and their auth keys; remove the gateway as in the runbook.
