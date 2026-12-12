@@ -61,20 +61,24 @@ Go embed still compiles on a fresh checkout.
 ## Test
 
 ```bash
-cd web/e2e && npm ci && cd ..
+cd web/e2e && npm ci && npx playwright install chromium && cd ..   # prerequisite: once per checkout
 e2e/run.sh [port] [mock_port]     # defaults 3000 8090
 ```
 
 `run.sh` builds the mock and the app (with a 2 s request timeout), serves the app
 with `vite preview` (which sends the production CSP headers), runs the Playwright
 suite on desktop (1280x900) and mobile (390x844), and stops both processes on exit.
+It fails at once if either port is already in use, so stop a dev mock on 8090 first or pass other ports.
 CI runs the same script (`.github/workflows/web.yml`). Chromium only.
 
 If Chromium reports missing shared libraries, install them with `npx playwright install-deps chromium`, or point `LD_LIBRARY_PATH` at a local extraction of them.
 
 The mock serves fixtures from `e2e/mockapi/fixtures/` and switches scenario with
 `PUT /__scenario/{name}`: `healthy`, `degraded`, `unhealthy`, `other`, `unknown`,
-`nullchecks`, and the mock-only `unreachable`, `invalid` and `hang`.
+`nullchecks`, `duplicates` (two checks with one name), `mismatch-healthy` and `mismatch-degraded`
+(the overall status disagrees with the checks), and the mock-only `unreachable`, `invalid`, `hang`,
+`drop` (closes the connection), `huge` (large input), `emptyobject`, `errorbody` and `badchecks`
+(200 bodies that are not reports).
 
 ## Serving from the portal (SB-56)
 

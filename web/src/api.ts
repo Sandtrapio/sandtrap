@@ -1,7 +1,12 @@
 import { type Report, parseReport } from './model';
 
 // Timeout for the status request, in milliseconds. The e2e build sets it to 2000.
-export const TIMEOUT_MS = Number(import.meta.env.VITE_STATUS_TIMEOUT_MS ?? 15000);
+// Anything that is not a finite number above zero falls back to 15 s.
+export function parseTimeout(raw: string | undefined): number {
+  const ms = Number(raw ?? 15000);
+  return Number.isFinite(ms) && ms > 0 ? ms : 15000;
+}
+export const TIMEOUT_MS = parseTimeout(import.meta.env.VITE_STATUS_TIMEOUT_MS);
 
 export type Cause =
   | { type: 'http'; status: number; detail?: string }

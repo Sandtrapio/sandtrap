@@ -67,7 +67,7 @@ cd .. && e2e/run.sh                        # builds the mock and the page, runs 
 npx --prefix e2e playwright show-report e2e/playwright-report   # the HTML report
 ```
 
-`run.sh` serves the page and the mock for you and stops them afterwards. The suite runs each state on desktop (1280×900) and mobile (390×844), and also checks accessibility (axe), sideways scrolling, console errors and CSP violations.
+`run.sh` serves the page and the mock for you and stops them afterwards. It fails at once if its ports are busy, so stop any dev mock on 8090 first or pass other ports. The suite runs each state on desktop (1280×900) and mobile (390×844), and also checks accessibility (axe), sideways scrolling, console errors and CSP violations.
 
 For a failed test, the report links a screenshot and a trace. Open a trace with:
 

@@ -1,6 +1,4 @@
-import { type Check, GROUPS, OTHER, groupOf, labelOf, toneOf } from './model';
-
-const DOT: Record<string, string> = { healthy: 'dot ok', degraded: 'dot warn', unhealthy: 'dot bad', unknown: 'dot neutral' };
+import { type Check, clip, DOT, GROUPS, groupOf, labelOf, OTHER, toneOf } from './model';
 
 export function ChecksTable({ checks }: { checks: Check[] }) {
   if (checks.length === 0) {
@@ -34,14 +32,13 @@ export function ChecksTable({ checks }: { checks: Check[] }) {
         </thead>
         {groups.map(({ name, rows }) => {
           const failing = rows.filter((c) => c.status !== 'healthy').length;
+          const count = rows.length === 0 ? 'No checks' : failing ? `${failing} of ${rows.length} failing` : `${rows.length} healthy`;
           return (
             <tbody key={name}>
               <tr className="group-row">
                 <th scope="rowgroup" colSpan={4}>
-                  <span data-testid="group-label">{name}</span>
-                  <span className="muted group-count">
-                    {failing ? `${failing} of ${rows.length} failing` : `${rows.length} healthy`}
-                  </span>
+                  <span data-testid="group-label">{name}</span>{' '}
+                  <span className="muted group-count">{count}</span>
                 </th>
               </tr>
               {rows.map((c, i) => (
@@ -58,6 +55,7 @@ export function ChecksTable({ checks }: { checks: Check[] }) {
 function CheckRow({ check }: { check: Check }) {
   const tone = toneOf(check.status);
   const failing = tone !== 'healthy';
+  const message = clip(check.message);
   return (
     <tr
       className={`check check-${tone}`}
@@ -78,9 +76,13 @@ function CheckRow({ check }: { check: Check }) {
       <td data-label="Latency" className="num">
         {check.latency_ms} ms
       </td>
-      <td data-label="Message" className={failing ? 'message' : 'message muted'}>
+      <td
+        data-label="Message"
+        className={failing ? 'message' : 'message muted'}
+        title={message !== check.message ? check.message : undefined}
+      >
         {failing ? (
-          check.message
+          message
         ) : (
           <>
             <span aria-hidden="true">—</span>

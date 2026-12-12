@@ -139,6 +139,13 @@ main {
 
 .summary {
   margin: 0.5rem 0 0;
+  overflow-wrap: anywhere;
+}
+
+.status-mismatch {
+  margin: 0.5rem 0 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .meta {

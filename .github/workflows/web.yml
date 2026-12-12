@@ -4,20 +4,35 @@ on:
   pull_request:
     paths:
       - 'web/**'
+      - 'internal/platformstatus/**'
+      - 'go.mod'
+      - 'go.sum'
       - '.github/workflows/web.yml'
   push:
+    branches: [master, main]
     paths:
       - 'web/**'
+      - 'internal/platformstatus/**'
+      - 'go.mod'
+      - 'go.sum'
       - '.github/workflows/web.yml'
 
 permissions:
   contents: read
 
+# One run per ref: a new push cancels the run still going for the same branch.
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   e2e:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-go@v5
         with:

@@ -5,6 +5,7 @@ import { defineConfig } from '@playwright/test';
 export default defineConfig({
   testDir: './tests',
   workers: 1, // tests share one mock scenario, so run them one at a time
+  forbidOnly: !!process.env.CI, // a committed test.only fails CI instead of silently skipping the rest
   fullyParallel: false,
   // `list` in the terminal, plus an HTML report in playwright-report/ (CI uploads it).
   reporter: [['list'], ['html', { open: 'never' }]],

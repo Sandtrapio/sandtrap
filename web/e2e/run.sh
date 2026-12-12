@@ -12,6 +12,19 @@ repo="$(cd "$web/.." && pwd)"
 port="${1:-3000}"
 mock_port="${2:-8090}"
 
+# Refuse to run when a port is taken: otherwise the suite would test someone else's process.
+port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+if [ "$port" = "$mock_port" ]; then
+  echo "run.sh: the page port and the mock port are both $port; pass two different ports" >&2
+  exit 1
+fi
+for p in "$port" "$mock_port"; do
+  if port_busy "$p"; then
+    echo "run.sh: port $p is already in use. Stop whatever listens on it (a dev mock on 8090, for example) or pass other ports: run.sh [port] [mock_port]" >&2
+    exit 1
+  fi
+done
+
 work="$(mktemp -d)"
 mock_pid=""
 preview_pid=""
@@ -42,6 +55,7 @@ wait_for() { # url, label
 "$work/mockapi" -addr "127.0.0.1:$mock_port" >"$work/mock.log" 2>&1 &
 mock_pid=$!
 wait_for "http://127.0.0.1:$mock_port/healthz" "mock API"
+kill -0 "$mock_pid" 2>/dev/null || { echo "run.sh: the mock API (pid $mock_pid) exited; see $work/mock.log" >&2; cat "$work/mock.log" >&2; exit 1; }
 
 # The app, built with a 2 s request timeout so the timeout scenario is quick.
 (cd "$web" && VITE_STATUS_TIMEOUT_MS=2000 npm run build)
@@ -52,6 +66,7 @@ wait_for "http://127.0.0.1:$mock_port/healthz" "mock API"
   >"$work/preview.log" 2>&1 &
 preview_pid=$!
 wait_for "http://127.0.0.1:$port/" "vite preview"
+kill -0 "$preview_pid" 2>/dev/null || { echo "run.sh: vite preview (pid $preview_pid) exited; see $work/preview.log" >&2; cat "$work/preview.log" >&2; exit 1; }
 
 cd "$here"
 APP_URL="http://127.0.0.1:$port" MOCK_URL="http://127.0.0.1:$mock_port" npx playwright test
