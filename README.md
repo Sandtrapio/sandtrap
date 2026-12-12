@@ -656,3 +656,7 @@ The controller ServiceAccount needs namespace, ServiceAccount, ResourceQuota, an
 | [ADR 0001](docs/Docs/adr/0001-single-node-infrastructure-and-telemetry.md) | Single-node infra and telemetry decisions |
 | [ADR 0002](docs/Docs/adr/0002-postgresql-delivery-access-migrations-and-recovery.md) | PostgreSQL delivery, roles, migrations, recovery |
 | [ADR 0003](docs/Docs/adr/0003-migrate-ops-scripts-to-go.md) | Go maintainer ops standard (`sandtrap-ops`) |
+| [ADR 0004](docs/Docs/adr/0004-gitops-argocd-control-plane.md) | GitOps control plane with Argo CD |
+| [ADR 0005](docs/Docs/adr/0005-controller-image-ghcr.md) | Controller image on GHCR |
+| [ADR 0006](docs/Docs/adr/0006-private-railway-health-probes.md) | Private Railway health probes through Tailscale |
+| [ADR 0007](docs/Docs/adr/0007-central-log-store-and-apps-outside-the-cluster.md) | Central log store and apps outside the cluster |

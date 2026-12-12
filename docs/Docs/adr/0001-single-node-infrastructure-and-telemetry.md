@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-08-18
+- Scope note (2026-12-12): the rule below that the Collector gateway is the only supported ingestion path applies to services on the cluster. Apps outside the cluster are a separate use case, decided in [ADR 0007](0007-central-log-store-and-apps-outside-the-cluster.md).
 
 ## Context
 
