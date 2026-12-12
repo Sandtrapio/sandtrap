@@ -5,6 +5,8 @@ on:
     paths:
       - 'web/**'
       - 'internal/platformstatus/**'
+      - 'internal/portal/**'
+      - 'cmd/sandtrap-portal/**'
       - 'go.mod'
       - 'go.sum'
       - '.github/workflows/web.yml'
@@ -13,6 +15,8 @@ on:
     paths:
       - 'web/**'
       - 'internal/platformstatus/**'
+      - 'internal/portal/**'
+      - 'cmd/sandtrap-portal/**'
       - 'go.mod'
       - 'go.sum'
       - '.github/workflows/web.yml'
