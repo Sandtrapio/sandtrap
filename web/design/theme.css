@@ -1,0 +1,18 @@
+/* Design tokens from the Magic Patterns prototype "Sandtrap platform status page". */
+:root {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --color-page: #f6f7f9;
+  --color-surface: #ffffff;
+  --color-ink: #16191d;
+  --color-muted: #555d68;
+  --color-line: #dde1e6;
+  --color-ok: #17692f;
+  --color-ok-soft: #e7f4ea;
+  --color-warn: #7a4f00;
+  --color-warn-soft: #fff3d4;
+  --color-warn-line: #e6b94d;
+  --color-bad: #a8200d;
+  --color-bad-soft: #fdebe8;
+  --color-bad-line: #e98c7d;
+}

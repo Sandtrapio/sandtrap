@@ -2,6 +2,11 @@ module github.com/sandtrap/platform
 
 go 1.27.4
 
+ignore (
+	./web/node_modules
+	./web/e2e/node_modules
+)
+
 require (
 	github.com/jackc/pgx/v5 v5.7.5
 	gopkg.in/yaml.v3 v3.0.1
