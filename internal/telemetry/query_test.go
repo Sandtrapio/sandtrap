@@ -84,3 +84,37 @@ func TestScopedPromQLBareMetricAndRange(t *testing.T) {
 		t.Fatalf("ranged = %q, want %q", got, want)
 	}
 }
+
+func TestScopedLogQLKeepsRequiredLabelsAheadOfCallerLabels(t *testing.T) {
+	request, err := NewQueryRequest("actor", "sbx-1", "logs", `{sandbox_id="sbx-2"} |= "boom"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Both matchers sit in one selector, so Loki intersects them and the other sandbox matches nothing.
+	want := `{telemetry_origin="sandbox", sandbox_id="sbx-1", sandbox_id="sbx-2"} |= "boom"`
+	if got := request.ScopedLogQL(); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestScopedLogQLRegexCallerSelectorStaysInsideScope(t *testing.T) {
+	request, err := NewQueryRequest("actor", "sbx-1", "logs", `{sandbox_id=~".+"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{telemetry_origin="sandbox", sandbox_id="sbx-1", sandbox_id=~".+"}`
+	if got := request.ScopedLogQL(); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestScopedLogQLEscapesSandboxID(t *testing.T) {
+	request, err := NewQueryRequest("actor", `sbx", sandbox_id=~".*`, "logs", `|= "x"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{telemetry_origin="sandbox", sandbox_id="sbx\", sandbox_id=~\".*"} |= "x"`
+	if got := request.ScopedLogQL(); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

@@ -22,6 +22,15 @@ loki:
     retention_period: 168h
     ingestion_rate_mb: 4
     ingestion_burst_size_mb: 8
+    # Keep the tenancy attributes as stream labels so a selector can match them.
+    # Without this, Loki stores them as structured metadata. Defaults still apply.
+    otlp_config:
+      resource_attributes:
+        attributes_config:
+          - action: index_label
+            attributes:
+              - telemetry.origin
+              - sandbox.id
   compactor:
     retention_enabled: true
     delete_request_store: filesystem

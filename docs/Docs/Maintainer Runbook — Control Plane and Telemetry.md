@@ -244,7 +244,11 @@ kubectl -n sandtrap-system port-forward svc/loki-gateway 3100:80
 curl -s http://127.0.0.1:3100/loki/api/v1/labels
 ```
 
-Query a bounded time range. The exact query keys depend on Loki's OTLP attribute-to-label policy, so inspect the labels endpoint first. Do not make unbounded queries.
+The labels endpoint should list `telemetry_origin`, `sandbox_id` and `service_name`. The first two come from the OTLP resource attributes `telemetry.origin` and `sandbox.id`. `infra/values/loki.yaml` keeps them as stream labels (`limits_config.otlp_config`), so a stream selector such as `{telemetry_origin="sandbox", sandbox_id="<id>"}` matches. Loki turns dots in attribute names into underscores. If the labels endpoint lacks these two, the Loki config change has not been applied.
+
+Log lines stored before that config change keep their old form. The two attributes were structured metadata on those lines, not stream labels, so the selector does not match them. They stop mattering once they age out. Retention is seven days (`retention_period: 168h`). To read older lines, select on another label such as `{service_name="..."}` and filter with `| sandbox_id="<id>"`.
+
+Query a bounded time range. Do not make unbounded queries.
 
 ```bash
 curl -G -s http://127.0.0.1:3100/loki/api/v1/query_range \

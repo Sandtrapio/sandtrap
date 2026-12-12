@@ -3,6 +3,7 @@ package telemetry
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -40,12 +41,13 @@ func (q QueryRequest) RequiredFilter() string {
 
 // LokiLabelFilter is the Loki-friendly form of RequiredFilter (dots become underscores).
 func (q QueryRequest) LokiLabelFilter() string {
-	return fmt.Sprintf(`telemetry_origin="sandbox", sandbox_id="%s"`, q.SandboxID)
+	// strconv.Quote escapes quotes and backslashes so an ID cannot close the string.
+	return "telemetry_origin=\"sandbox\", sandbox_id=" + strconv.Quote(q.SandboxID)
 }
 
 // PrometheusLabelFilter is the Prometheus label form of RequiredFilter.
 func (q QueryRequest) PrometheusLabelFilter() string {
-	return q.LokiLabelFilter()
+	return fmt.Sprintf(`telemetry_origin="sandbox", sandbox_id="%s"`, q.SandboxID)
 }
 
 // TraceQLResourceFilter is the TraceQL resource-attribute form of RequiredFilter.
