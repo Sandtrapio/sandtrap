@@ -580,6 +580,23 @@ func TestCountParsers(t *testing.T) {
 	}
 }
 
+func TestTransportErrorsDoNotPrintURLUserinfo(t *testing.T) {
+	h := newHarness(t)
+	h.opts.Controller = &controllerclient.Client{BaseURL: "http://review-user:review-pass@127.0.0.1:1", ActorID: "alex"}
+	err := h.run()
+	if err == nil {
+		t.Fatal("Run() = nil")
+	}
+	for _, text := range []string{h.out.String(), err.Error()} {
+		if strings.Contains(text, "review-user") || strings.Contains(text, "review-pass") {
+			t.Errorf("credentials leaked:\n%s", text)
+		}
+	}
+	if !strings.Contains(h.out.String(), "result: FAIL") {
+		t.Errorf("output:\n%s", h.out)
+	}
+}
+
 func TestSanitizeAndDescribe(t *testing.T) {
 	long := errors.New("line one\n\tline two " + strings.Repeat("x", 300))
 	got := sanitize(long)

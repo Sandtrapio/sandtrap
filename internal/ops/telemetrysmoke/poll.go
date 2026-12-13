@@ -217,7 +217,7 @@ func sanitizeToken(s string) string {
 
 // sanitize collapses whitespace and truncates an error string.
 func sanitize(err error) string {
-	text := strings.Join(strings.Fields(err.Error()), " ")
+	text := strings.Join(strings.Fields(controllerclient.RedactURLs(err.Error())), " ")
 	if len(text) > maxErrorLength {
 		text = text[:maxErrorLength] + "..."
 	}

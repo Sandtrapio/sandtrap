@@ -5,9 +5,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -290,7 +293,7 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, idemp
 	}
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("controller is unavailable: %w", err)
+		return 0, transportError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	payload, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -307,6 +310,38 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, idemp
 		return resp.StatusCode, fmt.Errorf("controller returned an invalid JSON response")
 	}
 	return resp.StatusCode, nil
+}
+
+// transportError describes a failed HTTP round trip without the controller URL
+// credentials. net/http wraps the failure in a *url.Error that carries the full
+// request URL, and a proxy can use the user information for a token. The
+// error is rebuilt from the operation, the URL with its user information
+// removed, and the underlying cause.
+func transportError(err error) error {
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) {
+		return fmt.Errorf("controller is unavailable: %s", RedactURLs(err.Error()))
+	}
+	target := RedactURLs(urlErr.URL)
+	if parsed, perr := url.Parse(urlErr.URL); perr == nil {
+		parsed.User = nil
+		target = parsed.String()
+	}
+	return fmt.Errorf("controller is unavailable: %s %q: %w", urlErr.Op, target, redactedCause{urlErr.Err})
+}
+
+// redactedCause keeps the cause chain usable with errors.Is while scrubbing
+// any URL user information from its text.
+type redactedCause struct{ err error }
+
+func (r redactedCause) Error() string { return RedactURLs(r.err.Error()) }
+func (r redactedCause) Unwrap() error { return r.err }
+
+var urlUserinfo = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^\s/?#@]*@`)
+
+// RedactURLs removes user information from every URL in text.
+func RedactURLs(text string) string {
+	return urlUserinfo.ReplaceAllString(text, "${1}")
 }
 
 func decodeAPIError(status int, payload []byte) error {

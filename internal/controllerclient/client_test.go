@@ -3,6 +3,8 @@ package controllerclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -103,5 +105,32 @@ func TestClientRequiresActorAndBaseURL(t *testing.T) {
 	client.BaseURL = "http://127.0.0.1:9"
 	if _, _, err := client.Create(context.Background(), "sbx-1", "", "key"); err == nil || !strings.Contains(err.Error(), "actor id is required") {
 		t.Fatalf("Create() err = %v", err)
+	}
+}
+
+func TestTransportErrorOmitsURLUserinfo(t *testing.T) {
+	client := &Client{BaseURL: "http://dummy-user:dummy-pass@127.0.0.1:1", ActorID: "alex"}
+	_, err := client.List(context.Background())
+	if err == nil {
+		t.Fatal("expected a connection error")
+	}
+	for _, secret := range []string{"dummy-user", "dummy-pass"} {
+		if strings.Contains(err.Error(), secret) {
+			t.Errorf("error leaks %q: %v", secret, err)
+		}
+	}
+	if !strings.Contains(err.Error(), "127.0.0.1:1") {
+		t.Errorf("error lost the host: %v", err)
+	}
+	var netErr *net.OpError
+	if !errors.As(err, &netErr) {
+		t.Errorf("cause chain was lost: %v", err)
+	}
+}
+
+func TestRedactURLs(t *testing.T) {
+	got := RedactURLs(`Get "https://tok@host:1/x?a=b": dial https://u:p@h/y failed; mail a@b.c`)
+	if strings.Contains(got, "tok") || strings.Contains(got, "u:p") || !strings.Contains(got, "a@b.c") {
+		t.Errorf("RedactURLs = %q", got)
 	}
 }
