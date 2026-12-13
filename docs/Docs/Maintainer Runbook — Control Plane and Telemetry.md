@@ -229,23 +229,39 @@ Before SB-160 the chart generated the collector objects with the name `otel-coll
 
 Two things still point at the old name until you act, so the cutover is ordered. Do not skip a gate. Both Deployments carry the same selector labels, so the new Service can be answered by the old pod. A Service that exists, or a request that succeeds through it, does not prove the new pod is ready.
 
-1. **Roll out the controller that probes the new name.** This change keeps the controller image tag the same, so a running controller still probes `http://otel-collector-opentelemetry-collector:13133/`. Build and publish the updated image, commit the values change, and wait for the rollout:
+1. **Roll out a controller image that probes the new name, and prove it is the one running.** This change does not alter the controller image tag, so a running controller still probes `http://otel-collector-opentelemetry-collector:13133/`. `image publish` builds and pushes `<repository>:<tag>`, rewrites `tag:` in `deploy/charts/sandtrap-controller/values.yaml`, and hard-refreshes the Argo CD application; it does not restart pods. Its default tag is `0.1.0`, which is already in the chart, and the chart uses `imagePullPolicy: IfNotPresent`. Pushing new content to `0.1.0` changes no Pod template, so no new pod starts and `rollout status` reports success for the old one. Use a new tag:
 
    ```bash
-   go run ./cmd/sandtrap-ops image publish
+   go run ./cmd/sandtrap-ops image publish --tag 0.1.1 --skip-sync
+   git diff deploy/charts/sandtrap-controller/values.yaml   # tag: "0.1.1"
+   ```
+
+   Argo CD tracks the git `master` revision of the chart, so commit the values change and get it onto `master` through the normal pull request flow before continuing. Then refresh the application from that revision without rebuilding:
+
+   ```bash
+   go run ./cmd/sandtrap-ops image publish --tag 0.1.1 --skip-build --skip-push --skip-bump
    kubectl -n sandtrap-system rollout status deployment/sandtrap-controller
    ```
 
-   The controller chart has no setting for extra environment variables. The probe URL can be overridden with `OTEL_COLLECTOR_HEALTH_URL`, but only by editing the controller Deployment by hand, which Argo CD reverts. Treat the updated image as the supported path.
+   Gate, with what you must see:
 
-2. **Gate: the new collector is ready.** Sync the `observability-otel-collector` application, then check the new Deployment and its own endpoint:
+   ```bash
+   kubectl -n sandtrap-system get deployment sandtrap-controller -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'
+   kubectl -n sandtrap-system get pods -l app.kubernetes.io/name=sandtrap-controller -o jsonpath='{.items[*].status.containerStatuses[0].imageID}{"\n"}'
+   docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/stbulmer/sandtrap-controller:0.1.1
+   ```
+
+   The first line must end in `:0.1.1`. The `imageID` of every controller pod must contain the same `sha256:` digest as the `RepoDigests` line. If the Deployment still shows the old tag, Argo CD has not seen the values change. If the digest differs, the pod runs older content. Stop in either case. The probe URL can be overridden with `OTEL_COLLECTOR_HEALTH_URL`, but the controller chart has no setting for it and a hand edit of the Deployment is reverted by Argo CD, so the new image is the supported path. The controller does not expose the probe target it uses, so the image digest is the proof of which code runs.
+
+2. **Gate: the new collector is ready.** Sync the `observability-otel-collector` application, then check the new Deployment and its endpoints:
 
    ```bash
    kubectl -n sandtrap-system rollout status deployment/otel-collector --timeout=180s
-   kubectl -n sandtrap-system get endpoints otel-collector -o jsonpath='{.subsets[*].addresses[*].targetRef.name}{"\n"}'
+   kubectl -n sandtrap-system get endpoints otel-collector -o jsonpath='{range .subsets[*].addresses[*]}{.targetRef.name}{"\n"}{end}'
+   kubectl -n sandtrap-system get pods -o wide
    ```
 
-   `rollout status` must print `successfully rolled out`. The second command prints the pod names behind the Service. It must print at least one name, and none may start with `otel-collector-opentelemetry-collector-` (that is the old pod). Stop here if either check fails.
+   `rollout status` must print `successfully rolled out`. Both Deployments match the Service selector, so while the old one still exists the endpoint list correctly contains pods of both. That is expected here. The gate is that at least one listed address is a Ready pod of the new Deployment: its name starts with `otel-collector-` but not `otel-collector-opentelemetry-collector-`, and `kubectl -n sandtrap-system get pod <name> -o jsonpath='{.metadata.ownerReferences[0].name}'` returns a ReplicaSet named for `otel-collector` (not `otel-collector-opentelemetry-collector`). The `get pods` output must show that pod `1/1 Running`. Stop if no new pod is behind the Service.
 
 3. **Gate: the controller reports the collector healthy.** With the port-forward from the controller section running:
 
@@ -253,18 +269,19 @@ Two things still point at the old name until you act, so the cutover is ordered.
    go run ./cmd/sandtrap platform status
    ```
 
-   `backend.otel_collector` must be healthy. If it reports degraded, the controller is still probing the old name or the new collector is not serving; do not continue.
+   `backend.otel_collector` must be healthy. While the old pod still exists this does not prove the new pod serves; it proves the controller from step 1 reaches the new Service name. If it reports degraded, the controller is still probing the old name or no collector is serving; do not continue.
 
-4. **Delete the old objects.** Only after gates 1 to 3 pass:
+4. **Delete the old objects, then check that only new endpoints remain.** Only after gates 1 to 3 pass:
 
    ```bash
    kubectl -n sandtrap-system delete deployment,service,configmap otel-collector-opentelemetry-collector
    kubectl delete clusterrolebinding,clusterrole otel-collector-opentelemetry-collector
+   kubectl -n sandtrap-system get endpoints otel-collector -o jsonpath='{range .subsets[*].addresses[*]}{.targetRef.name}{"\n"}{end}'
    ```
 
-   Afterwards run `go run ./cmd/sandtrap platform status` again; `backend.otel_collector` must still be healthy.
+   The endpoint list must now be non-empty and contain no `otel-collector-opentelemetry-collector-` pod. Run `go run ./cmd/sandtrap platform status` again; `backend.otel_collector` must still be healthy.
 
-`sandtrap-ops bootstrap` also removes objects that Argo CD reports as needing pruning for the observability applications. It now defers that removal until every other resource of the application is Synced and Healthy, which for the collector means the new Deployment has rolled out. That check does not look at the controller, so on an existing install still do step 1 before you run bootstrap, or the controller probe fails after the old Service is pruned.
+`sandtrap-ops bootstrap` also removes objects that Argo CD reports as needing pruning for the observability applications. It now defers that removal until every other resource of the application is Synced and Healthy, which for the collector means the new Deployment has rolled out. That check does not look at the controller, so on an existing install do step 1 (and prove it) before you run bootstrap, or the controller probe fails after the old Service is pruned.
 
 The ServiceAccount `sandtrap-otel-collector` has a fixed name and is reused. Do not delete it.
 
