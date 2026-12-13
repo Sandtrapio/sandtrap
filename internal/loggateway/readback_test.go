@@ -127,6 +127,31 @@ func TestReadbackRequiresExternalOriginAndNoSandboxID(t *testing.T) {
 	}
 }
 
+// The reviewer's reproduction: both markers are stored as external, and a second
+// copy of the sandbox probe is stored under origin sandbox. Selecting by
+// telemetry_origin="external" before the check hides that copy and gives PASS.
+func TestReadbackFailsWhenAMarkerAlsoAppearsUnderAnotherOrigin(t *testing.T) {
+	ext := map[string]string{"telemetry_origin": "external", "service_name": "sb164-check"}
+	wrong := map[string]string{"telemetry_origin": "sandbox", "service_name": "sb164-check"}
+	full := lokiResponse(t,
+		stream{ext, []string{"M-external", "M-sandbox"}},
+		stream{wrong, []string{"M-sandbox"}})
+
+	got := readback(t, "M-external,M-sandbox", full)
+	t.Logf("selected by service name and marker, any origin:\n%s", got)
+	if !strings.HasSuffix(got, "FAIL") || !strings.Contains(got, "M-sandbox records=2 external=1") {
+		t.Errorf("a wrong-origin copy must fail the check: %s", got)
+	}
+
+	// What the old selector did: Loki returns only the external streams.
+	filtered := jq(t, full, "-c", `.data.result |= map(select(.stream.telemetry_origin == "external"))`)
+	hidden := readback(t, "M-external,M-sandbox", []byte(filtered))
+	t.Logf("selected by telemetry_origin=\"external\" first:\n%s", hidden)
+	if !strings.HasSuffix(hidden, "PASS") {
+		t.Errorf("expected the origin-filtered response to pass, which is why the runbook must not filter: %s", hidden)
+	}
+}
+
 func TestRunbookUsesTheReadbackProgram(t *testing.T) {
 	rb := string(readFile(t, "docs", "Docs", "Maintainer Runbook — Control Plane and Telemetry.md"))
 	if !strings.Contains(rb, "infra/loggateway-readback.jq") {
@@ -134,5 +159,12 @@ func TestRunbookUsesTheReadbackProgram(t *testing.T) {
 	}
 	if strings.Contains(rb, "{telemetry_origin, sandbox_id, service_name}") {
 		t.Error("the runbook still has the old label-only projection")
+	}
+	// The selector must not filter by origin: a wrong-origin copy would be hidden from the check.
+	if strings.Contains(rb, `query={telemetry_origin="external"}`) {
+		t.Error("the runbook read-back selects by origin")
+	}
+	if !strings.Contains(rb, `query={service_name="sb164-check"} |=`) {
+		t.Error("the runbook read-back does not select the probe by service name and marker")
 	}
 }
