@@ -198,7 +198,7 @@ go run ./cmd/sandtrap telemetry query \
 go run ./cmd/sandtrap sandbox destroy --id sbx-example --idempotency-key destroy-sbx-example-1
 ```
 
-`telemetry query` calls `POST /api/v1/sandboxes/{id}/telemetry/query`. The controller checks ownership, injects the platform sandbox filter, and queries Loki (`LOKI_URL`), Tempo (`TEMPO_URL`, default `http://tempo:3200`), or Prometheus (`PROMETHEUS_URL`, default `http://prometheus-server`) over the last 15 minutes. TraceQL is wrapped with `resource.telemetry.origin` / `resource.sandbox.id`; PromQL selectors receive `telemetry_origin` / `sandbox_id` (promoted from OTLP resource attributes when the collector enables `resource_to_telemetry_conversion`).
+`telemetry query` calls `POST /api/v1/sandboxes/{id}/telemetry/query`. The controller checks ownership, injects the platform sandbox filter (keyed on the namespace stored for that sandbox, which is what the collector stamps as `sandbox.id`), and queries Loki (`LOKI_URL`), Tempo (`TEMPO_URL`, default `http://tempo:3200`), or Prometheus (`PROMETHEUS_URL`, default `http://prometheus-server`) over the last 15 minutes. TraceQL is wrapped with `resource.telemetry.origin` / `resource.sandbox.id`; PromQL selectors receive `telemetry_origin` / `sandbox_id` (promoted from OTLP resource attributes when the collector enables `resource_to_telemetry_conversion`).
 
 ## 5. Send telemetry
 
@@ -244,7 +244,15 @@ kubectl -n sandtrap-system port-forward svc/loki-gateway 3100:80
 curl -s http://127.0.0.1:3100/loki/api/v1/labels
 ```
 
-Query a bounded time range. The exact query keys depend on Loki's OTLP attribute-to-label policy, so inspect the labels endpoint first. Do not make unbounded queries.
+Once a sandbox log has arrived in the queried window, the labels endpoint should list `telemetry_origin`, `sandbox_id` and `service_name`. The first two come from the OTLP resource attributes `telemetry.origin` and `sandbox.id`. `infra/values/loki.yaml` keeps them as stream labels (`limits_config.otlp_config`), so a stream selector such as `{telemetry_origin="sandbox", sandbox_id="<namespace>"}` matches. Loki turns dots in attribute names into underscores.
+
+The value of `sandbox_id` is the sandbox's Kubernetes namespace, because the collector sets `sandbox.id` from `k8s.namespace.name`. It equals the logical sandbox ID only when the sandbox was created without `--namespace`. The controller reads the namespace from the stored sandbox record when it builds the selector for logs, traces and metrics, so use the namespace in manual selectors.
+
+An empty labels list proves nothing on its own: a correctly configured fresh Loki lists no names until a matching log arrives. Only treat missing `telemetry_origin` or `sandbox_id` as a stale config when a sandbox log is known to have been sent inside the queried time range (pass `start` and `end`) and the labels are still absent. To check whether the setting is applied, read the rendered or running Loki config rather than the labels endpoint: look for `limits_config.otlp_config` with `index_label` for `telemetry.origin` and `sandbox.id` in the `loki` ConfigMap (or the config file mounted in the running Loki pod), and confirm the pod started after that config last changed.
+
+Log lines stored before that config change keep their old form. The two attributes were structured metadata on those lines, not stream labels, so the selector does not match them. They stop mattering once they age out. Retention is seven days (`retention_period: 168h`). To read older lines, select on another label such as `{service_name="..."}` and filter with `| sandbox_id="<namespace>"`.
+
+Query a bounded time range. Do not make unbounded queries.
 
 ```bash
 curl -G -s http://127.0.0.1:3100/loki/api/v1/query_range \
