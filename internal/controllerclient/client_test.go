@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -170,5 +171,38 @@ func TestRedactURLsDropsQueryAndFragment(t *testing.T) {
 		if !strings.Contains(got, keep) {
 			t.Errorf("RedactURLs lost %q: %s", keep, got)
 		}
+	}
+}
+
+func TestMalformedRedirectLocationDoesNotLeakToken(t *testing.T) {
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// An invalid path escape and an apostrophe before the token.
+		w.Header().Set("Location", "http://127.0.0.1:1/bad%zz/path?note='x&token=dummy-malformed-token")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(redirector.Close)
+	client := &Client{BaseURL: redirector.URL, ActorID: "alex"}
+	_, err := client.List(context.Background())
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	for _, leak := range []string{"dummy-malformed-token", "token=", "note=", "bad%zz"} {
+		if strings.Contains(err.Error(), leak) {
+			t.Errorf("error leaks %q: %v", leak, err)
+		}
+	}
+	if !strings.Contains(err.Error(), "redirect location could not be parsed") {
+		t.Errorf("error = %v", err)
+	}
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) {
+		t.Errorf("original *url.Error is not reachable: %v", err)
+	}
+}
+
+func TestRedactURLsConsumesTokenThroughQuotes(t *testing.T) {
+	got := RedactURLs(`bad http://h/p?a='x"&token=SECRET more text`)
+	if strings.Contains(got, "SECRET") || strings.Contains(got, "token") || !strings.HasSuffix(got, "more text") {
+		t.Errorf("RedactURLs = %q", got)
 	}
 }
