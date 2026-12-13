@@ -582,7 +582,7 @@ func TestRecoveryCommandRunsInTheRealCLI(t *testing.T) {
 	}
 	ctrl := newFakeController(t)
 	binary := filepath.Join(t.TempDir(), "sandtrap")
-	build := exec.Command("go", "build", "-o", binary, "github.com/sandtrap/platform/cmd/sandtrap")
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "github.com/sandtrap/platform/cmd/sandtrap")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
@@ -591,7 +591,7 @@ func TestRecoveryCommandRunsInTheRealCLI(t *testing.T) {
 		t.Fatalf("command = %v", fields)
 	}
 	args := append(fields[1:], "--controller-url", ctrl.server.URL)
-	cmd := exec.Command(binary, args...)
+	cmd := exec.CommandContext(t.Context(), binary, args...)
 	cmd.Env = append(os.Environ(), "SANDTRAP_CONTROLLER_URL=")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("printed command failed: %v\n%s", err, out)
