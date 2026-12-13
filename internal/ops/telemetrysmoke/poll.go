@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sandtrap/platform/internal/controllerclient"
@@ -48,61 +49,77 @@ func specs(marker string) []signalSpec {
 	}
 }
 
+// poll checks every signal on its own goroutine against one shared deadline, so
+// a query that stalls on one signal cannot use up the time the others need.
 func poll(ctx context.Context, opts Options, sandboxID, marker string, endpoints map[string]string) []SignalResult {
 	all := specs(marker)
 	results := make([]SignalResult, len(all))
-	lastErr := make([]string, len(all))
-	for i, s := range all {
-		results[i] = SignalResult{Signal: s.signal, Endpoint: endpoints[s.signal]}
-	}
-
 	pollCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	defer cancel()
+
+	var wg sync.WaitGroup
+	for i, s := range all {
+		results[i] = SignalResult{Signal: s.signal, Endpoint: endpoints[s.signal]}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pollSignal(pollCtx, opts, sandboxID, s, &results[i])
+		}()
+	}
+	wg.Wait()
+	return results
+}
+
+// pollSignal polls one signal until it passes or ctx ends. It writes only to
+// result, which no other goroutine touches.
+func pollSignal(ctx context.Context, opts Options, sandboxID string, s signalSpec, result *SignalResult) {
+	result.SubmittedQuery = s.query
+	// lastDiag is the diagnostic of the last query that completed. A query cut
+	// short by the deadline does not replace it.
+	lastDiag := ""
 	for {
-		pending := 0
-		for i, s := range all {
-			if results[i].Pass {
-				continue
-			}
-			res, err := opts.Controller.QueryTelemetry(pollCtx, sandboxID, s.signal, s.query)
-			if res.ScopedQuery != "" {
-				results[i].ScopedQuery = res.ScopedQuery
-			}
-			if err != nil {
-				lastErr[i] = "query error: " + describe(err)
-				pending++
-				continue
-			}
-			n, err := s.count(res.Result)
-			switch {
-			case err != nil:
-				lastErr[i] = "unreadable response"
-				pending++
-			case n > 0:
-				results[i].Pass = true
-				results[i].Detail = fmt.Sprintf("found=%d %s", n, s.unit)
-			default:
-				lastErr[i] = ""
-				pending++
-			}
+		res, err := opts.Controller.QueryTelemetry(ctx, sandboxID, s.signal, s.query)
+		if res.ScopedQuery != "" {
+			result.ScopedQuery = res.ScopedQuery
 		}
-		if pending == 0 {
-			return results
+		switch {
+		case err != nil:
+			if ctx.Err() != nil {
+				lastDiag = keepDiagnostic(lastDiag, "no response before the deadline")
+			} else {
+				lastDiag = "query error: " + describe(err)
+			}
+		default:
+			n, countErr := s.count(res.Result)
+			switch {
+			case countErr != nil:
+				lastDiag = "unreadable response"
+			case n > 0:
+				result.Pass = true
+				result.Detail = fmt.Sprintf("found=%d %s", n, s.unit)
+				return
+			default:
+				lastDiag = ""
+			}
 		}
 		select {
-		case <-pollCtx.Done():
-			for i := range results {
-				if !results[i].Pass {
-					results[i].Detail = "not found within " + opts.Timeout.String()
-					if lastErr[i] != "" {
-						results[i].Detail += "; last: " + lastErr[i]
-					}
-				}
+		case <-ctx.Done():
+			result.Detail = "not found within " + opts.Timeout.String()
+			if lastDiag != "" {
+				result.Detail += "; last: " + lastDiag
 			}
-			return results
+			return
 		case <-time.After(opts.PollInterval):
 		}
 	}
+}
+
+// keepDiagnostic returns the earlier diagnostic when there is one, else fallback.
+func keepDiagnostic(previous, fallback string) string {
+	if previous != "" {
+		return previous
+	}
+	return fallback
 }
 
 // otlpEndpoints reads the OTLP endpoint injected into the fixture Deployment

@@ -83,7 +83,10 @@ type Options struct {
 type SignalResult struct {
 	Signal      string
 	Endpoint    string
-	ScopedQuery string
+	ScopedQuery string // set when the controller returned it
+	// SubmittedQuery is the query this check sent. It is reported when the
+	// controller returned no scoped query, for example on a backend failure.
+	SubmittedQuery string
 	Pass        bool
 	Detail      string
 }

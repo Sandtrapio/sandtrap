@@ -29,6 +29,7 @@ type fakeController struct {
 	results   map[string]string // signal -> backend JSON; missing means empty
 	failQuery map[string]string // signal -> error message to return with HTTP 502
 	queries   map[string][]string
+	stall     map[string]bool // signal -> hold the response until the client gives up
 	created   int
 	destroyed int
 	namespace string
@@ -101,9 +102,14 @@ func newFakeController(t *testing.T) *fakeController {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		f.mu.Lock()
 		f.queries[body.Signal] = append(f.queries[body.Signal], body.Query)
+		stall := f.stall[body.Signal]
 		message, fail := f.failQuery[body.Signal]
 		result, ok := f.results[body.Signal]
 		f.mu.Unlock()
+		if stall {
+			<-r.Context().Done()
+			return
+		}
 		if fail {
 			apiError(w, http.StatusBadGateway, message)
 			return
@@ -374,6 +380,27 @@ func TestQueryErrorsAreSanitised(t *testing.T) {
 	}
 	if l := line(out, "traces:"); !strings.Contains(l, "PASS") {
 		t.Errorf("traces line = %q", l)
+	}
+}
+
+func TestStalledSignalDoesNotHideOthers(t *testing.T) {
+	h := newHarness(t)
+	h.opts.Timeout = 600 * time.Millisecond
+	h.ctrl.stall = map[string]bool{SignalLogs: true}
+	if err := h.run(); !errors.Is(err, ErrSignalsFailed) {
+		t.Fatalf("Run() = %v", err)
+	}
+	out := h.out.String()
+	if l := line(out, "logs:"); !strings.Contains(l, "FAIL") || !strings.Contains(l, "no response before the deadline") {
+		t.Errorf("logs line = %q", l)
+	}
+	for _, signal := range []string{"metrics:", "traces:"} {
+		if l := line(out, signal); !strings.Contains(l, "PASS") {
+			t.Errorf("%s line = %q", signal, l)
+		}
+	}
+	if !strings.Contains(out, "result: FAIL (1 of 3 signals)") {
+		t.Errorf("output:\n%s", out)
 	}
 }
 
