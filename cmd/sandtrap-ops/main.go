@@ -10,7 +10,9 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"time"
 
+	"github.com/sandtrap/platform/internal/controllerclient"
 	opsbootstrap "github.com/sandtrap/platform/internal/ops/bootstrap"
 	opsfixture "github.com/sandtrap/platform/internal/ops/fixture"
 	"github.com/sandtrap/platform/internal/ops/host"
@@ -19,6 +21,7 @@ import (
 	opspostgres "github.com/sandtrap/platform/internal/ops/postgres"
 	"github.com/sandtrap/platform/internal/ops/reporoot"
 	"github.com/sandtrap/platform/internal/ops/secrets"
+	"github.com/sandtrap/platform/internal/ops/telemetrysmoke"
 	"github.com/sandtrap/platform/internal/ops/validate"
 )
 
@@ -36,7 +39,13 @@ Usage:
   sandtrap-ops postgres verify-privileges [--image <reference>] [--namespace <name>] [--timeout <duration>]
   sandtrap-ops postgres backup [--namespace <name>] [--timeout <duration>]
   sandtrap-ops postgres restore-drill [--namespace <name>] [--timeout <duration>] [--evidence-dir <path>]
+  sandtrap-ops telemetry smoke [--controller-url <url>] [--timeout <duration>] [--keep]
   sandtrap-ops bootstrap [--backup-confirmed] [--yes] [--skip-controller] [--skip-argocd-apps] [--ghcr-token-file <path>]
+
+telemetry smoke drives the http-api fixture through the controller (default http://127.0.0.1:8080,
+or SANDTRAP_CONTROLLER_URL), sends one request with a unique marker, and reads logs, metrics and
+traces back through the controller's scoped queries. It needs kubectl access and the controller
+port-forward. Logs and traces match the marker. Metrics match the sandbox ID.
 
 Exit codes: 0 success, 1 operation failure, 2 invalid arguments.`
 
@@ -100,6 +109,12 @@ type postgresRestoreOptions struct {
 	EvidenceDir string
 }
 
+type telemetrySmokeOptions struct {
+	ControllerURL string
+	Timeout       string
+	Keep          bool
+}
+
 type bootstrapOptions struct {
 	BackupConfirmed bool
 	AssumeYes       bool
@@ -125,6 +140,7 @@ type dependencies struct {
 	postgresVerifyPrivileges func(context.Context, postgresVerifyOptions) error
 	postgresBackup           func(context.Context, postgresBackupOptions) error
 	postgresRestoreDrill     func(context.Context, postgresRestoreOptions) error
+	telemetrySmoke           func(context.Context, telemetrySmokeOptions) error
 	bootstrap                func(context.Context, bootstrapOptions) error
 }
 
@@ -229,6 +245,21 @@ func liveDependencies(stdout, stderr io.Writer) dependencies {
 				EvidenceDir: opts.EvidenceDir, Operator: currentUser,
 			})
 		},
+		telemetrySmoke: func(ctx context.Context, opts telemetrySmokeOptions) error {
+			timeout, err := time.ParseDuration(opts.Timeout)
+			if err != nil {
+				return err
+			}
+			return telemetrysmoke.Run(ctx, telemetrysmoke.Options{
+				Controller: &controllerclient.Client{
+					BaseURL: controllerclient.ResolveURL(opts.ControllerURL),
+					ActorID: controllerclient.LocalActor(),
+				},
+				ControllerFlagGiven: opts.ControllerURL != "",
+				Runner:              runner, Timeout: timeout,
+				Keep: opts.Keep, Stdout: stdout,
+			})
+		},
 		bootstrap: func(ctx context.Context, opts bootstrapOptions) error {
 			return opsbootstrap.Run(ctx, opsbootstrap.Options{
 				Runner: runner, FS: fs, Facts: facts, Root: root,
@@ -264,6 +295,8 @@ func run(args []string, deps dependencies) int {
 		return runFixture(args[1:], deps)
 	case "postgres":
 		return runPostgres(args[1:], deps)
+	case "telemetry":
+		return runTelemetry(args[1:], deps)
 	case "bootstrap":
 		return runBootstrap(args[1:], deps)
 	default:
@@ -544,6 +577,35 @@ func runPostgresRestore(args []string, deps dependencies) int {
 	}
 	return operationResult("postgres restore-drill", deps.postgresRestoreDrill(deps.ctx, postgresRestoreOptions{
 		Namespace: *namespace, Timeout: *timeout, EvidenceDir: *evidenceDir,
+	}), deps)
+}
+
+func runTelemetry(args []string, deps dependencies) int {
+	if groupHelp(args, deps) {
+		return 0
+	}
+	if len(args) == 0 {
+		return commandError(deps, "telemetry requires a subcommand")
+	}
+	if args[0] != "smoke" {
+		return commandError(deps, fmt.Sprintf("unknown telemetry subcommand %q", args[0]))
+	}
+
+	flags := commandFlagSet("telemetry smoke", "sandtrap-ops telemetry smoke [options]", deps)
+	controllerURL := flags.String("controller-url", "", "controller URL (default: SANDTRAP_CONTROLLER_URL, else "+controllerclient.DefaultURL+")")
+	timeout := flags.String("timeout", "3m", "timeout for the fixture rollout wait and, separately, for telemetry polling (each may take this long)")
+	keep := flags.Bool("keep", false, "keep the sandbox instead of destroying it")
+	if code, done := parseFlags(flags, args[1:]); done {
+		return code
+	}
+	if flags.NArg() != 0 {
+		return commandError(deps, "telemetry smoke does not accept positional arguments")
+	}
+	if err := validate.Timeout(*timeout); err != nil {
+		return commandError(deps, err.Error())
+	}
+	return operationResult("telemetry smoke", deps.telemetrySmoke(deps.ctx, telemetrySmokeOptions{
+		ControllerURL: *controllerURL, Timeout: *timeout, Keep: *keep,
 	}), deps)
 }
 

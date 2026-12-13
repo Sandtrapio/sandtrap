@@ -75,6 +75,11 @@ func fakeDependencies(state *dispatchState) dependencies {
 			state.options = opts
 			return nil
 		},
+		telemetrySmoke: func(_ context.Context, opts telemetrySmokeOptions) error {
+			state.command = "telemetry smoke"
+			state.options = opts
+			return nil
+		},
 		bootstrap: func(_ context.Context, opts bootstrapOptions) error {
 			state.command = "bootstrap"
 			state.options = opts
@@ -102,6 +107,7 @@ func TestRunShowsHelp(t *testing.T) {
 				"postgres verify-privileges",
 				"postgres backup",
 				"postgres restore-drill",
+				"telemetry smoke",
 				"bootstrap",
 			} {
 				if !strings.Contains(stdout.String(), command) {
@@ -179,6 +185,12 @@ func TestRunDispatchesEverySubcommandAndPreservesFlags(t *testing.T) {
 			wantOptions: postgresRestoreOptions{Namespace: "other-system", Timeout: "30m", EvidenceDir: "/tmp/evidence"},
 		},
 		{
+			name:        "telemetry smoke flags",
+			args:        []string{"telemetry", "smoke", "--controller-url", "http://127.0.0.1:9999", "--timeout", "90s", "--keep"},
+			wantCommand: "telemetry smoke",
+			wantOptions: telemetrySmokeOptions{ControllerURL: "http://127.0.0.1:9999", Timeout: "90s", Keep: true},
+		},
+		{
 			name:        "bootstrap",
 			args:        []string{"bootstrap", "--backup-confirmed", "--yes", "--skip-controller", "--skip-argocd-apps"},
 			wantCommand: "bootstrap",
@@ -228,6 +240,10 @@ func TestDefaultValuesMatchScripts(t *testing.T) {
 			want: postgresBackupOptions{Namespace: defaultNamespace, Timeout: "10m"},
 		},
 		{
+			args: []string{"telemetry", "smoke"},
+			want: telemetrySmokeOptions{Timeout: "3m"},
+		},
+		{
 			args: []string{"postgres", "restore-drill"},
 			want: postgresRestoreOptions{
 				Namespace: defaultNamespace, Timeout: "15m",
@@ -271,6 +287,11 @@ func TestInvalidArgumentsReturnUsageExitCode(t *testing.T) {
 		{"postgres", "backup", "--namespace", "Bad"},
 		{"postgres", "backup", "--timeout", "0m"},
 		{"postgres", "restore-drill", "--evidence-dir="},
+		{"telemetry"},
+		{"telemetry", "unknown"},
+		{"telemetry", "smoke", "extra"},
+		{"telemetry", "smoke", "--timeout", "soon"},
+		{"telemetry", "smoke", "--unknown"},
 		{"bootstrap", "extra"},
 		{"bootstrap", "--unknown"},
 	}
@@ -292,6 +313,8 @@ func TestCommandHelpReturnsSuccessWithoutDispatch(t *testing.T) {
 		{"postgres", "verify-privileges", "--help"},
 		{"postgres", "backup", "--help"},
 		{"postgres", "restore-drill", "--help"},
+		{"telemetry", "smoke", "--help"},
+		{"telemetry", "--help"},
 		{"bootstrap", "--help"},
 	}
 	for _, args := range tests {
@@ -354,6 +377,7 @@ func TestLiveDependenciesWireRequiredBoundaries(t *testing.T) {
 		deps.postgresVerifyPrivileges,
 		deps.postgresBackup,
 		deps.postgresRestoreDrill,
+		deps.telemetrySmoke,
 		deps.bootstrap,
 	}
 	for i, value := range values {
@@ -363,5 +387,18 @@ func TestLiveDependenciesWireRequiredBoundaries(t *testing.T) {
 	}
 	if deps.root == "" {
 		t.Fatal("repository root is empty")
+	}
+}
+
+func TestTelemetrySmokeFailureReturnsOne(t *testing.T) {
+	deps := fakeDependencies(&dispatchState{})
+	deps.telemetrySmoke = func(context.Context, telemetrySmokeOptions) error { return errors.New("one or more signals failed") }
+	var stderr bytes.Buffer
+	deps.stderr = &stderr
+	if code := run([]string{"telemetry", "smoke"}, deps); code != 1 {
+		t.Fatalf("run() = %d, want 1", code)
+	}
+	if !strings.Contains(stderr.String(), "telemetry smoke failed") {
+		t.Fatalf("stderr = %q", stderr.String())
 	}
 }

@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"os/user"
 	"sort"
 	"strings"
 	"syscall"
@@ -591,11 +590,7 @@ func controllerClient(args []string, actor string) *controllerclient.Client {
 }
 
 func controllerURL(args []string) string {
-	base := value(args, "--controller-url")
-	if base == "" {
-		base = envOr("SANDTRAP_CONTROLLER_URL", "http://127.0.0.1:8080")
-	}
-	return base
+	return controllerclient.ResolveURL(value(args, "--controller-url"))
 }
 
 func actorFrom(args []string, defaultActor string) string {
@@ -649,11 +644,7 @@ func envOr(name, fallback string) string {
 }
 
 func localActor() string {
-	current, err := user.Current()
-	if err == nil && current.Username != "" {
-		return current.Username
-	}
-	return "unknown-local-user"
+	return controllerclient.LocalActor()
 }
 
 func value(args []string, flag string) string {

@@ -221,7 +221,47 @@ kubectl -n sandtrap-system logs deployment/otel-collector --tail=100
 kubectl -n sandtrap-system get pods
 ```
 
+### Smoke check: logs, metrics and traces end to end
 
+One command shows that the shared collector carries all three signals from a sandbox workload to Loki, Prometheus and Tempo:
+
+```bash
+go run ./cmd/sandtrap-ops telemetry smoke
+```
+
+What it does:
+
+1. Creates a sandbox with a fresh ID such as `smoke-20261212-101500-abcdef01`. The same string is the marker.
+2. Provisions the `http_api_fixture` through the controller and waits for its Deployment to roll out.
+3. Starts its own `kubectl port-forward` to the fixture Service and sends one `GET /api/work?fail=true` with `X-Request-ID: <marker>`. `fail=true` is the fixture's controlled failure, so the request answers HTTP 503 `simulated_failure` and the check expects that answer. It stops the port-forward when done.
+4. Reads each signal back through the controller's scoped telemetry queries, the same path as `sandtrap telemetry query`. It polls the three signals at the same time, so a slow or stuck query on one signal does not stop the others from being checked. It polls until the data appears or `--timeout` (default `3m`) runs out. The timeout applies separately to the rollout wait and to the polling, so a run can take up to twice that long.
+5. Destroys the sandbox, also on failure, unless you pass `--keep`.
+
+How each signal is matched:
+
+- Logs: the log attribute `request.id`, which Loki stores as `request_id`. The marker is the value.
+- Traces: the span attribute `request.id`. The marker is the value.
+- Metrics: the counter `sandtrap_fixture_requests_total` has no per-request marker, because that would be a cardinality problem. The fixture also sends itself a request every 30 seconds, which counts under the same sandbox ID. So the check sends its request as the controlled failure and queries `sandtrap_fixture_requests_total{fixture_outcome="failure"}`. The sandbox ID, which the controller adds, plus that label select a series only the marked request creates. The check needs a sample with a value of at least 1. The logs and traces for this request carry the error severity and error status; that is expected.
+
+It prints one line per signal with the OTLP endpoint the workload sent to (read from the fixture Deployment), the scoped query the controller ran, and PASS or FAIL. When a backend fails, the controller returns no scoped query, so the line shows `submitted_query=...` with the query the check sent instead. `query=none (not sent)` appears only when the check failed before it queried. A failure in one signal does not hide the others. Exit code is `0` if all three pass and the sandbox was cleaned up (or you passed `--keep`), `1` if any signal fails or the cleanup fails, `2` for bad arguments. Error text never includes user information from `--controller-url`.
+
+It needs:
+
+- The controller port-forward from section 4, or `--controller-url` / `SANDTRAP_CONTROLLER_URL`.
+- `kubectl` access to the cluster.
+- The http-api fixture digest set on the controller. Run `go run ./cmd/sandtrap-ops fixture prepare` first if provisioning is refused.
+
+Record on the Linear issue:
+
+- The sandbox ID, the marker, and the UTC `started` and `finished` times from the output.
+- The Git revision you ran (`git rev-parse HEAD`).
+- The three result lines.
+
+Do not paste credentials or raw log bodies. The command prints neither.
+
+If the sandbox cannot be destroyed, the run fails even when all three signals pass. The cleanup line and the result line (`result: FAIL (cleanup: sandbox <id> may be left behind)`) name the sandbox. The check could not confirm the state, so the sandbox, its namespace and the fixture Deployment may still be running. Check and destroy it with `go run ./cmd/sandtrap sandbox destroy --id <id>`, adding the same `--controller-url` you gave the smoke check if you gave one, then rerun the check. If the controller answers 404 for the destroy, the sandbox does not exist (for example, creation failed). The line then says nothing was left behind, and that alone does not fail the run.
+
+If it passes, the sandbox is already gone. Use `--keep` only when you need to inspect the sandbox by hand, and destroy it afterwards with `sandtrap sandbox destroy --id <id>`.
 
 ### Collector rename (SB-160)
 

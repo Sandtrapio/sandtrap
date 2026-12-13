@@ -5,10 +5,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
+	"os"
+	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/sandtrap/platform/internal/controller"
@@ -290,7 +296,7 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, idemp
 	}
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("controller is unavailable: %w", err)
+		return 0, transportError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	payload, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -307,6 +313,106 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, idemp
 		return resp.StatusCode, fmt.Errorf("controller returned an invalid JSON response")
 	}
 	return resp.StatusCode, nil
+}
+
+// transportError describes a failed HTTP round trip without credentials.
+//
+// net/http reports failures as a *url.Error whose URL, and sometimes whose
+// cause text, contains request or redirect URLs. A malformed redirect is worse:
+// the cause is formatted with %v and holds the raw Location header, so no
+// pattern matching on the text can be trusted to find the end of a token. The
+// message is therefore built from the operation, the request URL reduced to
+// scheme, host and path, and a cause that is either a typed network error or a
+// fixed phrase. The original error stays in the chain for errors.As and Is.
+func transportError(err error) error {
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) {
+		return &transportFailure{msg: "controller is unavailable: " + safeCause{err}.Error(), err: err}
+	}
+	return &transportFailure{
+		msg: fmt.Sprintf("controller is unavailable: %s %q: %s", urlErr.Op, redactURL(urlErr.URL), safeCause{urlErr.Err}.Error()),
+		err: err,
+	}
+}
+
+// transportFailure prints a fixed message and keeps the original error
+// reachable through Unwrap.
+type transportFailure struct {
+	msg string
+	err error
+}
+
+func (f *transportFailure) Error() string { return f.msg }
+func (f *transportFailure) Unwrap() error { return f.err }
+
+// safeCause renders an error from a fixed vocabulary and keeps the original
+// reachable through Unwrap.
+type safeCause struct{ err error }
+
+func (c safeCause) Unwrap() error { return c.err }
+
+func (c safeCause) Error() string {
+	var dns *net.DNSError
+	var op *net.OpError
+	switch {
+	case errors.Is(c.err, context.DeadlineExceeded):
+		return "request timed out"
+	case errors.Is(c.err, context.Canceled):
+		return "request canceled"
+	case errors.As(c.err, &dns):
+		return "host lookup failed: " + dns.Err
+	case errors.As(c.err, &op):
+		// op.Err is a syscall or OS error, which never contains a URL.
+		return strings.TrimSpace(op.Op+" "+op.Net) + " failed: " + safeLeaf(op.Err)
+	}
+	text := c.err.Error()
+	switch {
+	case strings.HasPrefix(text, "failed to parse Location header"):
+		return "redirect location could not be parsed"
+	case strings.HasPrefix(text, "stopped after "):
+		return "too many redirects"
+	}
+	return "request failed"
+}
+
+// safeLeaf renders the innermost cause of a network error only if it is an OS
+// error, and otherwise a fixed phrase.
+func safeLeaf(err error) string {
+	var sys *os.SyscallError
+	var errno syscall.Errno
+	switch {
+	case errors.As(err, &sys):
+		return sys.Err.Error()
+	case errors.As(err, &errno):
+		return errno.Error()
+	}
+	return "network error"
+}
+
+var urlInText = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://\S+`)
+
+// redactURL keeps scheme, host and path. User information, the query string
+// and the fragment can carry credentials and are dropped.
+func redactURL(raw string) string {
+	trimmed := strings.TrimRight(raw, ":.,;)\"'")
+	suffix := raw[len(trimmed):]
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Host == "" {
+		return "<unparseable URL>" + suffix
+	}
+	parsed.User = nil
+	parsed.RawQuery = ""
+	parsed.ForceQuery = false
+	parsed.Fragment = ""
+	parsed.RawFragment = ""
+	return parsed.String() + suffix
+}
+
+// RedactURLs reduces every URL in text to scheme, host and path. A URL token
+// runs to the next whitespace or the end of the text, so quotes and apostrophes
+// inside a query cannot end it early.
+func RedactURLs(text string) string {
+	return urlInText.ReplaceAllStringFunc(text, redactURL)
 }
 
 func decodeAPIError(status int, payload []byte) error {
