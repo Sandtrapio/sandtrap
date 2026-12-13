@@ -6,7 +6,7 @@ Sandtrap is the first implementation of the Sandbox Platform: a single-node K3s 
 
 **Local development:** Ubuntu WSL with a checkout on the Linux filesystem (for example `~/projects/sandtrap`), not `/mnt/c/...`. Docker Desktop WSL integration is the usual Docker path.
 
-Primary design sources: [PRD](docs/Docs/Sandbox%20Platform%20%E2%80%94%20Product%20Requirements%20Document.md), [ADR 0001](docs/Docs/adr/0001-single-node-infrastructure-and-telemetry.md), [ADR 0002](docs/Docs/adr/0002-postgresql-delivery-access-migrations-and-recovery.md), [ADR 0003](docs/Docs/adr/0003-migrate-ops-scripts-to-go.md) (Go maintainer ops standard).
+Primary design sources: [PRD](docs/product/Sandbox%20Platform%20%E2%80%94%20Product%20Requirements%20Document.md), [ADR 0001](docs/architecture/adr/0001-single-node-infrastructure-and-telemetry.md), [ADR 0002](docs/architecture/adr/0002-postgresql-delivery-access-migrations-and-recovery.md), [ADR 0003](docs/architecture/adr/0003-migrate-ops-scripts-to-go.md) (Go maintainer ops standard).
 
 ---
 
@@ -18,13 +18,14 @@ Pick the path that matches what you are doing:
 | --- | --- |
 | Validate Go code and CLIs on a laptop | [Local development](#local-development) |
 | Install tools and bring up the control plane on the Ubuntu host | [Bring up the platform](#bring-up-the-platform) |
+| See what each bring-up stage does, or run one by hand | [Manual Bring-Up Guide](docs/operations/Manual%20Bring-Up%20Guide.md) |
 | Create, inspect, or destroy sandboxes | [Use the control plane](#use-the-control-plane) |
 | Exercise telemetry with the mock HTTP workload | [Fixtures](#fixtures) |
 | Diagnose Docker, WSL, or Kubernetes locally | [Environment diagnostics](#environment-diagnostics) |
 | Look up roles, adapters, or command contracts | [Reference](#reference) |
-| Coordinate parallel PRs / branch protection | [PR and branch coordination](docs/Docs/Pull%20Request%20and%20Branch%20Coordination.md) |
+| Coordinate parallel PRs / branch protection | [Contributing](contributions.md#branch-and-pr-conventions) |
 
-Day-to-day maintainers: after the host is installed, use the [Maintainer Runbook](docs/Docs/Maintainer%20Runbook%20%E2%80%94%20Control%20Plane%20and%20Telemetry.md). Phased status lives in the [Implementation Roadmap](docs/Docs/Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md). Parallel PR and GitHub Settings guidance: [PR and branch coordination](docs/Docs/Pull%20Request%20and%20Branch%20Coordination.md).
+Day-to-day maintainers: after the host is installed, use the [Maintainer Runbook](docs/operations/Maintainer%20Runbook%20%E2%80%94%20Control%20Plane%20and%20Telemetry.md). Phased status lives in the [Implementation Roadmap](docs/product/Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md). Parallel PR, CI, and GitHub Settings guidance: [Contributing](contributions.md).
 
 ---
 
@@ -40,13 +41,16 @@ Day-to-day maintainers: after the host is installed, use the [Maintainer Runbook
 | `infra` | OpenTofu + Helm platform deployment |
 | `deploy` | Controller, PostgreSQL role-contract, and OTel Collector manifests |
 | `fixtures` | Bounded mock workloads for lifecycle and telemetry checks |
-| `docs/Docs` | PRD, ADRs, toolchain guide, runbook, roadmap |
+| `docs/product` | PRD, implementation roadmap, deferred plans |
+| `docs/architecture/adr` | Architecture decision records |
+| `docs/operations` | Runbook, bring-up guide, toolchain guide, handoffs, evidence |
+| `contributions.md` | Branch/PR conventions, CI, and how to run the portal and its tests |
 
 ---
 
 ## Local development
 
-Work from a WSL-native clone. Install Go 1.27.4 or newer inside Ubuntu (see the [toolchain guide](docs/Docs/Ubuntu%20Host%20Toolchain%20Installation%20Guide.md)).
+Work from a WSL-native clone. Install Go 1.27.4 or newer inside Ubuntu (see the [toolchain guide](docs/operations/Ubuntu%20Host%20Toolchain%20Installation%20Guide.md)).
 
 ```bash
 go test ./...
@@ -68,47 +72,21 @@ These checks do not require K3s. Platform bring-up and sandbox API calls do.
 
 Do this on the **dedicated Ubuntu 24.04 host** (or a disposable Ubuntu environment that matches that contract). Do not apply `infra/` against an unrelated or production cluster.
 
-1. **Install host tools** — OpenTofu, Helm, Docker (or Docker Desktop WSL integration), PostgreSQL client: [Ubuntu Host Toolchain Installation Guide](docs/Docs/Ubuntu%20Host%20Toolchain%20Installation%20Guide.md).
-2. **Preflight and K3s** — from the repository root:
-
-   ```bash
-   sudo go run ./cmd/sandtrap-ops host preflight
-   sudo go run ./cmd/sandtrap-ops host install-k3s
-   ```
-
-   Add operators to the `k3s` group and open a new shell so `kubectl` can read `/etc/rancher/k3s/k3s.yaml`.
-
-   On WSL with Docker Desktop, if K3s crash-loops with `wrong number of fields (expected 6, got 7)`, the `/Docker/host` mount has an unescaped space in `/proc/mounts`. Fix with:
-
-   ```bash
-   sudo go run ./cmd/sandtrap-ops host ensure-wsl-docker-mount
-   ```
-
-3. **Bootstrap the control plane** — from the repository root, with an existing
-   host backup covering `/var/lib/rancher/k3s`, [GHCR credentials](#ghcr-credentials)
-   available in the environment, and explicit confirmation:
+1. **Install host tools** — OpenTofu, Helm, Docker (or Docker Desktop WSL integration), PostgreSQL client: [Ubuntu Host Toolchain Installation Guide](docs/operations/Ubuntu%20Host%20Toolchain%20Installation%20Guide.md).
+2. **Set up [GHCR credentials](docs/operations/Manual%20Bring-Up%20Guide.md#2-ghcr-credentials)** so the controller image can be pushed and pulled.
+3. **Bootstrap the control plane** — from the repository root, with an existing host backup covering `/var/lib/rancher/k3s` and explicit confirmation:
 
    ```bash
    go run ./cmd/sandtrap-ops bootstrap --backup-confirmed
    ```
 
-   Bootstrap validates Ubuntu 24.04 and required tools, installs K3s when
-   needed, applies the OpenTofu foundation, creates or validates database role
-   Secrets, runs the role contract, migrations, privilege verification, and a
-   proof backup, publishes the controller image to GHCR, applies ArgoCD
-   Applications, and waits for the control plane to become healthy. Declining
-   the interactive prompt prints `Cancelled.` and exits successfully without
-   applying changes.
-
-   This step assumes the checkout on disk is the revision you intend to run.
-   Update the working tree separately before bootstrap when you need a newer
-   release (for example `git fetch origin` and `git checkout <ref>`).
-
-   If `docker build` fails with `docker-credential-desktop.exe` not found, your
-   `~/.docker/config.json` still references Docker Desktop credential helpers
-   from an earlier WSL setup. Remove `credsStore` / `credHelpers` entries that
-   point at Desktop, or rerun bootstrap from a revision that isolates Docker
-   config during image publish.
+   This single command installs K3s if needed, applies the OpenTofu
+   foundation, creates database role Secrets, runs the role contract,
+   migrations, privilege verification, and a proof backup, publishes the
+   controller image to GHCR, and applies ArgoCD Applications. Declining the
+   interactive prompt prints `Cancelled.` and exits successfully without
+   applying changes. Existing role Secrets are reused after username
+   validation, so reruns do not rotate credentials.
 
 | Flag | Effect |
 | --- | --- |
@@ -118,132 +96,13 @@ Do this on the **dedicated Ubuntu 24.04 host** (or a disposable Ubuntu environme
 | `--skip-argocd-apps` | Skip applying ArgoCD control-plane Applications |
 | `--ghcr-token-file` | Path to GHCR token file (default: `~/.config/sandtrap/ghcr.token` when present) |
 
-Existing role Secrets are reused after username validation, so reruns do not rotate credentials.
+For what each stage does, how to run a single stage by hand (preflight, K3s
+install, the WSL Docker mount workaround, Phase Zero database verification,
+image publish, the Phase 3 fixture gate), and troubleshooting notes like the
+`docker-credential-desktop.exe` failure, see the
+[Manual Bring-Up Guide](docs/operations/Manual%20Bring-Up%20Guide.md).
 
-### Phase Zero database verification
-
-The bootstrap runs the first two commands automatically. Run them directly
-when validating a database change without a controller rollout:
-
-```bash
-go run ./cmd/sandtrap-ops postgres verify-privileges
-go run ./cmd/sandtrap-ops postgres backup
-go run ./cmd/sandtrap-ops postgres restore-drill
-```
-
-`sandtrap-ops postgres verify-privileges [--namespace <name>] [--image <reference>]
-[--timeout <duration>]` creates a fresh, non-mutating Kubernetes Job using the
-controller Secret. It exits nonzero unless required table/sequence access is
-present and database creation, schema DDL, role administration, ledger writes,
-and ownership remain prohibited.
-
-`sandtrap-ops postgres backup [--namespace <name>] [--timeout <duration>]` applies
-the dedicated 5 GiB backup PVC and daily CronJob, starts one manual backup Job,
-and exits only after `pg_dump --format=custom` plus `pg_restore --list`
-succeed. Its output is limited to the artifact name and SHA-256 checksum. The
-PVC is separate from the live PostgreSQL volume but still requires host backup
-coverage for `/var/lib/rancher/k3s`.
-
-`sandtrap-ops postgres restore-drill [--namespace <name>] [--timeout <duration>]
-[--evidence-dir <path>]` mounts the newest backup read-only, restores it into a
-same-major disposable PostgreSQL process backed by `emptyDir`, verifies schema
-objects, ledger checksums, foreign keys/indexes, and the controller privilege
-contract, then records sanitized Markdown evidence. Evidence defaults to
-`docs/operations/postgres-restore-drills/`; no live database data is changed.
-
-### GHCR credentials
-
-Bootstrap and `image publish` need permission to push the controller image to
-GHCR and to create the in-cluster `ghcr-pull` imagePullSecret. Credentials are
-**never** committed to the repository and are **not** hard-coded into manifests
-or Helm values.
-
-**Recommended: host token file.** Store a fine-grained PAT (scoped to
-`read:packages` and `write:packages`) in a private file on the Ubuntu host:
-
-```bash
-mkdir -p ~/.config/sandtrap
-chmod 700 ~/.config/sandtrap
-printf '%s' 'ghp_your_token_here' > ~/.config/sandtrap/ghcr.token
-chmod 600 ~/.config/sandtrap/ghcr.token
-```
-
-`sandtrap-ops` reads that file automatically when you run bootstrap or
-`image publish`. The file must be owner-readable only (`chmod 600`); bootstrap
-refuses looser permissions. Override the path with `--ghcr-token-file` or
-`SANDTRAP_GHCR_TOKEN_FILE`.
-
-Fallbacks when the default file is absent:
-
-| Approach | Notes |
-| --- | --- |
-| `GHCR_TOKEN` env var | Session-scoped export for automation |
-| `gh auth token` | `export GHCR_TOKEN="$(gh auth token)"` when GitHub CLI is already authenticated |
-
-The token is used only by the running `sandtrap-ops` process. Bootstrap stores
-it in the Kubernetes `ghcr-pull` Secret so nodes can pull the controller image;
-`sandtrap-ops` does not copy it into the repository checkout.
-
-Optional username override: `GITHUB_USER` or `GITHUB_ACTOR` (defaults to
-`stbulmer`).
-
-### Publish the controller image to GHCR
-
-After controller or status-probe changes, with [GHCR credentials](#ghcr-credentials)
-in place, build, push, and sync through ArgoCD:
-
-```bash
-go run ./cmd/sandtrap-ops image publish
-```
-
-`sandtrap-ops image publish [--tag <tag>] [--repository <name>] [--namespace <name>]
-[--timeout <duration>] [--ghcr-token-file <path>] [--skip-build] [--skip-push] [--skip-bump] [--skip-sync]` builds
-the controller image, pushes it to GHCR, updates
-`deploy/charts/sandtrap-controller/values.yaml`, and refreshes the ArgoCD
-`sandtrap-controller` Application. Commit and push the values change so git
-remains the long-term source of truth. Confirm `kubernetes.postgresql_backup`
-with `go run ./cmd/sandtrap platform status` after a successful labeled backup Job.
-
-### ArgoCD dashboard
-
-After bootstrap, the ArgoCD UI is available at `http://<host-ip>:30080`. Retrieve
-the initial admin password with:
-
-```bash
-kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo
-```
-
-Inspect sync health with `kubectl -n argocd get applications`.
-
-### Phase 3 fixture host gate
-
-On the Ubuntu host (requires Docker + K3s), prepare the catalog fixture image and
-import it. The published `fixtures/http-api/catalog.json` records an immutable
-OCI manifest digest so admission uses `sandtrap/http-api-fixture@sha256:…`
-(never a mutable tag). `fixture prepare` still imports into K3s and can set
-`SANDTRAP_CATALOG_DIGEST_http_api_fixture` when you rebuild the fixture before
-republishing the controller image:
-
-```bash
-go run ./cmd/sandtrap-ops image publish
-go run ./cmd/sandtrap-ops fixture prepare
-```
-
-`sandtrap-ops fixture prepare` builds `sandtrap/http-api-fixture:0.1.0`, records
-the OCI manifest digest from the `docker save` archive (the digest containerd
-indexes after import—not Docker's local image ID), imports into K3s, and runs
-`kubectl set env` on the controller Deployment. Then prove
-provision → telemetry → teardown:
-
-```bash
-kubectl -n sandtrap-system port-forward deployment/sandtrap-controller 8080:8080
-go run ./cmd/sandtrap sandbox create --id sbx-fixture-gate --idempotency-key create-fixture-gate-1
-go run ./cmd/sandtrap resource create --sandbox sbx-fixture-gate --kind http_api_fixture --idempotency-key resource-fixture-gate-1
-go run ./cmd/sandtrap telemetry query --sandbox sbx-fixture-gate --signal traces --query 'name="fixture.work"'
-go run ./cmd/sandtrap sandbox destroy --id sbx-fixture-gate --idempotency-key destroy-fixture-gate-1
-```
-
-OpenTofu-only and tear-down sequences: [infra/README.md](infra/README.md). Ongoing operations, backups, and telemetry access: [Maintainer Runbook](docs/Docs/Maintainer%20Runbook%20%E2%80%94%20Control%20Plane%20and%20Telemetry.md).
+OpenTofu-only and tear-down sequences: [infra/README.md](infra/README.md). Ongoing operations, backups, and telemetry access: [Maintainer Runbook](docs/operations/Maintainer%20Runbook%20%E2%80%94%20Control%20Plane%20and%20Telemetry.md).
 
 ---
 
@@ -648,15 +507,16 @@ The controller ServiceAccount needs namespace, ServiceAccount, ResourceQuota, an
 
 | Document | When to use it |
 | --- | --- |
-| [Ubuntu Host Toolchain Installation Guide](docs/Docs/Ubuntu%20Host%20Toolchain%20Installation%20Guide.md) | First-time tool install on Ubuntu / WSL |
+| [Ubuntu Host Toolchain Installation Guide](docs/operations/Ubuntu%20Host%20Toolchain%20Installation%20Guide.md) | First-time tool install on Ubuntu / WSL |
+| [Manual Bring-Up Guide](docs/operations/Manual%20Bring-Up%20Guide.md) | What each `sandtrap-ops bootstrap` stage does; running a stage by hand |
 | [infra/README.md](infra/README.md) | OpenTofu init, PostgreSQL-only spin-up, destroy |
-| [Maintainer Runbook](docs/Docs/Maintainer%20Runbook%20%E2%80%94%20Control%20Plane%20and%20Telemetry.md) | Host ops, secrets, backups, telemetry queries |
-| [PR and branch coordination](docs/Docs/Pull%20Request%20and%20Branch%20Coordination.md) | Parallel PRs, labels, branch protection Settings |
-| [Implementation Roadmap](docs/Docs/Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md) | Phase status and remaining gates |
-| [ADR 0001](docs/Docs/adr/0001-single-node-infrastructure-and-telemetry.md) | Single-node infra and telemetry decisions |
-| [ADR 0002](docs/Docs/adr/0002-postgresql-delivery-access-migrations-and-recovery.md) | PostgreSQL delivery, roles, migrations, recovery |
-| [ADR 0003](docs/Docs/adr/0003-migrate-ops-scripts-to-go.md) | Go maintainer ops standard (`sandtrap-ops`) |
-| [ADR 0004](docs/Docs/adr/0004-gitops-argocd-control-plane.md) | GitOps control plane with Argo CD |
-| [ADR 0005](docs/Docs/adr/0005-controller-image-ghcr.md) | Controller image on GHCR |
-| [ADR 0006](docs/Docs/adr/0006-private-railway-health-probes.md) | Private Railway health probes through Tailscale |
-| [ADR 0007](docs/Docs/adr/0007-central-log-store-and-apps-outside-the-cluster.md) | Central log store and apps outside the cluster |
+| [Maintainer Runbook](docs/operations/Maintainer%20Runbook%20%E2%80%94%20Control%20Plane%20and%20Telemetry.md) | Host ops, secrets, backups, telemetry queries |
+| [Contributing](contributions.md) | Branch/PR conventions, CI, labels, branch protection Settings |
+| [Implementation Roadmap](docs/product/Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md) | Phase status and remaining gates |
+| [ADR 0001](docs/architecture/adr/0001-single-node-infrastructure-and-telemetry.md) | Single-node infra and telemetry decisions |
+| [ADR 0002](docs/architecture/adr/0002-postgresql-delivery-access-migrations-and-recovery.md) | PostgreSQL delivery, roles, migrations, recovery |
+| [ADR 0003](docs/architecture/adr/0003-migrate-ops-scripts-to-go.md) | Go maintainer ops standard (`sandtrap-ops`) |
+| [ADR 0004](docs/architecture/adr/0004-gitops-argocd-control-plane.md) | GitOps control plane with Argo CD |
+| [ADR 0005](docs/architecture/adr/0005-controller-image-ghcr.md) | Controller image on GHCR |
+| [ADR 0006](docs/architecture/adr/0006-private-railway-health-probes.md) | Private Railway health probes through Tailscale |
+| [ADR 0007](docs/architecture/adr/0007-central-log-store-and-apps-outside-the-cluster.md) | Central log store and apps outside the cluster |

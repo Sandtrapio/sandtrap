@@ -2,7 +2,7 @@
 
 **Status:** Tabled (consider later; not on the critical path)  
 **Created:** 2026-08-23  
-**Related:** [Sandbox Platform — Implementation Roadmap](Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md), [Maintainer Runbook — Control Plane and Telemetry](Maintainer%20Runbook%20%E2%80%94%20Control%20Plane%20and%20Telemetry.md), [Ubuntu Host Toolchain Installation Guide](Ubuntu%20Host%20Toolchain%20Installation%20Guide.md)
+**Related:** [Sandbox Platform — Implementation Roadmap](Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md), [Maintainer Runbook — Control Plane and Telemetry](../operations/Maintainer%20Runbook%20%E2%80%94%20Control%20Plane%20and%20Telemetry.md), [Ubuntu Host Toolchain Installation Guide](../operations/Ubuntu%20Host%20Toolchain%20Installation%20Guide.md)
 
 ## Intent
 

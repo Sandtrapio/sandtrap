@@ -64,7 +64,7 @@ Platform-created ResourceQuota / NetworkPolicy come from sandbox create. Teardow
 
 Use the rebuilt fixture image in the designated Sandtrap workload. With the
 workload-scoped egress policy and HTTP CONNECT proxy approved in
-[ADR 0006](../../docs/Docs/adr/0006-private-railway-health-probes.md), run this from
+[ADR 0006](../../docs/architecture/adr/0006-private-railway-health-probes.md), run this from
 the operator shell:
 
 ```bash

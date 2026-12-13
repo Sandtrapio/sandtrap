@@ -1,6 +1,6 @@
 # SB-145 health gateway: operator handoff for the SB-143 live rollout
 
-Related: [ADR 0006](../Docs/adr/0006-private-railway-health-probes.md), SB-143, SB-145, SB-52, SB-140.
+Related: [ADR 0006](../architecture/adr/0006-private-railway-health-probes.md), SB-143, SB-145, SB-52, SB-140.
 
 Facts not checked against official docs or a live system are marked "unverified".
 
