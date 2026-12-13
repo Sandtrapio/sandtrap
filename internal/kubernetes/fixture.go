@@ -112,7 +112,7 @@ func fixtureObjectMeta(name, namespace, sandboxID, kind string) map[string]any {
 func fixtureDeployment(namespace string, sandbox lifecycle.Sandbox, entry catalog.Entry, imageRef string, spec fixtureWorkloadSpec) map[string]any {
 	env := []any{
 		map[string]any{"name": "OTEL_SERVICE_NAME", "value": spec.otelServiceName},
-		map[string]any{"name": "OTEL_EXPORTER_OTLP_ENDPOINT", "value": "http://otel-collector.sandtrap-system.svc.cluster.local:4318"},
+		map[string]any{"name": "OTEL_EXPORTER_OTLP_ENDPOINT", "value": CollectorSandboxEndpoint},
 		map[string]any{"name": "OTEL_EXPORTER_OTLP_PROTOCOL", "value": "http/protobuf"},
 	}
 	for _, item := range spec.extraEnv {

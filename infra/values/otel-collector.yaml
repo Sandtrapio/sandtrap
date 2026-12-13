@@ -1,3 +1,4 @@
+fullnameOverride: otel-collector
 mode: deployment
 replicaCount: 1
 image:
