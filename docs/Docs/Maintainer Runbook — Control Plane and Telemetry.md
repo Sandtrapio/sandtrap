@@ -499,21 +499,29 @@ Only now merge. The untagged-peer check against the live gateway is repeated aft
    ```
 
    From the untagged device, the same `push external` must fail to connect or time out (tailnet refusal). Record that it failed, and how.
-7. Read the lines back on the host. Use the label names the installed Loki gives. Check `labels` first (section 6):
+7. Read the lines back on the host, from the repository root. Use the label names the installed Loki gives. Check `labels` first (section 6). The check looks at every log record (`.values`), not only the stream labels, because one stream can hold both records and a labels-only print looks the same for one record and for two:
 
    ```bash
    kubectl -n sandtrap-system port-forward svc/loki-gateway 3100:80 &
    curl -G -s http://127.0.0.1:3100/loki/api/v1/query_range \
      --data-urlencode 'query={telemetry_origin="external"} |= "'"$MARK"'"' \
      --data-urlencode "start=$(date -u -d '15 minutes ago' +%s%N)" --data-urlencode "end=$(date -u +%s%N)" \
-     | jq '[.data.result[] | .stream | {telemetry_origin, sandbox_id, service_name}]'
+     | jq -r --arg markers "$MARK-external,$MARK-sandbox" -f infra/loggateway-readback.jq
    curl -G -s http://127.0.0.1:3100/loki/api/v1/query_range \
      --data-urlencode 'query={sandbox_id="sbx-x"}' \
      --data-urlencode "start=$(date -u -d '15 minutes ago' +%s%N)" --data-urlencode "end=$(date -u +%s%N)" \
      | jq '.data.result | length'
    ```
 
-   Pass: both marked lines are found with `telemetry_origin="external"` and no `sandbox_id`; the second query returns `0`. The ADR's `telemetry.origin` label depends on Loki's OTLP label config (PR 61). If the label is absent, say so in the record and read the stream by `service_name` instead.
+   Pass, first command: three lines, the last one `PASS`:
+
+   ```text
+   <MARK>-external records=1 external=1 sandbox_id=0 ok
+   <MARK>-sandbox records=1 external=1 sandbox_id=0 ok
+   PASS
+   ```
+
+   Each distinct marker is present, every copy is under `telemetry_origin="external"`, and none has a `sandbox_id`. The marker that claimed `sandbox` must appear here: that is the proof that a spoofed origin was stored as external. `FAIL` on the last line, or `records=0` for either marker, means the push was not stored as required. Pass, second command: `0`. The program is tested against one-record, two-record and mislabelled responses by `internal/loggateway/readback_test.go`. The ADR's `telemetry.origin` label depends on Loki's OTLP label config (PR 61). If the label is absent, say so in the record and read the stream by `service_name` instead.
 8. Check that the sandbox path is unaffected: `go run ./cmd/sandtrap platform status` (or the section 5 sample workload) still shows the shared collector healthy.
 
 Evidence to record on the Linear issue (no credentials, no raw logs):
@@ -526,7 +534,7 @@ Evidence to record on the Linear issue (no credentials, no raw logs):
 | Tagged push, plain and claiming sandbox | HTTP status, UTC time |
 | Rejected requests | the four status codes, and that the marker count in Loki did not change |
 | Untagged push | refused or timed out, UTC time |
-| Read-back | count of marked lines, `external` label present, `sandbox_id` absent, second query count |
+| Read-back | the three output lines of the first query (both markers `records=1 external=1 sandbox_id=0`, then `PASS`), and the second query count |
 
 ### 10.2 Rollback
 
