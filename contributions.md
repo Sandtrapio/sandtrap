@@ -13,6 +13,19 @@ How to work on Sandtrap and, in particular, how to see the pages and test result
 
 There is no hosted preview yet. A pull request does not get its own deployed site until the portal service (SB-56) and its Railway deploy exist. Until then, use one of these:
 
+### 0. The portal binary, in mock mode (SB-56)
+
+One Go binary serves the built page and `/api/status`. No Node server and no mock API are needed.
+
+```bash
+(cd web && npm ci && npm run build)       # fills web/dist; without it the portal answers 503 "UI not built"
+PORTAL_MOCK=1 PORT=8080 go run ./cmd/sandtrap-portal
+```
+
+Open <http://localhost:8080>. Mock data is fake: every `/api/status` answer carries `X-Sandtrap-Mock: 1` and the startup log says so. Pick a state per request with `?scenario=healthy|degraded|unhealthy|unreachable`.
+
+To point it at a controller instead: `CONTROLLER_URL=http://<controller> PORTAL_ACTOR_ID=<actor> go run ./cmd/sandtrap-portal`. There is no production network path from Railway to the controller yet (SB-60). Container image: `docker build -f Dockerfile.portal .`.
+
 ### 1. The development server, with mock data
 
 Fastest loop. Hot reload.
