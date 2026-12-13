@@ -20,6 +20,9 @@ import (
 	"github.com/sandtrap/platform/internal/ops/opexec"
 )
 
+// backgroundMetric is the success series the fixture's own 30s request creates.
+const backgroundMetric = `{"data":{"result":[{"metric":{"fixture_outcome":"success"},"values":[[1,"7"]]}]}}`
+
 const canary = "CANARY-secret-log-body-4f1c"
 
 // fakeController serves the controller routes the check uses.
@@ -105,6 +108,11 @@ func newFakeController(t *testing.T) *fakeController {
 		stall := f.stall[body.Signal]
 		message, fail := f.failQuery[body.Signal]
 		result, ok := f.results[body.Signal]
+		if body.Signal == SignalMetrics && !strings.Contains(body.Query, `fixture_outcome="failure"`) {
+			// A query that is not limited to the marked request also sees the
+			// fixture's background traffic.
+			result, ok = backgroundMetric, true
+		}
 		f.mu.Unlock()
 		if stall {
 			<-r.Context().Done()
@@ -161,8 +169,16 @@ func newFakeFixture(t *testing.T) *fakeFixture {
 		f.work = append(f.work, r.Header.Get("X-Request-ID"))
 		status := f.status
 		f.mu.Unlock()
-		if status != 0 {
-			w.WriteHeader(status)
+		if status == 0 {
+			status = http.StatusOK
+			if r.URL.Query().Get("fail") == "true" {
+				status = http.StatusServiceUnavailable
+			}
+		}
+		w.WriteHeader(status)
+		if status == http.StatusServiceUnavailable {
+			_ = json.NewEncoder(w).Encode(map[string]any{"request_id": r.Header.Get("X-Request-ID"), "status": "simulated_failure"})
+			return
 		}
 		_, _ = w.Write([]byte(`{"status":"completed"}`))
 	}))
@@ -311,7 +327,7 @@ func TestAllSignalsPass(t *testing.T) {
 	if got := h.ctrl.queries[SignalTraces]; len(got) != 1 || got[0] != `{ span.request.id = "`+wantMarker+`" }` {
 		t.Errorf("trace queries = %v", got)
 	}
-	if got := h.ctrl.queries[SignalMetrics]; len(got) != 1 || got[0] != "sandtrap_fixture_requests_total" {
+	if got := h.ctrl.queries[SignalMetrics]; len(got) != 1 || got[0] != `sandtrap_fixture_requests_total{fixture_outcome="failure"}` {
 		t.Errorf("metric queries = %v", got)
 	}
 	if h.fwd.namespace != wantMarker {
@@ -346,6 +362,35 @@ func TestOneSignalMissingStillReportsOthers(t *testing.T) {
 	}
 	if len(h.ctrl.queries[SignalLogs]) != 1 {
 		t.Errorf("passed signal was polled again: %d", len(h.ctrl.queries[SignalLogs]))
+	}
+}
+
+func TestBackgroundMetricDoesNotPassTheMarkedCheck(t *testing.T) {
+	h := newHarness(t)
+	// The marked request's metric never arrived. Only background traffic exists.
+	h.ctrl.results[SignalMetrics] = `{"data":{"result":[]}}`
+	if err := h.run(); !errors.Is(err, ErrSignalsFailed) {
+		t.Fatalf("Run() = %v", err)
+	}
+	out := h.out.String()
+	if l := line(out, "metrics:"); !strings.Contains(l, "FAIL") {
+		t.Errorf("metrics line = %q", l)
+	}
+	if l := line(out, "logs:"); !strings.Contains(l, "PASS") {
+		t.Errorf("logs line = %q", l)
+	}
+	if !strings.Contains(out, "result: FAIL (1 of 3 signals)") {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
+func TestMarkedRequestIsTheControlledFailure(t *testing.T) {
+	h := newHarness(t)
+	if err := h.run(); err != nil {
+		t.Fatalf("Run() = %v", err)
+	}
+	if len(h.fixture.work) != 1 || h.fixture.work[0] != wantMarker {
+		t.Errorf("fixture requests = %v", h.fixture.work)
 	}
 }
 
@@ -417,7 +462,7 @@ func TestCleanupHappensOnSetupFailure(t *testing.T) {
 		{"inspect", func(h *harness) { h.ctrl.inspectStatus = 404 }, "inspect sandbox: controller HTTP 404"},
 		{"rollout", func(h *harness) { h.runner.rolloutErr = errors.New("timed out") }, "fixture deployment did not become ready within 300ms"},
 		{"forward", func(h *harness) { h.fwd.err = errors.New("no port") }, "port-forward to fixture: no port"},
-		{"fixture status", func(h *harness) { h.fixture.status = 503 }, "fixture request returned HTTP 503"},
+		{"fixture status", func(h *harness) { h.fixture.status = 200 }, "fixture request returned HTTP 200"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

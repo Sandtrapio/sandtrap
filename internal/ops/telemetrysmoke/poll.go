@@ -16,6 +16,9 @@ import (
 
 const maxErrorLength = 120
 
+// metricQuery selects only the series that the marked (failing) request creates.
+const metricQuery = `sandtrap_fixture_requests_total{fixture_outcome="failure"}`
+
 type signalSpec struct {
 	signal string
 	path   string // OTLP HTTP path the workload sends this signal to
@@ -25,7 +28,13 @@ type signalSpec struct {
 }
 
 // specs returns the three checks. Logs and traces match the per-request marker.
-// Metrics match the sandbox ID, which the controller injects into the scope.
+//
+// Metrics cannot carry the marker, because a per-request label would be a
+// cardinality problem, and the fixture also sends itself a request every 30s
+// that counts under the same sandbox ID. The check therefore sends its marked
+// request as the fixture's controlled failure (fail=true), which counts under
+// fixture.outcome="failure". The background requests never fail, so in a fresh
+// sandbox only the marked request can produce that series.
 func specs(marker string) []signalSpec {
 	return []signalSpec{
 		{
@@ -37,8 +46,9 @@ func specs(marker string) []signalSpec {
 		{
 			signal: SignalMetrics, path: "/v1/metrics", unit: "series",
 			// The prometheusremotewrite exporter turns the monotonic counter
-			// sandtrap.fixture.requests into sandtrap_fixture_requests_total.
-			query: "sandtrap_fixture_requests_total",
+			// sandtrap.fixture.requests into sandtrap_fixture_requests_total and
+			// the attribute fixture.outcome into the label fixture_outcome.
+			query: metricQuery,
 			count: countPrometheus,
 		},
 		{

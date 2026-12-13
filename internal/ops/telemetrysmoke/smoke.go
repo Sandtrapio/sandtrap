@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -152,7 +153,7 @@ func Run(ctx context.Context, opts Options) error {
 	fmt.Fprintf(out, "sandbox: %s\n", sandboxID)
 	fmt.Fprintf(out, "marker: %s\n", marker)
 	fmt.Fprintf(out, "started: %s\n", started.Format(time.RFC3339))
-	fmt.Fprintf(out, "logs and traces are matched on the marker. metrics are matched on the sandbox ID, because the counter cannot carry a per-request marker.\n")
+	fmt.Fprintf(out, "logs and traces are matched on the marker. metrics are matched on the sandbox ID and fixture_outcome=\"failure\", which only the marked request produces, because the counter cannot carry a per-request marker.\n")
 
 	results, setupErr := runChecks(ctx, opts, sandboxID, marker)
 
@@ -288,7 +289,9 @@ func sendRequest(ctx context.Context, opts Options, namespace, marker string) er
 	if err != nil {
 		return fmt.Errorf("port-forward to fixture: %s", sanitize(err))
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/api/work", nil)
+	// fail=true asks the fixture for its controlled failure, so the request
+	// counts under fixture.outcome="failure". See specs for why.
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/api/work?fail=true", nil)
 	if err != nil {
 		return fmt.Errorf("build fixture request")
 	}
@@ -298,9 +301,14 @@ func sendRequest(ctx context.Context, opts Options, namespace, marker string) er
 		return fmt.Errorf("fixture request failed")
 	}
 	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("fixture request returned HTTP %d", resp.StatusCode)
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var reply struct {
+		RequestID string `json:"request_id"`
+		Status    string `json:"status"`
+	}
+	if resp.StatusCode != http.StatusServiceUnavailable || json.Unmarshal(body, &reply) != nil ||
+		reply.Status != "simulated_failure" || reply.RequestID != marker {
+		return fmt.Errorf("fixture request returned HTTP %d, not the controlled failure for the marker", resp.StatusCode)
 	}
 	return nil
 }
