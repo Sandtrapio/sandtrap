@@ -48,6 +48,10 @@ type applicationResource struct {
 	Namespace       string `json:"namespace"`
 	RequiresPruning bool   `json:"requiresPruning"`
 	Hook            bool   `json:"hook"`
+	Status          string `json:"status"`
+	Health          struct {
+		Status string `json:"status"`
+	} `json:"health"`
 }
 
 type applicationStatus struct {
@@ -367,6 +371,17 @@ func pruneApplicationExtras(
 	if err != nil {
 		return 0, err
 	}
+	// Orphans can still serve traffic or share selectors with their
+	// replacements, so delete them only once every resource the Application
+	// still wants exists, is Synced and is Healthy. A requiresPruning resource
+	// keeps the Application OutOfSync, so gating on the Application's own
+	// Synced status would never open; gate on the remaining resources instead.
+	if pending := resourcesNotReady(resources); len(pending) > 0 {
+		if hasPruneCandidates(resources) {
+			fmt.Fprintf(stdout, "Deferring prune for %s until its resources are Synced and Healthy: %s.\n", app, strings.Join(pending, ", "))
+		}
+		return 0, nil
+	}
 	removed := 0
 	for _, resource := range resources {
 		if resource.Hook || !resource.RequiresPruning {
@@ -381,6 +396,31 @@ func pruneApplicationExtras(
 		fmt.Fprintf(stdout, "Removed %d orphaned resources reported by ArgoCD for %s.\n", removed, app)
 	}
 	return removed, nil
+}
+
+// resourcesNotReady lists the desired (not pruned, not hook) resources that are
+// not yet Synced, or that report a health other than Healthy. A resource with
+// no health status, such as a ConfigMap, only has to be Synced.
+func resourcesNotReady(resources []applicationResource) []string {
+	var pending []string
+	for _, r := range resources {
+		if r.Hook || r.RequiresPruning {
+			continue
+		}
+		if r.Status != "Synced" || (r.Health.Status != "" && r.Health.Status != "Healthy") {
+			pending = append(pending, fmt.Sprintf("%s/%s=%s/%s", r.Kind, r.Name, r.Status, r.Health.Status))
+		}
+	}
+	return pending
+}
+
+func hasPruneCandidates(resources []applicationResource) bool {
+	for _, r := range resources {
+		if !r.Hook && r.RequiresPruning {
+			return true
+		}
+	}
+	return false
 }
 
 func applicationResources(ctx context.Context, runner opexec.Runner, app string) ([]applicationResource, error) {
