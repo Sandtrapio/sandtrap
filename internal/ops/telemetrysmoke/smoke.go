@@ -316,6 +316,10 @@ func sendRequest(ctx context.Context, opts Options, namespace, marker string) er
 	return nil
 }
 
+// sandboxNotFoundCode is the error code internal/controller returns with HTTP
+// 404 when the sandbox does not exist.
+const sandboxNotFoundCode = "sandbox_not_found"
+
 // recoveryCommand is the sandtrap CLI command that destroys a sandbox. The
 // flag is the one `sandtrap sandbox destroy` reads (see cmd/sandtrap).
 func recoveryCommand(sandboxID string, explicitController bool) string {
@@ -340,8 +344,10 @@ func destroy(opts Options, sandboxID string) (string, error) {
 		return "destroyed", nil
 	}
 	var api *controllerclient.APIError
-	if errors.As(err, &api) && api.Status == http.StatusNotFound {
-		return "sandbox " + sandboxID + " does not exist (controller HTTP 404); nothing was left behind", nil
+	// Only the controller's own "sandbox not found" answer proves the sandbox is
+	// absent. A bare 404, such as a proxy's HTML page, proves nothing.
+	if errors.As(err, &api) && api.Status == http.StatusNotFound && api.Code == sandboxNotFoundCode {
+		return "sandbox " + sandboxID + " does not exist (controller HTTP 404, sandbox_not_found); nothing was left behind", nil
 	}
 	reason := describe(err)
 	return "FAILED to confirm destroy of sandbox " + sandboxID + " (" + reason + "); the sandbox, its namespace and the fixture Deployment may still be running. Check and destroy it with: " + recoveryCommand(sandboxID, opts.ControllerFlagGiven),

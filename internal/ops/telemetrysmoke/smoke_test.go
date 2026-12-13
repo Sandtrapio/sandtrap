@@ -44,6 +44,8 @@ type fakeController struct {
 	provisionStatus int
 	inspectStatus   int
 	destroyStatus   int
+	destroyCode     string // error code for destroyStatus; default backend_error
+	destroyHTML     bool   // answer destroyStatus with an HTML page instead of the JSON envelope
 }
 
 func newFakeController(t *testing.T) *fakeController {
@@ -97,7 +99,18 @@ func newFakeController(t *testing.T) *fakeController {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		if f.destroyStatus != 0 {
-			apiError(w, f.destroyStatus, canary)
+			if f.destroyHTML {
+				w.Header().Set("Content-Type", "text/html")
+				w.WriteHeader(f.destroyStatus)
+				_, _ = w.Write([]byte("<html><body>404 page not found</body></html>"))
+				return
+			}
+			code := f.destroyCode
+			if code == "" {
+				code = "backend_error"
+			}
+			w.WriteHeader(f.destroyStatus)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": code, "message": canary}})
 			return
 		}
 		f.destroyed++
@@ -553,6 +566,7 @@ func TestDestroyNotFoundMeansNothingLeftBehind(t *testing.T) {
 	h := newHarness(t)
 	h.ctrl.createStatus = 503
 	h.ctrl.destroyStatus = 404
+	h.ctrl.destroyCode = "sandbox_not_found"
 	err := h.run()
 	if !errors.Is(err, ErrSignalsFailed) || errors.Is(err, ErrCleanupFailed) {
 		t.Fatalf("Run() = %v", err)
@@ -560,6 +574,30 @@ func TestDestroyNotFoundMeansNothingLeftBehind(t *testing.T) {
 	out := h.out.String()
 	if !strings.Contains(out, "nothing was left behind") || strings.Contains(out, "may still be running") || strings.Contains(out, "(cleanup:") {
 		t.Errorf("output:\n%s", out)
+	}
+}
+
+func TestUnrecognizedNotFoundIsNotConfirmedCleanup(t *testing.T) {
+	cases := map[string]func(*harness){
+		"proxy html page":       func(h *harness) { h.ctrl.destroyHTML = true },
+		"json 404, other code":  func(h *harness) { h.ctrl.destroyCode = "route_not_found" },
+		"json 404, default code": func(h *harness) {},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t) // all three signals pass
+			h.ctrl.destroyStatus = 404
+			setup(h)
+			err := h.run()
+			if !errors.Is(err, ErrCleanupFailed) {
+				t.Fatalf("Run() = %v", err)
+			}
+			out := h.out.String()
+			if strings.Contains(out, "nothing was left behind") || !strings.Contains(out, "may still be running") ||
+				!strings.Contains(out, "result: FAIL (cleanup: sandbox "+wantMarker+" may be left behind)") {
+				t.Errorf("output:\n%s", out)
+			}
+		})
 	}
 }
 
@@ -573,6 +611,38 @@ func TestRecoveryCommandNamesControllerWhenFlagGiven(t *testing.T) {
 	}
 }
 
+func buildSandtrapCLI(t *testing.T) string {
+	t.Helper()
+	binary := filepath.Join(t.TempDir(), "sandtrap")
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "github.com/sandtrap/platform/cmd/sandtrap")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	return binary
+}
+
+// TestMalformedRedirectTokenIsNotPrintedByTheCLI replays the review case: the
+// Location has an invalid path escape and an apostrophe before the token.
+func TestMalformedRedirectTokenIsNotPrintedByTheCLI(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the sandtrap CLI")
+	}
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "http://127.0.0.1:1/bad%zz/path?note='x&token=dummy-malformed-token")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(redirector.Close)
+	cmd := exec.CommandContext(t.Context(), buildSandtrapCLI(t), "sandbox", "list", "--controller-url", redirector.URL)
+	cmd.Env = append(os.Environ(), "SANDTRAP_CONTROLLER_URL=")
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("expected a failure:\n%s", out)
+	}
+	if strings.Contains(string(out), "dummy-malformed-token") || strings.Contains(string(out), "token=") {
+		t.Errorf("token leaked:\n%s", out)
+	}
+}
+
 // TestRecoveryCommandRunsInTheRealCLI builds cmd/sandtrap and runs the printed
 // command against a fake controller, so the printed flags cannot drift from the
 // ones the CLI reads.
@@ -581,11 +651,7 @@ func TestRecoveryCommandRunsInTheRealCLI(t *testing.T) {
 		t.Skip("builds the sandtrap CLI")
 	}
 	ctrl := newFakeController(t)
-	binary := filepath.Join(t.TempDir(), "sandtrap")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "github.com/sandtrap/platform/cmd/sandtrap")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, out)
-	}
+	binary := buildSandtrapCLI(t)
 	fields := strings.Fields(recoveryCommand("smoke-recovery-1", false))
 	if fields[0] != "sandtrap" {
 		t.Fatalf("command = %v", fields)
