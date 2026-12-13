@@ -17,13 +17,23 @@ var (
 type QueryRequest struct {
 	ActorID   string
 	SandboxID string
+	// Namespace is the stored Kubernetes namespace of the sandbox. The collector stamps it
+	// as sandbox.id on every signal (infra/values/otel-collector.yaml), so it is the only
+	// value the backend filters may use. SandboxID is the logical ID the caller addressed.
+	Namespace string
 	Signal    string
 	Query     string
 }
 
-func NewQueryRequest(actorID, sandboxID, signal, query string) (QueryRequest, error) {
+// NewQueryRequest builds a scoped request. namespace must come from the stored sandbox
+// record after the ownership check, never from caller input. An empty namespace fails
+// closed: the filters never fall back to the logical sandbox ID.
+func NewQueryRequest(actorID, sandboxID, namespace, signal, query string) (QueryRequest, error) {
 	if strings.TrimSpace(actorID) == "" || strings.TrimSpace(sandboxID) == "" {
 		return QueryRequest{}, fmt.Errorf("actor and sandbox identifiers are required")
+	}
+	if strings.TrimSpace(namespace) == "" {
+		return QueryRequest{}, fmt.Errorf("sandbox has no namespace to scope telemetry by")
 	}
 	if !allowedSignals[signal] {
 		return QueryRequest{}, fmt.Errorf("unsupported telemetry signal %q", signal)
@@ -31,28 +41,28 @@ func NewQueryRequest(actorID, sandboxID, signal, query string) (QueryRequest, er
 	if strings.TrimSpace(query) == "" {
 		return QueryRequest{}, fmt.Errorf("telemetry query is required")
 	}
-	return QueryRequest{ActorID: actorID, SandboxID: sandboxID, Signal: signal, Query: query}, nil
+	return QueryRequest{ActorID: actorID, SandboxID: sandboxID, Namespace: namespace, Signal: signal, Query: query}, nil
 }
 
 // RequiredFilter is owned by the platform and must be conjoined with every backend query.
 func (q QueryRequest) RequiredFilter() string {
-	return fmt.Sprintf(`telemetry.origin="sandbox", sandbox.id="%s"`, q.SandboxID)
+	return fmt.Sprintf(`telemetry.origin="sandbox", sandbox.id="%s"`, q.Namespace)
 }
 
 // LokiLabelFilter is the Loki-friendly form of RequiredFilter (dots become underscores).
 func (q QueryRequest) LokiLabelFilter() string {
 	// strconv.Quote escapes quotes and backslashes so an ID cannot close the string.
-	return "telemetry_origin=\"sandbox\", sandbox_id=" + strconv.Quote(q.SandboxID)
+	return "telemetry_origin=\"sandbox\", sandbox_id=" + strconv.Quote(q.Namespace)
 }
 
 // PrometheusLabelFilter is the Prometheus label form of RequiredFilter.
 func (q QueryRequest) PrometheusLabelFilter() string {
-	return fmt.Sprintf(`telemetry_origin="sandbox", sandbox_id="%s"`, q.SandboxID)
+	return fmt.Sprintf(`telemetry_origin="sandbox", sandbox_id="%s"`, q.Namespace)
 }
 
 // TraceQLResourceFilter is the TraceQL resource-attribute form of RequiredFilter.
 func (q QueryRequest) TraceQLResourceFilter() string {
-	return fmt.Sprintf(`resource.telemetry.origin="sandbox" && resource.sandbox.id="%s"`, q.SandboxID)
+	return fmt.Sprintf(`resource.telemetry.origin="sandbox" && resource.sandbox.id="%s"`, q.Namespace)
 }
 
 // ScopedLogQL conjoins the platform-owned Loki label filter with the caller query.

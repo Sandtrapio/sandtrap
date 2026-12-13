@@ -151,12 +151,15 @@ func doTelemetryJSONGet(ctx context.Context, client *http.Client, endpoint, back
 
 // QueryTelemetry authorizes the actor, injects the platform filter, and queries the backend.
 func (s SandboxService) QueryTelemetry(ctx context.Context, actorID, sandboxID, signal, query string) (TelemetryQueryResult, error) {
-	request, err := telemetry.NewQueryRequest(actorID, sandboxID, signal, query)
+	view, err := s.Inspect(ctx, actorID, sandboxID)
+	if err != nil {
+		return TelemetryQueryResult{}, err
+	}
+	// The collector stamps sandbox.id from k8s.namespace.name, so scope by the namespace of
+	// the sandbox the caller owns, not by the caller-supplied ID.
+	request, err := telemetry.NewQueryRequest(actorID, sandboxID, view.Sandbox.Namespace, signal, query)
 	if err != nil {
 		return TelemetryQueryResult{}, fmt.Errorf("%w: %s", ErrInvalid, err.Error())
-	}
-	if _, err := s.Inspect(ctx, actorID, sandboxID); err != nil {
-		return TelemetryQueryResult{}, err
 	}
 
 	result := TelemetryQueryResult{

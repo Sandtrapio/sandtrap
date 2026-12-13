@@ -3,13 +3,13 @@ package telemetry
 import "testing"
 
 func TestQueryRequiresKnownSignal(t *testing.T) {
-	if _, err := NewQueryRequest("alex", "sbx-1", "profiles", "{}"); err == nil {
+	if _, err := NewQueryRequest("alex", "sbx-1", "sbx-1", "profiles", "{}"); err == nil {
 		t.Fatal("expected unsupported signal error")
 	}
 }
 
 func TestQueryHasPlatformOwnedFilter(t *testing.T) {
-	request, err := NewQueryRequest("alex", "sbx-1", "logs", `{level="error"}`)
+	request, err := NewQueryRequest("alex", "sbx-1", "sbx-1", "logs", `{level="error"}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,7 +22,7 @@ func TestQueryHasPlatformOwnedFilter(t *testing.T) {
 }
 
 func TestScopedLogQLTreatsBareQueryAsPipeline(t *testing.T) {
-	request, err := NewQueryRequest("alex", "sbx-1", "logs", `|= "boom"`)
+	request, err := NewQueryRequest("alex", "sbx-1", "sbx-1", "logs", `|= "boom"`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +32,7 @@ func TestScopedLogQLTreatsBareQueryAsPipeline(t *testing.T) {
 }
 
 func TestScopedTraceQLWrapsInnerExpression(t *testing.T) {
-	request, err := NewQueryRequest("alex", "sbx-1", "traces", `{ status=error }`)
+	request, err := NewQueryRequest("alex", "sbx-1", "sbx-1", "traces", `{ status=error }`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestScopedTraceQLWrapsInnerExpression(t *testing.T) {
 }
 
 func TestScopedTraceQLBareExpression(t *testing.T) {
-	request, err := NewQueryRequest("alex", "sbx-1", "traces", `name="fixture.work"`)
+	request, err := NewQueryRequest("alex", "sbx-1", "sbx-1", "traces", `name="fixture.work"`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestScopedTraceQLBareExpression(t *testing.T) {
 }
 
 func TestScopedPromQLInjectsLabels(t *testing.T) {
-	request, err := NewQueryRequest("alex", "sbx-1", "metrics", `up{job="api"}`)
+	request, err := NewQueryRequest("alex", "sbx-1", "sbx-1", "metrics", `up{job="api"}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,14 +68,14 @@ func TestScopedPromQLInjectsLabels(t *testing.T) {
 }
 
 func TestScopedPromQLBareMetricAndRange(t *testing.T) {
-	bare, err := NewQueryRequest("alex", "sbx-1", "metrics", `up`)
+	bare, err := NewQueryRequest("alex", "sbx-1", "sbx-1", "metrics", `up`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got, want := bare.ScopedPromQL(), `up{telemetry_origin="sandbox", sandbox_id="sbx-1"}`; got != want {
 		t.Fatalf("bare = %q, want %q", got, want)
 	}
-	ranged, err := NewQueryRequest("alex", "sbx-1", "metrics", `rate(http_requests_total[5m])`)
+	ranged, err := NewQueryRequest("alex", "sbx-1", "sbx-1", "metrics", `rate(http_requests_total[5m])`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestScopedPromQLBareMetricAndRange(t *testing.T) {
 }
 
 func TestScopedLogQLKeepsRequiredLabelsAheadOfCallerLabels(t *testing.T) {
-	request, err := NewQueryRequest("actor", "sbx-1", "logs", `{sandbox_id="sbx-2"} |= "boom"`)
+	request, err := NewQueryRequest("actor", "sbx-1", "sbx-1", "logs", `{sandbox_id="sbx-2"} |= "boom"`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestScopedLogQLKeepsRequiredLabelsAheadOfCallerLabels(t *testing.T) {
 }
 
 func TestScopedLogQLRegexCallerSelectorStaysInsideScope(t *testing.T) {
-	request, err := NewQueryRequest("actor", "sbx-1", "logs", `{sandbox_id=~".+"}`)
+	request, err := NewQueryRequest("actor", "sbx-1", "sbx-1", "logs", `{sandbox_id=~".+"}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestScopedLogQLRegexCallerSelectorStaysInsideScope(t *testing.T) {
 }
 
 func TestScopedLogQLEscapesSandboxID(t *testing.T) {
-	request, err := NewQueryRequest("actor", `sbx", sandbox_id=~".*`, "logs", `|= "x"`)
+	request, err := NewQueryRequest("actor", "sbx-1", `sbx", sandbox_id=~".*`, "logs", `|= "x"`)
 	if err != nil {
 		t.Fatal(err)
 	}
