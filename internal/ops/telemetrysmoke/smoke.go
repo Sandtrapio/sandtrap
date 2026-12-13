@@ -45,6 +45,10 @@ const (
 // ErrSignalsFailed is returned when the check ran but a signal did not pass.
 var ErrSignalsFailed = errors.New("one or more signals failed")
 
+// ErrCleanupFailed is returned when the sandbox could not be destroyed, so the
+// fixture is still running.
+var ErrCleanupFailed = errors.New("sandbox cleanup failed")
+
 // Controller is the part of controllerclient.Client the check needs.
 type Controller interface {
 	Create(ctx context.Context, id, namespace, idempotencyKey string) (controller.SandboxView, int, error)
@@ -132,7 +136,7 @@ func NewMarker(now time.Time, random io.Reader) (string, error) {
 }
 
 // Run executes the smoke check and prints the report. It returns nil only when
-// all three signals passed.
+// all three signals passed and the sandbox was destroyed (or --keep was set).
 func Run(ctx context.Context, opts Options) error {
 	opts.defaults()
 	out := opts.Stdout
@@ -153,8 +157,9 @@ func Run(ctx context.Context, opts Options) error {
 	results, setupErr := runChecks(ctx, opts, sandboxID, marker)
 
 	cleanup := "kept (--keep)"
+	var cleanupErr error
 	if !opts.Keep {
-		cleanup = destroy(opts, sandboxID)
+		cleanup, cleanupErr = destroy(opts, sandboxID)
 	}
 
 	for _, r := range results {
@@ -173,21 +178,27 @@ func Run(ctx context.Context, opts Options) error {
 			failed++
 		}
 	}
+	var reasons []string
+	var errs []error
 	if setupErr != nil {
-		fmt.Fprintf(out, "result: FAIL (setup: %s)\n", sanitize(setupErr))
-		return ErrSignalsFailed
+		reasons = append(reasons, "setup: "+sanitize(setupErr))
+		errs = append(errs, ErrSignalsFailed)
+	} else if failed > 0 {
+		reasons = append(reasons, fmt.Sprintf("%d of %d signals", failed, len(results)))
+		errs = append(errs, ErrSignalsFailed)
 	}
-	if failed > 0 {
-		fmt.Fprintf(out, "result: FAIL (%d of %d signals)\n", failed, len(results))
-		return ErrSignalsFailed
+	if cleanupErr != nil {
+		reasons = append(reasons, "cleanup: sandbox "+sandboxID+" was left behind")
+		errs = append(errs, cleanupErr)
+	}
+	if len(errs) > 0 {
+		fmt.Fprintf(out, "result: FAIL (%s)\n", strings.Join(reasons, "; "))
+		return errors.Join(errs...)
 	}
 	fmt.Fprintf(out, "result: PASS (%d of %d signals)\n", len(results), len(results))
 	return nil
 }
 
-// queryField reports the scoped query when the controller returned one. A
-// backend failure returns an error envelope without it, so the query this
-// check submitted is reported instead, labelled as such.
 func queryField(r SignalResult) string {
 	switch {
 	case r.ScopedQuery != "":
@@ -294,11 +305,17 @@ func sendRequest(ctx context.Context, opts Options, namespace, marker string) er
 	return nil
 }
 
-func destroy(opts Options, sandboxID string) string {
+// destroy removes the sandbox and reports what happened. On failure the
+// sandbox and everything provisioned in it, including the fixture Deployment
+// and its namespace, are still running, so the error is returned and fails the
+// run.
+func destroy(opts Options, sandboxID string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), opts.CleanupTimeout)
 	defer cancel()
 	if _, err := opts.Controller.Destroy(ctx, sandboxID, "smoke-destroy-"+sandboxID); err != nil {
-		return "FAILED to destroy (" + describe(err) + "); destroy it manually with sandtrap sandbox destroy"
+		reason := describe(err)
+		return "FAILED to destroy sandbox " + sandboxID + " (" + reason + "); the sandbox, its namespace and the fixture Deployment were left behind. Destroy it with: sandtrap sandbox destroy " + sandboxID,
+			fmt.Errorf("%w: sandbox %s (%s)", ErrCleanupFailed, sandboxID, reason)
 	}
-	return "destroyed"
+	return "destroyed", nil
 }

@@ -476,15 +476,41 @@ func TestKeepSkipsDestroy(t *testing.T) {
 	}
 }
 
-func TestDestroyFailureIsReported(t *testing.T) {
+func TestDestroyFailureFailsTheRun(t *testing.T) {
 	h := newHarness(t)
 	h.ctrl.destroyStatus = 500
-	if err := h.run(); err != nil {
+	err := h.run()
+	if !errors.Is(err, ErrCleanupFailed) || errors.Is(err, ErrSignalsFailed) {
 		t.Fatalf("Run() = %v", err)
 	}
 	out := h.out.String()
-	if !strings.Contains(out, "FAILED to destroy (controller HTTP 500") || strings.Contains(out, canary) {
+	if !strings.Contains(out, "FAILED to destroy sandbox "+wantMarker+" (controller HTTP 500") || strings.Contains(out, canary) || strings.Contains(err.Error(), canary) {
 		t.Errorf("output:\n%s", out)
+	}
+	if !strings.Contains(out, "left behind") || strings.Contains(out, "PASS (3 of 3") {
+		t.Errorf("output:\n%s", out)
+	}
+	if !strings.Contains(out, "result: FAIL (cleanup: sandbox "+wantMarker+" was left behind)") {
+		t.Errorf("output:\n%s", out)
+	}
+	// The three signal results are kept.
+	for _, signal := range []string{"logs:", "metrics:", "traces:"} {
+		if l := line(out, signal); !strings.Contains(l, "PASS") {
+			t.Errorf("%s line = %q", signal, l)
+		}
+	}
+}
+
+func TestDestroyFailureAfterSignalFailureReportsBoth(t *testing.T) {
+	h := newHarness(t)
+	h.ctrl.destroyStatus = 500
+	delete(h.ctrl.results, SignalLogs)
+	err := h.run()
+	if !errors.Is(err, ErrCleanupFailed) || !errors.Is(err, ErrSignalsFailed) {
+		t.Fatalf("Run() = %v", err)
+	}
+	if !strings.Contains(h.out.String(), "result: FAIL (1 of 3 signals; cleanup: sandbox") {
+		t.Errorf("output:\n%s", h.out)
 	}
 }
 
