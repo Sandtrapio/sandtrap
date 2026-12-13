@@ -67,5 +67,8 @@ and a leaked key exposes only one app's access. It still does not bind a tag to
 a `service.name`, because the gateway does not read the tag. That would need a
 gateway per app. Decide this before the second app is added.
 
-Rollback: remove the grant, the added tests and both tagOwners entries; revoke
-the sender nodes and their auth keys; remove the gateway as in the runbook.
+Rollback: remove the grant, revoke the sender auth keys (they only stop new
+enrollment), remove the enrolled sender devices, and confirm that a former
+sender can no longer connect; then remove the added tests and both tagOwners
+entries and the gateway as in the runbook (section 10.2). Revoking an auth key
+alone leaves enrolled devices authorized.

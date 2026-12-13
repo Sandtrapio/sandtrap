@@ -532,7 +532,12 @@ Evidence to record on the Linear issue (no credentials, no raw logs):
 
 Argo CD runs with `prune: false` and the root Application recreates a deleted Application from `master`. So remove the file from `master` first.
 
-1. Fast stop for outside senders, no cluster change: remove the grant from the tailnet policy, or disable the sender keys. Record the UTC time.
+1. Fast stop for outside senders, no cluster change. Revoking an enrollment auth key is not a stop: it only prevents new enrollments. A device that is already enrolled stays authorized after its key expires or is revoked, until its node key expires, and the node keys of tagged devices do not expire by default ([auth keys](https://tailscale.com/docs/features/access-control/auth-keys), [key expiry](https://tailscale.com/docs/features/access-control/key-expiry)). So take access away from the devices, in this order. Who and where: a tailnet admin, in the admin console.
+
+   a. Remove the grant. Access controls page: delete the `grants` entry for `tag:sandtrap-log-sender` to `tag:sandtrap-log-gateway` and the accept test for the sender with it, which would now fail. Keep the deny tests. Save. Record the policy revision and `date -u`. Check that no other rule reaches the gateway (Part A, A1). If one does, step c is the stop.
+   b. Revoke the enrollment auth keys on the Keys page, so a removed device cannot enroll again. This comes before c because a device that is removed can be added back without admin approval when device approval is off ([remove a device](https://tailscale.com/docs/features/access-control/device-management/how-to/remove)), and a reusable key would let it.
+   c. Remove every sender device: Machines page, the menu next to the device, Remove. A removed device loses its connection to the tailnet immediately. For several devices use the API, `DELETE /api/v2/device/{id}`, with a credential from Infisical.
+   d. Confirm. From a device that was a sender, before you removed it if you can, or from one you keep for this: `tailscale ping sandtrap-log-gateway` and `curl -m 5 -sS -o /dev/null -w '%{http_code}\n' -X POST http://sandtrap-log-gateway:9318/v1/logs -H 'Content-Type: application/json' -d '{"resourceLogs":[]}'`. Expected: the curl times out or fails to connect (exit code 28 or 7, no HTTP status), and `tailscale ping` gets no reply. It must not print `200`. Then check that Loki gets nothing new from the senders: the count of `{telemetry_origin="external"}` lines (step 7 of 10.1) stops growing. If a request is still answered, the grant or another rule still allows it, or the device was not removed. Do not go on until it is refused. Record the UTC time and the result.
 2. Revert the merge commit that added `deploy/argocd/apps/observability-otel-log-gateway.yaml`, through a pull request, and let it merge. The shared collector, Loki and sandbox policy are not touched by it.
 3. Delete the Application and what it created (it has no cascade finalizer):
 
@@ -542,7 +547,7 @@ Argo CD runs with `prune: false` and the root Application recreates a deleted Ap
    kubectl -n tailscale get statefulset,pod | grep -i log-ingest   # the operator removes its proxy
    ```
 
-4. In the tailnet, revoke the sender devices and auth keys, then remove the grant, its tests and both tagOwners entries. Delete the Infisical secrets for the senders.
+4. In the tailnet, finish what step 1 started: confirm the sender devices are removed and their auth keys revoked, then delete the grant's tests and both tagOwners entries (`tag:sandtrap-log-sender`, `tag:sandtrap-log-gateway`). Delete the Infisical secrets for the senders. Confirm again, with the check in step 1d, that a former sender cannot connect.
 5. Check that the shared collector still works (section 5 sample workload) and that `kubectl -n sandtrap-system get svc,networkpolicy` shows no `log-ingest-gateway`. Loki keeps the logs already stored until retention removes them. Record revision, outcome and UTC times.
 
 ### 10.3 Ingestion budget for outside senders
