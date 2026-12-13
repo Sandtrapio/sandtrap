@@ -375,6 +375,9 @@ func TestQueryErrorsAreSanitised(t *testing.T) {
 	if l := line(out, "logs:"); !strings.Contains(l, "FAIL") || !strings.Contains(l, "controller HTTP 502 (backend_error)") {
 		t.Errorf("logs line = %q", l)
 	}
+	if l := line(out, "logs:"); !strings.Contains(l, "submitted_query=| request_id=\""+wantMarker+"\"") || strings.Contains(l, "query=none") {
+		t.Errorf("failed query was not reported: %q", l)
+	}
 	if l := line(out, "metrics:"); !strings.Contains(l, "FAIL") || !strings.Contains(l, "unreadable response") {
 		t.Errorf("metrics line = %q", l)
 	}

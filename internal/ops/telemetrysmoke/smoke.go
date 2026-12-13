@@ -162,7 +162,7 @@ func Run(ctx context.Context, opts Options) error {
 		if r.Pass {
 			verdict = "PASS"
 		}
-		fmt.Fprintf(out, "%s: %s endpoint=%s query=%s %s\n", r.Signal, verdict, orNone(r.Endpoint), orNone(r.ScopedQuery), r.Detail)
+		fmt.Fprintf(out, "%s: %s endpoint=%s %s %s\n", r.Signal, verdict, orNone(r.Endpoint), queryField(r), r.Detail)
 	}
 	fmt.Fprintf(out, "sandbox cleanup: %s\n", cleanup)
 	fmt.Fprintf(out, "finished: %s\n", opts.Now().UTC().Format(time.RFC3339))
@@ -183,6 +183,20 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	fmt.Fprintf(out, "result: PASS (%d of %d signals)\n", len(results), len(results))
 	return nil
+}
+
+// queryField reports the scoped query when the controller returned one. A
+// backend failure returns an error envelope without it, so the query this
+// check submitted is reported instead, labelled as such.
+func queryField(r SignalResult) string {
+	switch {
+	case r.ScopedQuery != "":
+		return "query=" + r.ScopedQuery
+	case r.SubmittedQuery != "":
+		return "submitted_query=" + r.SubmittedQuery + " (the controller returned no scoped query)"
+	default:
+		return "query=none (not sent)"
+	}
 }
 
 func orNone(s string) string {
