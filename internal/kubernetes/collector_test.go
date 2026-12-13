@@ -5,9 +5,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/sandtrap/platform/internal/catalog"
+	"github.com/sandtrap/platform/internal/lifecycle"
 )
 
 const repoRoot = "../.."
@@ -28,6 +32,48 @@ func readRepoFile(t *testing.T, rel string) []byte {
 		t.Fatalf("read %s: %v", rel, err)
 	}
 	return data
+}
+
+// The generated fixture Deployments must inject the collector host that the
+// Helm values name. This reads the env the real fixtureDeployment builds, not
+// the constant.
+func TestFixtureDeploymentCollectorHostMatchesHelmFullnameOverride(t *testing.T) {
+	var values struct {
+		FullnameOverride string `yaml:"fullnameOverride"`
+	}
+	if err := yaml.Unmarshal(readRepoFile(t, "infra/values/otel-collector.yaml"), &values); err != nil {
+		t.Fatalf("parse values: %v", err)
+	}
+	if values.FullnameOverride == "" {
+		t.Fatal("infra/values/otel-collector.yaml must set fullnameOverride")
+	}
+	want := values.FullnameOverride + "." + CollectorNamespace + ".svc.cluster.local"
+
+	entry := catalog.Entry{Limits: catalog.Limits{CPURequest: "25m", CPULimit: "100m", MemoryRequest: "32Mi", MemoryLimit: "96Mi", Replicas: 1}}
+	sandbox := lifecycle.Sandbox{ID: "sbx-1", OwnerID: "owner-1", Namespace: "sbx-1"}
+	imageRef := "sandtrap/fixture@sha256:" + strings.Repeat("d", 64)
+	for name, spec := range map[string]fixtureWorkloadSpec{
+		"http_api_fixture":    httpAPIFixtureSpec(),
+		"dependency_emulator": dependencyEmulatorFixtureSpec(),
+	} {
+		dep := fixtureDeployment("sbx-1", sandbox, entry, imageRef, spec)
+		containers := dep["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)
+		found := false
+		for _, c := range containers {
+			for _, e := range c.(map[string]any)["env"].([]any) {
+				env := e.(map[string]any)
+				if env["name"] == "OTEL_EXPORTER_OTLP_ENDPOINT" {
+					found = true
+					if got := hostOf(t, env["value"].(string)); got != want {
+						t.Errorf("%s: generated Deployment endpoint host = %q, want %q", name, got, want)
+					}
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s: generated Deployment has no OTEL_EXPORTER_OTLP_ENDPOINT env", name)
+		}
+	}
 }
 
 func TestCollectorNameMatchesHelmFullnameOverride(t *testing.T) {

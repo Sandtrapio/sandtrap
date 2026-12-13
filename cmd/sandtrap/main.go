@@ -193,7 +193,7 @@ func runController() {
 		platformstatus.HTTPProbe("backend.loki", envOr("LOKI_HEALTH_URL", "http://loki-gateway/loki/api/v1/status/buildinfo"), false, client),
 		platformstatus.HTTPProbe("backend.tempo", envOr("TEMPO_HEALTH_URL", "http://tempo:3200/ready"), false, client),
 		platformstatus.HTTPProbe("backend.prometheus", envOr("PROMETHEUS_HEALTH_URL", "http://prometheus-server/-/ready"), false, client),
-		platformstatus.HTTPProbe("backend.otel_collector", envOr("OTEL_COLLECTOR_HEALTH_URL", kubernetes.CollectorHealthURL), false, client),
+		platformstatus.HTTPProbe("backend.otel_collector", collectorHealthURL(), false, client),
 	)
 	mux := http.NewServeMux()
 	platformstatus.Handler{Checker: checker}.Register(mux)
@@ -627,6 +627,12 @@ func printJSON(value any) {
 		fatal("could not encode response")
 	}
 	fmt.Println(string(data))
+}
+
+// collectorHealthURL is the URL the controller probes for backend.otel_collector.
+// OTEL_COLLECTOR_HEALTH_URL overrides the default.
+func collectorHealthURL() string {
+	return envOr("OTEL_COLLECTOR_HEALTH_URL", kubernetes.CollectorHealthURL)
 }
 
 func envOr(name, fallback string) string {
