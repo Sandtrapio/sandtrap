@@ -312,36 +312,48 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, idemp
 	return resp.StatusCode, nil
 }
 
-// transportError describes a failed HTTP round trip without the controller URL
-// credentials. net/http wraps the failure in a *url.Error that carries the full
-// request URL, and a proxy can use the user information for a token. The
-// error is rebuilt from the operation, the URL with its user information
-// removed, and the underlying cause.
+// transportError describes a failed HTTP round trip without credentials.
+// net/http wraps the failure in a *url.Error that carries a request URL, which
+// after a redirect is the redirect target, and any of user information, query
+// string or fragment can hold a token. The error is rebuilt from the operation,
+// the URL reduced to scheme, host and path, and the underlying cause.
 func transportError(err error) error {
 	var urlErr *url.Error
 	if !errors.As(err, &urlErr) {
 		return fmt.Errorf("controller is unavailable: %s", RedactURLs(err.Error()))
 	}
-	target := RedactURLs(urlErr.URL)
-	if parsed, perr := url.Parse(urlErr.URL); perr == nil {
-		parsed.User = nil
-		target = parsed.String()
-	}
-	return fmt.Errorf("controller is unavailable: %s %q: %w", urlErr.Op, target, redactedCause{urlErr.Err})
+	return fmt.Errorf("controller is unavailable: %s %q: %w", urlErr.Op, redactURL(urlErr.URL), redactedCause{urlErr.Err})
 }
 
 // redactedCause keeps the cause chain usable with errors.Is while scrubbing
-// any URL user information from its text.
+// URLs from its text.
 type redactedCause struct{ err error }
 
 func (r redactedCause) Error() string { return RedactURLs(r.err.Error()) }
 func (r redactedCause) Unwrap() error { return r.err }
 
-var urlUserinfo = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^\s/?#@]*@`)
+var urlInText = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+`)
 
-// RedactURLs removes user information from every URL in text.
+// redactURL keeps scheme, host and path. User information, the query string
+// and the fragment can carry credentials and are dropped.
+func redactURL(raw string) string {
+	trimmed := strings.TrimRight(raw, ":.,;)")
+	suffix := raw[len(trimmed):]
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Host == "" {
+		return "<unparseable URL>" + suffix
+	}
+	parsed.User = nil
+	parsed.RawQuery = ""
+	parsed.ForceQuery = false
+	parsed.Fragment = ""
+	parsed.RawFragment = ""
+	return parsed.String() + suffix
+}
+
+// RedactURLs reduces every URL in text to scheme, host and path.
 func RedactURLs(text string) string {
-	return urlUserinfo.ReplaceAllString(text, "${1}")
+	return urlInText.ReplaceAllStringFunc(text, redactURL)
 }
 
 func decodeAPIError(status int, payload []byte) error {

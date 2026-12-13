@@ -134,3 +134,41 @@ func TestRedactURLs(t *testing.T) {
 		t.Errorf("RedactURLs = %q", got)
 	}
 }
+
+func TestTransportErrorOmitsQueryAndFragmentFromRedirects(t *testing.T) {
+	dead := httptest.NewServer(http.NotFoundHandler())
+	deadURL := dead.URL
+	dead.Close() // the redirect target now refuses connections
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, deadURL+"/next?token=dummy-query-token&x=1#dummy-fragment", http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(redirector.Close)
+
+	client := &Client{BaseURL: redirector.URL + "?token=dummy-base-token", ActorID: "alex"}
+	_, err := client.List(context.Background())
+	if err == nil {
+		t.Fatal("expected a connection error")
+	}
+	for _, secret := range []string{"dummy-query-token", "dummy-fragment", "dummy-base-token", "token="} {
+		if strings.Contains(err.Error(), secret) {
+			t.Errorf("error leaks %q: %v", secret, err)
+		}
+	}
+	if !strings.Contains(err.Error(), "/next") {
+		t.Errorf("error lost the redirect path: %v", err)
+	}
+}
+
+func TestRedactURLsDropsQueryAndFragment(t *testing.T) {
+	got := RedactURLs(`Get "http://u:p@h:1/a/b?token=SECRET#frag": dial http://h/c?k=SECRET2: refused; see https://x/y`)
+	for _, secret := range []string{"SECRET", "frag", "u:p", "k="} {
+		if strings.Contains(got, secret) {
+			t.Errorf("RedactURLs leaks %q: %s", secret, got)
+		}
+	}
+	for _, keep := range []string{"http://h:1/a/b", "http://h/c", "https://x/y"} {
+		if !strings.Contains(got, keep) {
+			t.Errorf("RedactURLs lost %q: %s", keep, got)
+		}
+	}
+}

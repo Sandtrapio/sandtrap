@@ -698,6 +698,27 @@ func TestTransportErrorsDoNotPrintURLUserinfo(t *testing.T) {
 	}
 }
 
+func TestRedirectQueryTokenIsNotPrinted(t *testing.T) {
+	dead := httptest.NewServer(http.NotFoundHandler())
+	deadURL := dead.URL
+	dead.Close()
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, deadURL+"/moved?access_token=dummy-redirect-token", http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(redirector.Close)
+	h := newHarness(t)
+	h.opts.Controller = &controllerclient.Client{BaseURL: redirector.URL, ActorID: "alex"}
+	err := h.run()
+	if err == nil {
+		t.Fatal("Run() = nil")
+	}
+	for _, text := range []string{h.out.String(), err.Error()} {
+		if strings.Contains(text, "dummy-redirect-token") || strings.Contains(text, "access_token") {
+			t.Errorf("token leaked:\n%s", text)
+		}
+	}
+}
+
 func TestSanitizeAndDescribe(t *testing.T) {
 	long := errors.New("line one\n\tline two " + strings.Repeat("x", 300))
 	got := sanitize(long)
