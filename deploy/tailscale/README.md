@@ -19,8 +19,11 @@ live tailnet policy file. Plain JSON here; the live file may be HuJSON.
    apply only at proxy creation, so changing them means recreating the Service:
    https://tailscale.com/docs/kubernetes-operator/reference/tags
 4. Add extra deny tests: the K3s node's own tailnet identity (if on the
-   tailnet) for 6443/22/10250, and the tailnet's real other tags, users and
-   `autogroup:member` reaching gateway:8080. The patch can only use
+   tailnet) for 6443/22/10250, and the tailnet's real other tags, groups and
+   named member accounts reaching gateway:8080. Do not use `autogroup:member`
+   as a test `src`: the policy reference shows users and tags there, and an
+   autogroup has been reported to fail validation (tailscale/tailscale#12370).
+   Keep looking for autogroup rules in step 2. The patch can only use
    `tag:k8s-operator` as a representative ungranted source.
 
 ## Validate without applying
@@ -37,3 +40,39 @@ live policy and validate that copy. Do not commit credentials.
 Remove the grant, the added tests and both tagOwners entries; revoke the probe
 node and its auth key; delete the gateway Service (`kubectl delete -k
 deploy/health-gateway`) so the operator removes its proxy node.
+
+# Log sender tailnet policy patch (SB-164)
+
+`log-sender-grant.json` is a proposed PATCH in the same style as
+`health-probe-grant.json`. It lets `tag:sandtrap-log-sender` reach
+`tag:sandtrap-log-gateway` on `tcp:9318` and nothing else. It belongs to the log
+ingest gateway of [ADR 0007](../../docs/Docs/adr/0007-central-log-store-and-apps-outside-the-cluster.md).
+Rollout and rollback steps are in section 10 of the Maintainer Runbook.
+
+Apply it with the same checks as above: read the live policy, look for wildcard
+or `autogroup` rules that cover the gateway tag or port 9318, merge on a copy,
+run the tests, then save. The tests include a deny for the health probe tag and
+for `tag:k8s-operator`. Add deny tests for your real other tags and for named
+member accounts (not `autogroup:member`, see above).
+
+Tags:
+
+- `tag:sandtrap-log-gateway` is owned by `tag:k8s-operator`, because the
+  operator must own the tag it gives to the proxy. Tags apply only when the
+  proxy is created.
+- `tag:sandtrap-log-sender` is owned by `autogroup:admin`. This is an explicit
+  choice, as for the probe tag.
+
+One shared sender tag or one tag per app. This patch uses one shared tag as the
+default. The gateway does not check `service.name`, so any sender with the
+shared tag can claim any `service.name`, including another app's. With one tag
+per app (for example `tag:sandtrap-log-sender-hydro`) the grant lists each tag,
+and a leaked key exposes only one app's access. It still does not bind a tag to
+a `service.name`, because the gateway does not read the tag. That would need a
+gateway per app. Decide this before the second app is added.
+
+Rollback: remove the grant, revoke the sender auth keys (they only stop new
+enrollment), remove the enrolled sender devices, and confirm that a former
+sender can no longer connect; then remove the added tests and both tagOwners
+entries and the gateway as in the runbook (section 10.2). Revoking an auth key
+alone leaves enrolled devices authorized.

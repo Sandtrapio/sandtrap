@@ -496,3 +496,12 @@ func (r *statusTransitionRunner) Run(ctx context.Context, spec opexec.Spec) erro
 	}
 	return r.FakeRunner.Run(ctx, spec)
 }
+
+func TestEveryRequiredAppHasAnApplicationManifest(t *testing.T) {
+	for _, app := range requiredApps {
+		path := filepath.Join("..", "..", "..", "deploy", "argocd", "apps", app+".yaml")
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("%s: %v", app, err)
+		}
+	}
+}

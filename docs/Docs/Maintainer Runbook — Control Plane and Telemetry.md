@@ -473,3 +473,286 @@ go run ./cmd/sandtrap-ops fixture prepare --kind dependency_emulator
 go run ./cmd/sandtrap resource create --sandbox sbx-fixture-gate --kind dependency_emulator --idempotency-key resource-dep-gate-1
 go run ./cmd/sandtrap telemetry query --sandbox sbx-fixture-gate --signal traces --query 'name="fixture.dependency.call"'
 ```
+
+## 10. Log ingest gateway (apps outside the cluster)
+
+[ADR 0007](adr/0007-central-log-store-and-apps-outside-the-cluster.md) decides this. Apps outside the cluster push OTLP logs to a gateway on the tailnet. Sandbox workloads keep using the shared collector.
+
+### What it is
+
+| Item | Value |
+| --- | --- |
+| Release | Argo CD Application `observability-otel-log-gateway`, chart `opentelemetry-collector` 0.170.0, release `log-ingest-gateway` |
+| Values | [`infra/values/otel-log-gateway.yaml`](../../infra/values/otel-log-gateway.yaml) |
+| Image | `otel/opentelemetry-collector-contrib`, the chart's appVersion (0.158.0 for chart 0.170.0) |
+| Service | `log-ingest-gateway` in `sandtrap-system`, ClusterIP, port `9318` (the rate limiting proxy; the collector listens on loopback `9319`) |
+| Tailnet name and tag | `sandtrap-log-gateway`, `tag:sandtrap-log-gateway` |
+| Sender tag | `tag:sandtrap-log-sender` (shared, see `deploy/tailscale/README.md`) |
+| Grant | [`deploy/tailscale/log-sender-grant.json`](../../deploy/tailscale/log-sender-grant.json): sender tag to gateway tag, `tcp:9318` only |
+| Rate limiter | sidecar `nginxinc/nginx-unprivileged` 1.30.6-alpine3.24, pinned by digest, config in ConfigMap `log-ingest-gateway-ratelimit` (from `extraManifests` in the values) |
+| Path | sender, tailnet, operator proxy in namespace `tailscale`, `log-ingest-gateway:9318` (rate limiter), `127.0.0.1:9319` (collector), `http://loki-gateway:80/otlp` |
+
+What it accepts and does:
+
+- One receiver: OTLP/HTTP, on loopback 9319 behind the rate limiter on 9318. No gRPC. One pipeline: logs. The receiver registers `POST /v1/logs` only. Other paths and other methods are rejected. The gateway has no route to Loki's query or delete APIs, and its NetworkPolicy lets it reach only Loki's gateway and DNS.
+- Port 9318 is not 4317 or 4318. The sandbox egress policy allows those two ports into `sandtrap-system`, and the gateway must stay outside it. Sandbox pods have no allowed path to 9318, and the gateway NetworkPolicy admits only the `tailscale` namespace.
+- It deletes every `sandbox.*` and `platform.*` attribute (this covers `sandbox.id`, `sandbox.owner.id` and `platform.resource.id`) and any `telemetry.origin`, at resource, scope and log record level. Both `.` and `_` spellings are deleted, because Loki turns `.` into `_` in label names. It then sets `telemetry.origin=external` on the resource. `service.name` passes through.
+- Limits: 256 KiB per request body (the proxy answers `413` above it, and `max_request_body_size` is the same cap in the collector), `memory_limiter` at 192 MiB inside a 256 Mi container limit, batches of at most 2000 records.
+- **Sustained rate limit: 6 requests per minute, burst 6, for all outside senders together.** The collector image has no rate limiting component (checked in the otelcol-contrib 0.158.0 manifest: only `memorylimiter` and `deltatorate` match). A rate limiting nginx sidecar, `ratelimit`, listens on 9318 and forwards to the collector, whose receiver listens on `127.0.0.1:9319` and cannot be reached from outside the pod. Over the budget the proxy answers `429 Too Many Requests` at once, so OTLP SDKs back off and retry. Every request is at most 256 KiB, so at most about 25.6 KiB/s (14.8 GiB over the 7-day retention) is admitted. Senders must batch: see section 10.3.
+
+### Prerequisites and secrets
+
+- The Tailscale Kubernetes Operator is not declared in this repository. As for the health gateway, it is a prerequisite. See `docs/operations/sb-145-health-gateway-handoff.md` section 2b. It must run in namespace `tailscale`, and `tag:k8s-operator` must own `tag:sandtrap-log-gateway`.
+- Tailnet credentials live in Infisical. Agents cannot reach it, so these steps are manual. Names proposed here, to be created by the owner:
+
+| Secret name | What it is | Where it comes from | Used by |
+| --- | --- | --- | --- |
+| `TAILSCALE_OPERATOR_OAUTH_CLIENT_ID`, `TAILSCALE_OPERATOR_OAUTH_CLIENT_SECRET` | OAuth client of the operator | Tailscale admin console, existing if the health gateway uses it | the operator install only |
+| `SANDTRAP_LOG_SENDER_TS_AUTHKEY_<APP>` | Tagged, reusable or one-off auth key for one sender's tailnet client, tag `tag:sandtrap-log-sender` | Tailscale admin console, one per sender | that sender only (for example Hydro on Railway, SB-168) |
+
+- The gateway itself holds no secret. No value in this table is stored in the repository, in Linear or in a report.
+
+### 10.1 Rollout
+
+**Merging deploys and publishes the gateway.** The root Application syncs `deploy/argocd/apps` from `master`, and the gateway Service carries `tailscale.com/expose: "true"`. Once the operator creates the proxy, the gateway is on the tailnet. So the tailnet policy must already be in force at the merge. Part A is a prerequisite of the merge, not a step after it.
+
+Run from the repository root. Stop at the first failure and, after the merge, roll back. Record each outcome with a UTC timestamp.
+
+#### Part A. Before the merge (required)
+
+Who and where: a tailnet admin (Owner, Admin or IT admin), in the Tailscale admin console, Access controls page. No cluster access is needed. Do not merge the pull request until A1 to A4 are recorded.
+
+A1. Read the live policy. Look for anything that already lets a source reach `tag:sandtrap-log-gateway` or port 9318, because Tailscale policy is additive and any such rule would let an untagged peer in whatever the new grant says. Check these, as `deploy/tailscale/README.md` lists:
+
+- a tailnet with no `acls` or `grants` section, which Tailscale treats as allow all (see [Access control lists](https://tailscale.com/docs/features/access-control/acls)); the default policy of a new tailnet also allows all devices to talk to each other;
+- an `acls` or `grants` rule with `*` or `autogroup:member` as source or destination, or any rule whose destination includes the gateway tag or `tcp:9318`;
+- subnet routers and exit nodes that give a peer another path.
+
+Pass: none of these cover the gateway tag. If one does, narrow it before going on, and record what you changed.
+
+A2. Merge `deploy/tailscale/log-sender-grant.json` into a copy of the live policy: its `tagOwners` entries, the one `grants` entry, and the `tests` entries. Add one deny test per real other source, named, so that an untagged peer is checked by name. The `src` of a test is a user (login name, an email address), a group or a tag. Tailscale's policy reference shows only users and tags there, and `autogroup:member` has been reported to fail validation as a test source (the unknown user or host error, [tailscale/tailscale#12370](https://github.com/tailscale/tailscale/issues/12370)), which would block the save. Do not use an autogroup as a test `src`. Use one entry per named member account that has no tag, filled in by the tailnet admin (these are placeholders, the repository holds no real addresses):
+
+```json
+{ "src": "<member-1-login>", "proto": "tcp", "deny": ["tag:sandtrap-log-gateway:9318"] },
+{ "src": "<member-2-login>", "proto": "tcp", "deny": ["tag:sandtrap-log-gateway:9318"] }
+```
+
+and one entry for each other group or tag in use. Choose accounts that stand for the kinds of member the tailnet has (an owner, an admin, an ordinary member). Rules written with `autogroup:member` stay a thing to look for in A1, because they would admit all of those accounts, and these tests are what would catch it.
+
+A3. Validate. Paste the merged policy into the policy editor and save. The tests run on save, and a failing test rejects the update (the editor shows which test failed). Expected result: the save succeeds, which means every test passed:
+
+| Test | Expected |
+| --- | --- |
+| `tag:sandtrap-log-sender` to `tag:sandtrap-log-gateway:9318` | accept |
+| `tag:sandtrap-log-sender` to gateway ports 22, 80, 443, 3100, 4317, 4318, 13133, to the health gateway on 8080 and to `tag:k8s-operator` on 443 and 6443 | deny |
+| `tag:k8s-operator` and `tag:sandtrap-health-probe` to the gateway on 9318 | deny |
+| each named member account, group and other tag from A2 to the gateway on 9318 | deny |
+
+If you want a check that saves nothing, `POST /api/v2/tailnet/-/acl/validate` takes a full policy (not a patch) and returns the test errors. It needs an API credential from Infisical, so keep it out of shell history. Record the result either way.
+
+A4. Apply the policy. The save in A3 is the apply, so A3 and A4 are one action. Record the policy revision (the editor's version history entry) and `date -u`. The new tags and the grant have no device behind them yet, so applying them changes nothing for any existing device. Confirm that the Access controls page now shows `tag:sandtrap-log-gateway` and `tag:sandtrap-log-sender` under tags, and that `tag:k8s-operator` owns the gateway tag. The operator must already run in namespace `tailscale` (see Prerequisites).
+
+Only now merge. The untagged-peer check against the live gateway is repeated after the merge, in step 5 and 6 of Part B.
+
+#### Part B. After the merge
+
+1. Confirm that Part A was recorded and that its policy revision is still the live one (the editor's version history). If it is not, treat the gateway as exposed and go to the rollback, step 1.
+2. Check that the operator runs, and record the commit:
+
+   ```bash
+   git rev-parse HEAD
+   kubectl -n tailscale get deploy operator
+   ```
+
+3. Argo CD syncs the new Application from `master`. Check it:
+
+   ```bash
+   kubectl -n argocd get application observability-otel-log-gateway \
+     -o jsonpath='{.status.sync.status} {.status.health.status} {.status.sync.revision}{"\n"}'
+   kubectl -n sandtrap-system get deploy,pod,svc,networkpolicy -l app.kubernetes.io/instance=log-ingest-gateway
+   kubectl -n sandtrap-system logs deployment/log-ingest-gateway --tail=50
+   ```
+
+   Pass: `Synced Healthy`, one pod with 2/2 containers Ready (`opentelemetry-collector` and `ratelimit`), one Service port `9318`, one NetworkPolicy, no errors in the log.
+4. Check the proxy node. It can take a minute. Record the tailnet name and tag, not keys:
+
+   ```bash
+   kubectl -n tailscale get statefulset,pod | grep -i log-ingest
+   ```
+
+   Pass: one proxy pod, Ready. In the admin console the device `sandtrap-log-gateway` carries `tag:sandtrap-log-gateway` only. If the tag is wrong, delete the Service and let Argo CD recreate it, because tags apply only when the proxy is created.
+5. Enroll one sender device with `tag:sandtrap-log-sender`, from an auth key held in Infisical. Do not paste the key into a shell history or a ticket. Use a second device with no tag, or a different tag, as the negative case.
+6. Stage 1 confirmation. Pick a marker, for example `MARK=sb164-$(date -u +%Y%m%dT%H%M%SZ)`. From the tagged peer:
+
+   ```bash
+   GW=http://sandtrap-log-gateway:9318
+   NOW=$(date +%s)000000000
+   push() { # $1 = telemetry.origin to claim
+   curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$GW/v1/logs" \
+     -H 'Content-Type: application/json' -d '{
+     "resourceLogs":[{"resource":{"attributes":[
+       {"key":"service.name","value":{"stringValue":"sb164-check"}},
+       {"key":"telemetry.origin","value":{"stringValue":"'"$1"'"}},
+       {"key":"sandbox.id","value":{"stringValue":"sbx-x"}}]},
+       "scopeLogs":[{"logRecords":[{"timeUnixNano":"'"$NOW"'","severityText":"INFO",
+         "body":{"stringValue":"'"$MARK-$1"'"},
+         "attributes":[{"key":"sandbox_id","value":{"stringValue":"sbx-x"}},
+                       {"key":"telemetry_origin","value":{"stringValue":"sandbox"}}]}]}]}]}'
+   }
+   push external      # a plain push: expect 200
+   push sandbox       # a push that claims sandbox: expect 200, stored as external
+   # Rejected: expect a 4xx for each, and nothing stored. These six requests in all
+   # are within the burst of 7 (section 10.3). If you run this block again, wait
+   # 70 seconds first, so the bucket is full.
+   curl -sS -o /dev/null -w '%{http_code}\n' "$GW/loki/api/v1/query_range?query=%7Bjob%3D~%22.%2B%22%7D"
+   curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$GW/loki/api/v1/delete?query=%7Bjob%3D~%22.%2B%22%7D"
+   curl -sS -o /dev/null -w '%{http_code}\n' "$GW/v1/logs"
+   curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$GW/v1/traces" -H 'Content-Type: application/json' -d '{}'
+   ```
+
+   From the untagged device, the same `push external` must fail to connect or time out (tailnet refusal). Record that it failed, and how.
+7. Read the lines back on the host, from the repository root. Use the label names the installed Loki gives. Check `labels` first (section 6). The query selects the probe by its service name and the marker, and does not filter by origin: a copy stored under the wrong origin must reach the check, not be hidden by the selector. The check looks at every log record (`.values`), not only the stream labels, because one stream can hold both records and a labels-only print looks the same for one record and for two:
+
+   ```bash
+   kubectl -n sandtrap-system port-forward svc/loki-gateway 3100:80 &
+   curl -G -s http://127.0.0.1:3100/loki/api/v1/query_range \
+     --data-urlencode 'query={service_name="sb164-check"} |= "'"$MARK"'"' \
+     --data-urlencode "start=$(date -u -d '15 minutes ago' +%s%N)" --data-urlencode "end=$(date -u +%s%N)" \
+     | jq -r --arg markers "$MARK-external,$MARK-sandbox" -f infra/loggateway-readback.jq
+   curl -G -s http://127.0.0.1:3100/loki/api/v1/query_range \
+     --data-urlencode 'query={sandbox_id="sbx-x"}' \
+     --data-urlencode "start=$(date -u -d '15 minutes ago' +%s%N)" --data-urlencode "end=$(date -u +%s%N)" \
+     | jq '.data.result | length'
+   ```
+
+   Pass, first command: three lines, the last one `PASS`:
+
+   ```text
+   <MARK>-external records=1 external=1 sandbox_id=0 ok
+   <MARK>-sandbox records=1 external=1 sandbox_id=0 ok
+   PASS
+   ```
+
+   Each distinct marker is present, every copy of it, in any stream the query returned, is under `telemetry_origin="external"`, and none has a `sandbox_id`. A second copy of a marker under another origin makes the last line `FAIL`. The marker that claimed `sandbox` must appear here: that is the proof that a spoofed origin was stored as external. `FAIL` on the last line, or `records=0` for either marker, means the push was not stored as required. Pass, second command: `0`. The program is tested against one-record, two-record and mislabelled responses by `internal/loggateway/readback_test.go`. The ADR's `telemetry.origin` label depends on Loki's OTLP label config (PR 61). If the label is absent, say so in the record and read the stream by `service_name` instead.
+8. Check that the sandbox path is unaffected: `go run ./cmd/sandtrap platform status` (or the section 5 sample workload) still shows the shared collector healthy.
+
+Evidence to record on the Linear issue (no credentials, no raw logs):
+
+| Item | Record |
+| --- | --- |
+| Commit and Argo CD revision | SHA, `date -u` |
+| Part A (before the merge) | policy revision, test result, `date -u`, and who applied it |
+| Steps 3 and 4 | outcome, pod and proxy Ready, UTC time |
+| Tagged push, plain and claiming sandbox | HTTP status, UTC time |
+| Rejected requests | the four status codes, and that the marker count in Loki did not change |
+| Untagged push | refused or timed out, UTC time |
+| Read-back | the three output lines of the first query (both markers `records=1 external=1 sandbox_id=0`, then `PASS`), and the second query count |
+
+### 10.2 Rollback
+
+Argo CD runs with `prune: false` and the root Application recreates a deleted Application from `master`. So remove the file from `master` first.
+
+1. Fast stop for outside senders, no cluster change. Revoking an enrollment auth key is not a stop: it only prevents new enrollments. A device that is already enrolled stays authorized after its key expires or is revoked, until its node key expires, and the node keys of tagged devices do not expire by default ([auth keys](https://tailscale.com/docs/features/access-control/auth-keys), [key expiry](https://tailscale.com/docs/features/access-control/key-expiry)). So take access away from the devices, in this order. Who and where: a tailnet admin, in the admin console.
+
+   a. Remove the grant. Access controls page: delete the `grants` entry for `tag:sandtrap-log-sender` to `tag:sandtrap-log-gateway` and the accept test for the sender with it, which would now fail. Keep the deny tests. Save. Record the policy revision and `date -u`. Check that no other rule reaches the gateway (Part A, A1). If one does, step c is the stop.
+   b. Revoke the enrollment auth keys on the Keys page, so a removed device cannot enroll again. This comes before c because a device that is removed can be added back without admin approval when device approval is off ([remove a device](https://tailscale.com/docs/features/access-control/device-management/how-to/remove)), and a reusable key would let it.
+   c. Remove every sender device: Machines page, the menu next to the device, Remove. A removed device loses its connection to the tailnet immediately. For several devices use the API, `DELETE /api/v2/device/{id}`, with a credential from Infisical.
+   d. Confirm. From a device that was a sender, before you removed it if you can, or from one you keep for this: `tailscale ping sandtrap-log-gateway` and `curl -m 5 -sS -o /dev/null -w '%{http_code}\n' -X POST http://sandtrap-log-gateway:9318/v1/logs -H 'Content-Type: application/json' -d '{"resourceLogs":[]}'`. Expected: the curl times out or fails to connect (exit code 28 or 7, no HTTP status), and `tailscale ping` gets no reply. It must not print `200`. Then check that Loki gets nothing new from the senders: the count of `{telemetry_origin="external"}` lines (step 7 of 10.1) stops growing. If a request is still answered, the grant or another rule still allows it, or the device was not removed. Do not go on until it is refused. Record the UTC time and the result.
+2. Revert the merge commit that added `deploy/argocd/apps/observability-otel-log-gateway.yaml`, through a pull request, and let it merge. The shared collector, Loki and sandbox policy are not touched by it.
+3. Delete the Application and what it created (it has no cascade finalizer):
+
+   ```bash
+   kubectl -n argocd delete application observability-otel-log-gateway
+   kubectl -n sandtrap-system delete deploy,svc,cm,sa,networkpolicy -l app.kubernetes.io/instance=log-ingest-gateway
+   kubectl -n tailscale get statefulset,pod | grep -i log-ingest   # the operator removes its proxy
+   ```
+
+4. In the tailnet, finish what step 1 started: confirm the sender devices are removed and their auth keys revoked, then delete the grant's tests and both tagOwners entries (`tag:sandtrap-log-sender`, `tag:sandtrap-log-gateway`). Delete the Infisical secrets for the senders. Confirm again, with the check in step 1d, that a former sender cannot connect.
+5. Check that the shared collector still works (section 5 sample workload) and that `kubectl -n sandtrap-system get svc,networkpolicy` shows no `log-ingest-gateway`. Loki keeps the logs already stored until retention removes them. Record revision, outcome and UTC times.
+
+### 10.3 Ingestion budget for outside senders
+
+Why: Loki has one tenant, one shared `ingestion_rate_mb: 4`, and one 40 Gi volume with 7-day retention (`infra/values/loki.yaml`). Without a limit of its own, one authorized sender could use the shared rate and fill the volume that sandbox and platform logs also need. The gateway therefore takes the outside traffic down to a budget sized to the disk, before Loki is reached.
+
+| Setting | Value | Where |
+| --- | --- | --- |
+| Sustained | 6 requests per minute, one per 10 s (`rate=6r/m`) | `limit_req_zone` in the ConfigMap `log-ingest-gateway-ratelimit`, in `extraManifests` of `infra/values/otel-log-gateway.yaml` |
+| Burst | 6 requests, answered at once (`burst=6 nodelay`), so 7 in the first instant | `limit_req` in the same file |
+| Request cap | 256 KiB (`client_max_body_size 256k`; the receiver's `max_request_body_size` is 262144, the same) | same file, and the receiver |
+| Over the limit | `429` at once (`limit_req_status 429`), `413` above the body cap | same file |
+
+`nodelay` matters. Without it nginx holds excess requests, up to `burst`, and releases them at the sustained rate. That would keep a sender's connection open for up to a minute. With `nodelay` the burst is served at once and everything beyond it fails at once with `429`, while the sustained rate is still one request per 10 s: after the burst, one token returns every 10 s.
+
+Arithmetic (checked):
+
+| Step | Result |
+| --- | --- |
+| 256 KiB every 10 s | 25.6 KiB/s |
+| per day: 25.6 KiB/s x 86,400 s | 2,211,840 KiB = 2.11 GiB |
+| per 7 days (`retention_period: 168h`) | 14.77 GiB, about 37% of the 40 Gi volume |
+| burst on top, once | 6 extra requests, 1.5 MiB |
+
+For comparison, the first draft (1 request/s of up to 1 MiB) admitted 1 MiB/s, or 590 GiB over 7 days. That did not fit the volume.
+
+What this number is and is not:
+
+- It bounds **admitted bytes**, uncompressed request bodies, in the worst case where every request is full size. It does not bound **stored bytes**. Loki compresses chunks, so stored size is usually smaller. It also adds an index and a write-ahead log, and neither is counted here. Nothing in this repository measured the real stored size.
+- It is **shared by all outside senders**. One bucket, because every sender arrives from the tailnet proxy and a per-address bucket would not tell them apart. One chatty app can make another get `429`.
+- Retention deletes by age, not by size. The limit is the only thing that keeps outside logs from filling the volume.
+
+Sender contract, what the gateway enforces and what a sender has to do. The gateway enforces the budget: it answers `429` beyond 6 requests per minute (burst 6) and `413` above 256 KiB. The sender is expected to keep inside it:
+
+- export at most once every 10 s, with each request under 256 KiB;
+- on `429`, retry with backoff and keep records in a bounded buffer meanwhile, so a long refusal drops the oldest records and does not grow memory;
+- never send a request the gateway will answer `413` to. Do not rely on a retry: see below.
+
+**Forwarder settings (SB-169). This is input to SB-169, not verified here.** No collector setting was run against this gateway in this pull request. SB-169 must prove the settings below with a test against this gateway's config (the docker test in `internal/loggateway` is the place to start) before any sender is onboarded: byte-aware batching, aggregate request pacing, and handling of a record that is too large by itself. The facts below come from the OpenTelemetry Collector sources and READMEs at tag v0.158.0 (`processor/batchprocessor/README.md`, `exporter/exporterhelper/README.md`, `exporter/otlphttpexporter/otlp.go`, `config/confighttp/server.go` and its README).
+
+- The `batch` processor does not bound bytes or pace requests. `send_batch_size` and `send_batch_max_size` count spans, metric data points or log records, not bytes, so two 140 KiB records already pass 256 KiB in a two-record batch. `send_batch_size` is a trigger that flushes before `timeout`, so `timeout: 10s` is a latency limit and not a pacing interval. Do not use the batch processor to meet this contract.
+- Byte-based sizing exists in the exporter's `sending_queue`. With `sizer: bytes` and a `batch` block, `batch.min_size`, `batch.max_size` and `batch.flush_timeout` are in bytes of serialized data, and `max_size` splits larger data. A starting point to test, not a recommendation proven here:
+
+  ```yaml
+  exporters:
+    otlphttp/gateway:
+      endpoint: http://sandtrap-log-gateway:9318
+      compression: gzip
+      sending_queue:
+        enabled: true
+        sizer: bytes
+        queue_size: 8388608      # bytes held while the gateway refuses, a bound on memory
+        num_consumers: 1
+        block_on_overflow: false
+        batch:
+          sizer: bytes
+          min_size: 131072
+          max_size: 204800       # 200 KiB, under the 256 KiB cap
+          flush_timeout: 10s
+      retry_on_failure:
+        enabled: true
+        initial_interval: 5s
+        max_interval: 30s
+        max_elapsed_time: 300s
+  ```
+
+- What these settings do and do not guarantee. `max_size` bounds the serialized (uncompressed protobuf) request, which is what the receiver checks, so 200 KiB leaves about 56 KiB of margin for the encoding overhead the sizer may not count. `flush_timeout` is a maximum wait: a batch is sent when `min_size` is reached or at `flush_timeout`, whichever comes first, so it can send sooner than 10 s, and when data above `max_size` is split the pieces can go out back to back. Nothing here paces requests across the whole forwarder, so these settings **reduce `429`s and do not prevent them**. `num_consumers: 1` limits concurrent sends but still does not space them. The gateway is what enforces the budget.
+- How each limit counts a gzip body. nginx `client_max_body_size 256k` counts the body as sent, that is, the compressed bytes. The collector receiver's `max_request_body_size: 262144` is handed to the content decompressor in `confighttp` (`server.go`), so it counts the decompressed body. Both caps are 256 KiB and both apply, so the decompressed protobuf is the one that has to stay under 256 KiB. The OTLP/HTTP exporter compresses with `gzip` by default.
+- Responses. The OTLP/HTTP exporter retries `429`, `502`, `503` and `504`, and treats every other status, including `413`, as permanent: that request is dropped and is not split. It honours a `Retry-After` header if the server sends one; this gateway does not send one, so the exporter's own backoff applies (`initial_interval` 5s, `max_interval` 30s, `max_elapsed_time` 300s by default; after that the batch is dropped). A bounded queue (`queue_size`) means a long refusal drops data when it is full, and does not grow memory.
+- A single record whose size alone exceeds the cap cannot be split by `max_size`. The forwarder must truncate or drop such records before export, and count them.
+- What the forwarder should alert on: permanent export errors (a `413` drops that request for good), enqueue failures (the exporterhelper README names `otelcol_exporter_enqueue_failed_*` for data refused by a full queue), batches dropped after `max_elapsed_time`, and a sustained rate of `429` from the gateway (the budget is too small for the sender, or it is not batching). SB-169 must confirm the exact metric names for 0.158.0. Records are lost silently in all of these if nobody looks.
+
+A raw OTLP SDK that exports every second is throttled by design: six requests pass at once and then one every 10 s.
+
+What a maintainer watches: Loki volume usage (`kubectl -n sandtrap-system exec` into the Loki pod and `df -h` on the data path, or the volume metric in Prometheus), and the share of `429`s in the gateway's `ratelimit` log. If outside senders are throttled and the volume has room, raise the budget. Before raising it:
+
+1. Measure the stored size of one week of outside logs, with `du` on the Loki chunks, and the volume's used share, with the current budget running.
+2. Raise `rate=`, `client_max_body_size` (and `max_request_body_size`) only so that admitted bytes over 7 days stay well under the volume, with sandbox and platform logs and index included. Recompute the table. The static test `TestSustainedRateLimitIsConfigured` fails if the 7-day admitted volume exceeds half of the volume size (20 GiB).
+3. Or enlarge the Loki volume, or add storage protection for sandbox logs, first.
+
+To change it:
+
+1. Edit `rate=`, `burst=` or `client_max_body_size` in `infra/values/otel-log-gateway.yaml`, and the receiver's `max_request_body_size` to match. The docker test `TestDockerGatewayWithRealCollector` asserts the burst, the `429`s beyond it, one more acceptance after about 10 s, the `413`, and that only accepted pushes are forwarded. Update its constants with the values.
+2. Merge it through a pull request. Argo CD updates the ConfigMap, but a changed ConfigMap does not restart the pod. Run `kubectl -n sandtrap-system rollout restart deployment/log-ingest-gateway` and check that the pod is 2/2 Ready.
+
+To see it working: `kubectl -n sandtrap-system logs deployment/log-ingest-gateway -c ratelimit --tail=50` shows `limiting requests, excess: ...` at warn level for every refused request. Senders see the `429` in their own export errors.
+
+What it does not do: it does not limit by sender, and it does not bound the records per request, only the bytes. Loki's `ingestion_rate_mb` stays as the last backstop for the rate.

@@ -19,6 +19,9 @@ jobs:
       - name: Run unit tests
         run: go test ./...
 
+      - name: Show the log gateway read-back check on one and two records
+        run: go test ./internal/loggateway -run Readback -v -count=1
+
       - name: Run ops race tests
         run: go test -race ./internal/ops/... ./cmd/sandtrap-ops/...
 
@@ -112,3 +115,19 @@ jobs:
         # Packages share one Postgres service; migration tests mutate checksums,
         # hold advisory locks, and rebuild the public schema, so run them serially.
         run: go test -p 1 ./internal/migration/ ./internal/metadata/ -run 'Integration|PostgresIntegration'
+
+  # Runs the real collector image with the log ingest gateway's committed
+  # config against a fake Loki (SB-164). Not a required check.
+  log-gateway:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+
+      - name: Run the gateway against the real collector image
+        env:
+          SANDTRAP_LOGGATEWAY_DOCKER: "1"
+        run: go test ./internal/loggateway -run Docker -v -count=1
