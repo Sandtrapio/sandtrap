@@ -7,11 +7,17 @@
 #
 # Sustained rate limit (SB-164 review). The collector image has no rate
 # limiting component, so an nginx sidecar (extraContainers below) listens on
-# 9318 and forwards to the collector on 127.0.0.1:9319. It admits 1 request per
-# second with a burst of 4 for all external senders together, and answers 429
-# beyond that. Every request is at most 1 MiB, so the budget is at most
-# 1 MiB/s sustained, a quarter of Loki's shared 4 MB/s. See the runbook
-# (section 10.3) before changing the number.
+# 9318 and forwards to the collector on 127.0.0.1:9319. It admits 6 requests
+# per minute (one per 10 s) with a burst of 6, for all external senders
+# together, and answers 429 beyond that. nodelay makes excess requests fail at
+# once, instead of queueing and holding the sender's connection.
+#
+# The budget is sized to the disk, not to Loki's 4 MB/s. Each request is at
+# most 256 KiB, so the admitted volume is at most 256 KiB / 10 s = 25.6 KiB/s:
+#   25.6 KiB/s x 86400 s = 2,211,840 KiB = 2.11 GiB/day
+#   x 7 days (retention_period 168h) = 14.8 GiB, 37% of the shared 40 Gi
+# of request bodies before Loki compresses them. The burst adds 1.5 MiB once.
+# Senders must therefore batch (runbook section 10.3).
 #
 # Port 9318 is deliberate. The sandbox egress policy
 # (internal/kubernetes/adapter.go) allows TCP 4317 and 4318 into sandtrap-system.
@@ -61,8 +67,9 @@ alternateConfig:
         http:
           # Loopback only. The rate limiting proxy below is the only way in.
           endpoint: 127.0.0.1:9319
-          # 1 MiB per request, measured by the receiver.
-          max_request_body_size: 1048576
+          # 256 KiB per request, measured by the receiver. The proxy has the
+          # same cap on the body as sent; this one is on the decompressed body.
+          max_request_body_size: 262144
   processors:
     memory_limiter:
       check_interval: 1s
@@ -189,17 +196,17 @@ extraManifests:
           uwsgi_temp_path /tmp/uwsgi_temp;
           scgi_temp_path /tmp/scgi_temp;
           # The same cap as the collector receiver. nginx answers 413 first.
-          client_max_body_size 1m;
-          client_body_buffer_size 1m;
+          client_max_body_size 256k;
+          client_body_buffer_size 256k;
           # One bucket for all external senders. Every sender reaches this pod
           # from the tailnet proxy, so a per-address key would not separate them.
-          limit_req_zone "external" zone=external:64k rate=1r/s;
+          limit_req_zone "external" zone=external:64k rate=6r/m;
           limit_req_status 429;
           limit_req_log_level warn;
           server {
             listen 9318;
             location / {
-              limit_req zone=external burst=4 nodelay;
+              limit_req zone=external burst=6 nodelay;
               proxy_pass http://127.0.0.1:9319;
               proxy_http_version 1.1;
               proxy_set_header Connection "";

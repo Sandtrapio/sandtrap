@@ -37,6 +37,7 @@ type dockerEnv struct {
 	ctx     context.Context
 	network string
 	gateway string // host:port of the rate limiting proxy, the gateway's only listener
+	direct  string // host:port of a copy of the proxy without the limit, for the collector's own behaviour
 	control string // host:port of the fake Loki control port
 }
 
@@ -100,6 +101,19 @@ func setupDocker(t *testing.T) *dockerEnv {
 	if err := os.WriteFile(filepath.Join(dir, "nginx.conf"), []byte(ratelimitConf(t)), 0o644); err != nil { //nolint:gosec // see above
 		t.Fatal(err)
 	}
+	// The same proxy config without the limit, on other ports, so that tests of the
+	// collector's own answers are not throttled. The limited proxy is untouched by them.
+	direct := strings.NewReplacer(
+		"limit_req zone=external burst=6 nodelay;", "",
+		"listen 9318;", "listen 9320;",
+		"listen 8081;", "listen 8082;",
+	).Replace(ratelimitConf(t))
+	if strings.Contains(direct, "limit_req zone") || !strings.Contains(direct, "listen 9320;") {
+		t.Fatal("could not derive the unlimited proxy config from the committed one")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "nginx-direct.conf"), []byte(direct), 0o644); err != nil { //nolint:gosec // see above
+		t.Fatal(err)
+	}
 	fake := filepath.Join(dir, "fakeloki")
 	build := exec.CommandContext(ctx, "go", "build", "-o", fake, "./internal/loggateway/testdata/fakeloki")
 	build.Dir = repoRoot(t)
@@ -110,7 +124,7 @@ func setupDocker(t *testing.T) *dockerEnv {
 
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	e := &dockerEnv{t: t, ctx: ctx, network: "loggw-net-" + suffix}
-	lokiName, gwName, rlName := "loggw-loki-"+suffix, "loggw-gateway-"+suffix, "loggw-ratelimit-"+suffix
+	lokiName, gwName, rlName, rdName := "loggw-loki-"+suffix, "loggw-gateway-"+suffix, "loggw-ratelimit-"+suffix, "loggw-direct-"+suffix
 	t.Cleanup(func() {
 		cctx, ccancel := context.WithTimeout(context.Background(), time.Minute)
 		defer ccancel()
@@ -122,7 +136,7 @@ func setupDocker(t *testing.T) *dockerEnv {
 				t.Logf("rate limit proxy log (tail):\n%s", logs)
 			}
 		}
-		for _, n := range []string{rlName, gwName, lokiName} {
+		for _, n := range []string{rdName, rlName, gwName, lokiName} {
 			if _, err := docker(cctx, "rm", "-f", n); err != nil {
 				t.Logf("cleanup: %v", err)
 			}
@@ -138,7 +152,7 @@ func setupDocker(t *testing.T) *dockerEnv {
 		"--network-alias", "loki-gateway", "-p", "127.0.0.1::8081",
 		"-v", fake+":/fakeloki:ro", "--entrypoint", "/fakeloki", image)
 	mustDocker(ctx, t, "run", "-d", "--name", gwName, "--network", e.network,
-		"-p", "127.0.0.1::9318", "-e", "MY_POD_IP=0.0.0.0",
+		"-p", "127.0.0.1::9318", "-p", "127.0.0.1::9320", "-e", "MY_POD_IP=0.0.0.0",
 		"-v", filepath.Join(dir, "relay.yaml")+":/conf/relay.yaml:ro",
 		image, "--config=/conf/relay.yaml")
 	// The proxy shares the collector's network namespace, as a sidecar does in
@@ -151,36 +165,43 @@ func setupDocker(t *testing.T) *dockerEnv {
 		"-v", filepath.Join(dir, "nginx.conf")+":/etc/ratelimit/nginx.conf:ro",
 		"--entrypoint", "nginx", ratelimitImage(t),
 		"-c", "/etc/ratelimit/nginx.conf", "-g", "daemon off;")
+	mustDocker(ctx, t, "run", "-d", "--name", rdName, "--network", "container:"+gwName,
+		"--user", "10001:10001", "--read-only", "--cap-drop", "ALL",
+		"--security-opt", "no-new-privileges", "--tmpfs", "/tmp:rw,size=64m,uid=10001,gid=10001",
+		"-v", filepath.Join(dir, "nginx-direct.conf")+":/etc/ratelimit/nginx.conf:ro",
+		"--entrypoint", "nginx", ratelimitImage(t),
+		"-c", "/etc/ratelimit/nginx.conf", "-g", "daemon off;")
 	e.control = publishedAddr(ctx, t, lokiName, "8081/tcp")
+	e.direct = publishedAddr(ctx, t, gwName, "9320/tcp")
 	e.gateway = publishedAddr(ctx, t, gwName, "9318/tcp")
 
 	deadline := time.Now().Add(60 * time.Second)
 	for {
-		resp, err := e.do("POST", "/v1/logs", "application/json", []byte(`{"resourceLogs":[]}`))
+		resp, err := e.bypass("POST", "/v1/logs", "application/json", []byte(`{"resourceLogs":[]}`))
 		if err == nil && resp < 300 {
 			break
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("gateway not ready: status=%d err=%v", resp, err)
 		}
-		time.Sleep(1200 * time.Millisecond)
+		time.Sleep(time.Second)
 	}
-	e.refill()
 	return e
 }
 
-// refill waits until the proxy's bucket is full again (burst 4 at 1 request/s).
-func (e *dockerEnv) refill() { time.Sleep(6 * time.Second) }
-
-// paced waits just over one refill interval, so a request is under the limit.
-func (e *dockerEnv) paced(method, path, contentType string, body []byte) (int, error) {
-	time.Sleep(1100 * time.Millisecond)
-	return e.do(method, path, contentType, body)
+// bypass sends one request to the proxy copy that has no limit. Used for tests
+// of the collector's own answers, so that the limiter's bucket stays untouched.
+func (e *dockerEnv) bypass(method, path, contentType string, body []byte) (int, error) {
+	return e.doAt(e.direct, method, path, contentType, body)
 }
 
 // do sends one request to the gateway and returns the status code.
 func (e *dockerEnv) do(method, path, contentType string, body []byte) (int, error) {
-	req, err := http.NewRequestWithContext(e.ctx, method, "http://"+e.gateway+path, bytes.NewReader(body))
+	return e.doAt(e.gateway, method, path, contentType, body)
+}
+
+func (e *dockerEnv) doAt(addr, method, path, contentType string, body []byte) (int, error) {
+	req, err := http.NewRequestWithContext(e.ctx, method, "http://"+addr+path, bytes.NewReader(body))
 	if err != nil {
 		return 0, err
 	}
@@ -293,7 +314,7 @@ func TestDockerGatewayWithRealCollector(t *testing.T) {
 			{"oversized body", "POST", "/v1/logs", "application/json", oversized()},
 		}
 		for _, c := range cases {
-			code, err := e.paced(c.method, c.path, c.ctype, c.body)
+			code, err := e.bypass(c.method, c.path, c.ctype, c.body)
 			if err != nil {
 				// A closed connection also counts as a rejection, and is shown in the log.
 				t.Logf("%-26s %-6s -> connection error: %v", c.name, c.method, err)
@@ -303,9 +324,8 @@ func TestDockerGatewayWithRealCollector(t *testing.T) {
 			if code < 400 {
 				t.Errorf("%s: status %d, want a 4xx or 5xx", c.name, code)
 			}
-			// Requests are paced under the limit, so a 429 would hide the collector's answer.
 			if code == http.StatusTooManyRequests {
-				t.Errorf("%s: rate limited, the test was not under the limit", c.name)
+				t.Errorf("%s: rate limited, this path has no limit", c.name)
 			}
 			if c.name == "oversized body" && code != http.StatusRequestEntityTooLarge {
 				t.Errorf("oversized body: status %d, want 413 from the proxy", code)
@@ -322,7 +342,7 @@ func TestDockerGatewayWithRealCollector(t *testing.T) {
 
 	t.Run("accepts a log push and marks it external", func(t *testing.T) {
 		marker := "loggw-accepted-1"
-		code, err := e.paced("POST", "/v1/logs", "application/json", pushBody(marker, "external"))
+		code, err := e.bypass("POST", "/v1/logs", "application/json", pushBody(marker, "external"))
 		if err != nil || code != http.StatusOK {
 			t.Fatalf("push: status=%d err=%v", code, err)
 		}
@@ -341,7 +361,7 @@ func TestDockerGatewayWithRealCollector(t *testing.T) {
 
 	t.Run("a claim of sandbox origin is stored as external with no tenancy attributes", func(t *testing.T) {
 		marker := "loggw-claim-1"
-		code, err := e.paced("POST", "/v1/logs", "application/json", pushBody(marker, "sandbox"))
+		code, err := e.bypass("POST", "/v1/logs", "application/json", pushBody(marker, "sandbox"))
 		if err != nil || code != http.StatusOK {
 			t.Fatalf("push: status=%d err=%v", code, err)
 		}
@@ -360,51 +380,56 @@ func TestDockerGatewayWithRealCollector(t *testing.T) {
 		}
 	})
 
-	t.Run("a sender under the limit is never refused", func(t *testing.T) {
-		e.refill()
-		for i := 0; i < 6; i++ {
-			marker := fmt.Sprintf("loggw-steady-%d", i)
-			code, err := e.paced("POST", "/v1/logs", "application/json", pushBody(marker, "external"))
-			if err != nil || code != http.StatusOK {
-				t.Fatalf("request %d: status=%d err=%v, want 200", i, code, err)
-			}
+	// The limiter tests run on the real port, whose bucket is still full: nothing
+	// above used it. rate 6r/m, burst 6 nodelay: 7 requests pass at once, then one
+	// per 10 s. They are in this order and share the bucket.
+	t.Run("an oversized body is refused with 413 and costs no token", func(t *testing.T) {
+		code, err := e.do("POST", "/v1/logs", "application/json", oversized())
+		if err != nil || code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("oversized: status=%d err=%v, want 413", code, err)
+		}
+		// 256 KiB of body is the cap; a body just over it is refused too.
+		over := pushBody("loggw-cap-over-"+strings.Repeat("x", bodyCap), "external")
+		if code, err := e.do("POST", "/v1/logs", "application/json", over); err != nil || code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("just over the cap: status=%d err=%v, want 413", code, err)
 		}
 	})
 
-	t.Run("a burst far over the limit is answered 429 and only the accepted part is forwarded", func(t *testing.T) {
-		e.refill()
-		res := e.flood("loggw-burst", 40, 0, 100<<10)
-		t.Logf("burst: %d requests in %s: %v", res.sent, res.elapsed.Round(time.Millisecond), res.codes)
-		// burst 4 plus the first request, plus one more per second elapsed.
-		maxOK := 5 + int(res.elapsed.Seconds()) + 1
-		if len(res.accepted) < 1 || len(res.accepted) > maxOK {
-			t.Errorf("accepted %d, want 1..%d", len(res.accepted), maxOK)
+	var burst floodResult
+	t.Run("a burst far over the limit gets 429 beyond the burst and only the accepted part is forwarded", func(t *testing.T) {
+		burst = e.flood("loggw-burst", 40, 0, 100<<10)
+		t.Logf("burst: %d requests in %s: %v", burst.sent, burst.elapsed.Round(time.Millisecond), burst.codes)
+		// burst 6 plus the first request, plus one per 10 s elapsed.
+		maxOK := 7 + int(burst.elapsed.Seconds()/10)
+		if got := len(burst.accepted); got < 7 || got > maxOK {
+			t.Errorf("accepted %d, want 7..%d", got, maxOK)
 		}
-		if res.codes[http.StatusTooManyRequests] < 25 {
-			t.Errorf("429 count = %d, want at least 25 of 40", res.codes[http.StatusTooManyRequests])
+		if got := burst.codes[http.StatusTooManyRequests]; got != burst.sent-len(burst.accepted) {
+			t.Errorf("429 count = %d, want %d: every request beyond the burst fails", got, burst.sent-len(burst.accepted))
 		}
-		if other := res.sent - len(res.accepted) - res.codes[http.StatusTooManyRequests]; other != 0 {
-			t.Errorf("%d responses were neither 200 nor 429: %v", other, res.codes)
+		// nodelay: refused at once, not held. 40 requests took well under the 10 s of one token.
+		if burst.elapsed > 8*time.Second {
+			t.Errorf("40 requests took %s: excess requests are being held", burst.elapsed)
 		}
-		e.assertForwardedWithinBudget(t, res, maxOK)
+		e.assertForwardedWithinBudget(t, burst, maxOK)
 	})
 
-	t.Run("sustained overload stays within one request per second", func(t *testing.T) {
-		e.refill()
-		res := e.flood("loggw-sustained", 40, 200*time.Millisecond, 100<<10)
-		t.Logf("sustained: %d requests in %s (%.1f/s offered): %v", res.sent,
-			res.elapsed.Round(time.Millisecond), float64(res.sent)/res.elapsed.Seconds(), res.codes)
-		maxOK := 5 + int(res.elapsed.Seconds()) + 1
-		if len(res.accepted) > maxOK {
-			t.Errorf("accepted %d in %s, budget allows at most %d", len(res.accepted), res.elapsed, maxOK)
+	t.Run("one more request is accepted after about 10 s and the next is refused", func(t *testing.T) {
+		time.Sleep(11 * time.Second)
+		marker := "loggw-after-refill"
+		code, err := e.do("POST", "/v1/logs", "application/json", pushBody(marker, "external"))
+		if err != nil || code != http.StatusOK {
+			t.Fatalf("after 11 s: status=%d err=%v, want 200", code, err)
 		}
-		// The limiter must still admit its budget, not refuse everything.
-		if minOK := int(res.elapsed.Seconds()) - 1; len(res.accepted) < minOK {
-			t.Errorf("accepted %d in %s, want at least %d", len(res.accepted), res.elapsed, minOK)
+		if code, err := e.do("POST", "/v1/logs", "application/json", pushBody("loggw-after-refill-2", "external")); err != nil || code != http.StatusTooManyRequests {
+			t.Fatalf("immediately after: status=%d err=%v, want 429", code, err)
 		}
-		e.assertForwardedWithinBudget(t, res, maxOK)
+		e.waitFor(marker)
 	})
 }
+
+// bodyCap is the request cap of the proxy and the receiver, 256 KiB.
+const bodyCap = 256 << 10
 
 type floodResult struct {
 	prefix   string
@@ -444,7 +469,7 @@ func (e *dockerEnv) flood(prefix string, n int, gap time.Duration, size int) flo
 
 // assertForwardedWithinBudget waits for the batch processor to flush, then
 // checks that exactly the accepted pushes reached the fake Loki, and that the
-// bytes forwarded do not exceed what the request budget allows at 1 MiB each.
+// bytes forwarded do not exceed what the request budget allows at 256 KiB each.
 func (e *dockerEnv) assertForwardedWithinBudget(t *testing.T, res floodResult, maxRequests int) {
 	t.Helper()
 	time.Sleep(8 * time.Second) // batch timeout is 5s
@@ -473,10 +498,10 @@ func (e *dockerEnv) assertForwardedWithinBudget(t *testing.T, res floodResult, m
 			t.Errorf("refused push %s reached the fake Loki", id)
 		}
 	}
-	if budget := maxRequests << 20; forwardedBytes > budget {
+	if budget := maxRequests * bodyCap; forwardedBytes > budget {
 		t.Errorf("forwarded %d bytes, over the budget of %d", forwardedBytes, budget)
 	}
-	t.Logf("forwarded %d bytes for %d accepted pushes (budget %d)", forwardedBytes, len(res.accepted), maxRequests<<20)
+	t.Logf("forwarded %d bytes for %d accepted pushes (budget %d)", forwardedBytes, len(res.accepted), maxRequests*bodyCap)
 }
 
 // aroundKey returns the bytes on both sides of the telemetry.origin key, for failure output.
@@ -490,7 +515,7 @@ func aroundKey(body []byte) []byte {
 }
 
 func oversized() []byte {
-	// A valid push whose body is well over 1 MiB.
+	// A valid push whose body is far over the 256 KiB cap.
 	pad := strings.Repeat("x", 2<<20)
 	return pushBody(pad, "external")
 }

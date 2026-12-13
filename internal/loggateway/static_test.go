@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -21,7 +22,7 @@ const (
 	gatewayPort   = 9318 // the rate limiting proxy, the Service target
 	collectorPort = 9319 // the receiver, loopback only
 	lokiPush      = "http://loki-gateway:80/otlp"
-	maxBodyBudget = 1 << 20
+	maxBodyBudget = 256 << 10 // bytes per request, proxy and receiver
 )
 
 func repoRoot(t *testing.T) string {
@@ -502,15 +503,18 @@ func ratelimitImage(t *testing.T) string {
 	return str(ratelimitContainer(t)["image"])
 }
 
-// The sustained budget (SB-164 review). nginx admits rate=1r/s with burst=4 and
-// answers 429. Every request is at most 1 MiB, so the bound is 1 MiB/s.
+// The sustained budget (SB-164 review, round 2). nginx admits rate=6r/m (one
+// per 10 s) with burst=6 nodelay and answers 429. Every request is at most
+// 256 KiB, so about 25.6 KiB/s and 14.8 GiB over the 7-day retention, which
+// must stay well inside Loki's 40 Gi volume.
 func TestSustainedRateLimitIsConfigured(t *testing.T) {
 	conf := ratelimitConf(t)
 	for _, want := range []string{
-		`limit_req_zone "external" zone=external:64k rate=1r/s;`,
+		`limit_req_zone "external" zone=external:64k rate=6r/m;`,
 		"limit_req_status 429;",
-		"limit_req zone=external burst=4 nodelay;",
-		"client_max_body_size 1m;",
+		// nodelay: excess fails at once, it is not queued holding the sender's connection.
+		"limit_req zone=external burst=6 nodelay;",
+		"client_max_body_size 256k;",
 		"listen 9318;",
 		"proxy_pass http://127.0.0.1:9319;",
 	} {
@@ -522,18 +526,40 @@ func TestSustainedRateLimitIsConfigured(t *testing.T) {
 	if strings.Contains(conf, "$binary_remote_addr") || strings.Contains(conf, "$remote_addr") {
 		t.Error("the zone is keyed by client address; the budget must be one shared bucket")
 	}
-	// Bytes per second = requests per second x the request cap. Keep it well under Loki's 4 MB/s.
-	rate := regexp.MustCompile(`rate=(\d+)r/s`).FindStringSubmatch(conf)
+	// Admitted bytes over the retention must fit the shared volume with room to spare.
+	rate := regexp.MustCompile(`rate=(\d+)r/([sm])`).FindStringSubmatch(conf)
 	if rate == nil {
 		t.Fatal("no rate in nginx.conf")
 	}
-	perSecond, _ := strconv.Atoi(rate[1])
-	if mib := perSecond * maxBodyBudget / (1 << 20); mib > 2 {
-		t.Errorf("budget is %d MiB/s, want at most 2 MiB/s against Loki's 4 MB/s", mib)
+	perUnit, _ := strconv.Atoi(rate[1])
+	perSecond := float64(perUnit)
+	if rate[2] == "m" {
+		perSecond /= 60
 	}
 	loki := loadYAML(t, "infra", "values", "loki.yaml")
+	retention, err := time.ParseDuration(str(get(loki, "loki", "limits_config", "retention_period")))
+	if err != nil {
+		t.Fatalf("retention_period: %v", err)
+	}
+	volume := str(get(loki, "singleBinary", "persistence", "size"))
+	if volume == "" {
+		volume = str(get(loki, "persistence", "size"))
+	}
+	gi, err := strconv.Atoi(strings.TrimSuffix(volume, "Gi"))
+	if err != nil {
+		t.Fatalf("loki volume size %q", volume)
+	}
+	admitted := perSecond * maxBodyBudget * retention.Seconds() / (1 << 30)
+	t.Logf("admitted request bodies over %s: %.2f GiB of %d GiB", retention, admitted, gi)
+	if admitted > float64(gi)/2 {
+		t.Errorf("admitted %.1f GiB over retention, more than half of the %d GiB volume", admitted, gi)
+	}
 	if get(loki, "loki", "limits_config", "ingestion_rate_mb") != 4 {
 		t.Error("loki ingestion_rate_mb changed; revisit the external budget")
+	}
+	// The receiver cap equals the proxy cap.
+	if size, _ := get(config(t), "receivers", "otlp/external", "protocols", "http", "max_request_body_size").(int); size != maxBodyBudget {
+		t.Errorf("max_request_body_size = %d, want %d, the proxy cap", size, maxBodyBudget)
 	}
 	// One proxied location, and the limit applies to it. Nothing can bypass the limit.
 	if n := strings.Count(conf, "proxy_pass"); n != 1 {
