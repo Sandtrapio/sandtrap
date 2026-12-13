@@ -80,7 +80,7 @@ kubectl -n sandtrap-system get pvc
 kubectl -n sandtrap-system get svc
 ```
 
-The expected releases are `postgresql`, `loki`, `tempo`, `prometheus`, and `otel-collector`. If a chart version or generated Service name differs, use `kubectl -n sandtrap-system get svc` as the source of truth rather than guessing endpoint names.
+The expected releases are `postgresql`, `loki`, `tempo`, `prometheus`, and `otel-collector`. The collector Service is named `otel-collector`. The name is set explicitly with `fullnameOverride` in `infra/values/otel-collector.yaml`; the chart would otherwise generate `otel-collector-opentelemetry-collector`. If a chart version or generated Service name for another component differs, use `kubectl -n sandtrap-system get svc` as the source of truth rather than guessing endpoint names.
 
 ## 3. Initialize platform metadata
 
@@ -198,7 +198,7 @@ go run ./cmd/sandtrap telemetry query \
 go run ./cmd/sandtrap sandbox destroy --id sbx-example --idempotency-key destroy-sbx-example-1
 ```
 
-`telemetry query` calls `POST /api/v1/sandboxes/{id}/telemetry/query`. The controller checks ownership, injects the platform sandbox filter, and queries Loki (`LOKI_URL`), Tempo (`TEMPO_URL`, default `http://tempo:3200`), or Prometheus (`PROMETHEUS_URL`, default `http://prometheus-server`) over the last 15 minutes. TraceQL is wrapped with `resource.telemetry.origin` / `resource.sandbox.id`; PromQL selectors receive `telemetry_origin` / `sandbox_id` (promoted from OTLP resource attributes when the collector enables `resource_to_telemetry_conversion`).
+`telemetry query` calls `POST /api/v1/sandboxes/{id}/telemetry/query`. The controller checks ownership, injects the platform sandbox filter (keyed on the namespace stored for that sandbox, which is what the collector stamps as `sandbox.id`), and queries Loki (`LOKI_URL`), Tempo (`TEMPO_URL`, default `http://tempo:3200`), or Prometheus (`PROMETHEUS_URL`, default `http://prometheus-server`) over the last 15 minutes. TraceQL is wrapped with `resource.telemetry.origin` / `resource.sandbox.id`; PromQL selectors receive `telemetry_origin` / `sandbox_id` (promoted from OTLP resource attributes when the collector enables `resource_to_telemetry_conversion`).
 
 ## 5. Send telemetry
 
@@ -221,7 +221,109 @@ kubectl -n sandtrap-system logs deployment/otel-collector --tail=100
 kubectl -n sandtrap-system get pods
 ```
 
+### Smoke check: logs, metrics and traces end to end
 
+One command shows that the shared collector carries all three signals from a sandbox workload to Loki, Prometheus and Tempo:
+
+```bash
+go run ./cmd/sandtrap-ops telemetry smoke
+```
+
+What it does:
+
+1. Creates a sandbox with a fresh ID such as `smoke-20261212-101500-abcdef01`. The same string is the marker.
+2. Provisions the `http_api_fixture` through the controller and waits for its Deployment to roll out.
+3. Starts its own `kubectl port-forward` to the fixture Service and sends one `GET /api/work?fail=true` with `X-Request-ID: <marker>`. `fail=true` is the fixture's controlled failure, so the request answers HTTP 503 `simulated_failure` and the check expects that answer. It stops the port-forward when done.
+4. Reads each signal back through the controller's scoped telemetry queries, the same path as `sandtrap telemetry query`. It polls the three signals at the same time, so a slow or stuck query on one signal does not stop the others from being checked. It polls until the data appears or `--timeout` (default `3m`) runs out. The timeout applies separately to the rollout wait and to the polling, so a run can take up to twice that long.
+5. Destroys the sandbox, also on failure, unless you pass `--keep`.
+
+How each signal is matched:
+
+- Logs: the log attribute `request.id`, which Loki stores as `request_id`. The marker is the value.
+- Traces: the span attribute `request.id`. The marker is the value.
+- Metrics: the counter `sandtrap_fixture_requests_total` has no per-request marker, because that would be a cardinality problem. The fixture also sends itself a request every 30 seconds, which counts under the same sandbox ID. So the check sends its request as the controlled failure and queries `sandtrap_fixture_requests_total{fixture_outcome="failure"}`. The sandbox ID, which the controller adds, plus that label select a series only the marked request creates. The check needs a sample with a value of at least 1. The logs and traces for this request carry the error severity and error status; that is expected.
+
+It prints one line per signal with the OTLP endpoint the workload sent to (read from the fixture Deployment), the scoped query the controller ran, and PASS or FAIL. When a backend fails, the controller returns no scoped query, so the line shows `submitted_query=...` with the query the check sent instead. `query=none (not sent)` appears only when the check failed before it queried. A failure in one signal does not hide the others. Exit code is `0` if all three pass and the sandbox was cleaned up (or you passed `--keep`), `1` if any signal fails or the cleanup fails, `2` for bad arguments. Error text never includes user information from `--controller-url`.
+
+It needs:
+
+- The controller port-forward from section 4, or `--controller-url` / `SANDTRAP_CONTROLLER_URL`.
+- `kubectl` access to the cluster.
+- The http-api fixture digest set on the controller. Run `go run ./cmd/sandtrap-ops fixture prepare` first if provisioning is refused.
+
+Record on the Linear issue:
+
+- The sandbox ID, the marker, and the UTC `started` and `finished` times from the output.
+- The Git revision you ran (`git rev-parse HEAD`).
+- The three result lines.
+
+Do not paste credentials or raw log bodies. The command prints neither.
+
+If the sandbox cannot be destroyed, the run fails even when all three signals pass. The cleanup line and the result line (`result: FAIL (cleanup: sandbox <id> may be left behind)`) name the sandbox. The check could not confirm the state, so the sandbox, its namespace and the fixture Deployment may still be running. Check and destroy it with `go run ./cmd/sandtrap sandbox destroy --id <id>`, adding the same `--controller-url` you gave the smoke check if you gave one, then rerun the check. If the controller answers 404 for the destroy, the sandbox does not exist (for example, creation failed). The line then says nothing was left behind, and that alone does not fail the run.
+
+If it passes, the sandbox is already gone. Use `--keep` only when you need to inspect the sandbox by hand, and destroy it afterwards with `sandtrap sandbox destroy --id <id>`.
+
+### Collector rename (SB-160)
+
+Before SB-160 the chart generated the collector objects with the name `otel-collector-opentelemetry-collector`. They are now named `otel-collector`. The Argo CD application has `prune: false`, so sync creates the new objects and leaves the old ones. Skip this note on a cluster that never ran the old name.
+
+Two things still point at the old name until you act, so the cutover is ordered. Do not skip a gate. Both Deployments carry the same selector labels, so the new Service can be answered by the old pod. A Service that exists, or a request that succeeds through it, does not prove the new pod is ready.
+
+1. **Roll out a controller image that probes the new name, and prove it is the one running.** This change does not alter the controller image tag, so a running controller still probes `http://otel-collector-opentelemetry-collector:13133/`. `image publish` builds and pushes `<repository>:<tag>`, rewrites `tag:` in `deploy/charts/sandtrap-controller/values.yaml`, and hard-refreshes the Argo CD application; it does not restart pods. Its default tag is `0.1.0`, which is already in the chart, and the chart uses `imagePullPolicy: IfNotPresent`. Pushing new content to `0.1.0` changes no Pod template, so no new pod starts and `rollout status` reports success for the old one. Use a new tag:
+
+   ```bash
+   go run ./cmd/sandtrap-ops image publish --tag 0.1.1 --skip-sync
+   git diff deploy/charts/sandtrap-controller/values.yaml   # tag: "0.1.1"
+   ```
+
+   Argo CD tracks the git `master` revision of the chart, so commit the values change and get it onto `master` through the normal pull request flow before continuing. Then refresh the application from that revision without rebuilding:
+
+   ```bash
+   go run ./cmd/sandtrap-ops image publish --tag 0.1.1 --skip-build --skip-push --skip-bump
+   kubectl -n sandtrap-system rollout status deployment/sandtrap-controller
+   ```
+
+   Gate, with what you must see:
+
+   ```bash
+   kubectl -n sandtrap-system get deployment sandtrap-controller -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'
+   kubectl -n sandtrap-system get pods -l app.kubernetes.io/name=sandtrap-controller -o jsonpath='{.items[*].status.containerStatuses[0].imageID}{"\n"}'
+   docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/stbulmer/sandtrap-controller:0.1.1
+   ```
+
+   The first line must end in `:0.1.1`. The `imageID` of every controller pod must contain the same `sha256:` digest as the `RepoDigests` line. If the Deployment still shows the old tag, Argo CD has not seen the values change. If the digest differs, the pod runs older content. Stop in either case. The probe URL can be overridden with `OTEL_COLLECTOR_HEALTH_URL`, but the controller chart has no setting for it and a hand edit of the Deployment is reverted by Argo CD, so the new image is the supported path. The controller does not expose the probe target it uses, so the image digest is the proof of which code runs.
+
+2. **Gate: the new collector is ready.** Sync the `observability-otel-collector` application, then check the new Deployment and its endpoints:
+
+   ```bash
+   kubectl -n sandtrap-system rollout status deployment/otel-collector --timeout=180s
+   kubectl -n sandtrap-system get endpoints otel-collector -o jsonpath='{range .subsets[*].addresses[*]}{.targetRef.name}{"\n"}{end}'
+   kubectl -n sandtrap-system get pods -o wide
+   ```
+
+   `rollout status` must print `successfully rolled out`. Both Deployments match the Service selector, so while the old one still exists the endpoint list correctly contains pods of both. That is expected here. The gate is that at least one listed address is a Ready pod of the new Deployment: its name starts with `otel-collector-` but not `otel-collector-opentelemetry-collector-`, and `kubectl -n sandtrap-system get pod <name> -o jsonpath='{.metadata.ownerReferences[0].name}'` returns a ReplicaSet named for `otel-collector` (not `otel-collector-opentelemetry-collector`). The `get pods` output must show that pod `1/1 Running`. Stop if no new pod is behind the Service.
+
+3. **Gate: the controller reports the collector healthy.** With the port-forward from the controller section running:
+
+   ```bash
+   go run ./cmd/sandtrap platform status
+   ```
+
+   `backend.otel_collector` must be healthy. While the old pod still exists this does not prove the new pod serves; it proves the controller from step 1 reaches the new Service name. If it reports degraded, the controller is still probing the old name or no collector is serving; do not continue.
+
+4. **Delete the old objects, then check that only new endpoints remain.** Only after gates 1 to 3 pass:
+
+   ```bash
+   kubectl -n sandtrap-system delete deployment,service,configmap otel-collector-opentelemetry-collector
+   kubectl delete clusterrolebinding,clusterrole otel-collector-opentelemetry-collector
+   kubectl -n sandtrap-system get endpoints otel-collector -o jsonpath='{range .subsets[*].addresses[*]}{.targetRef.name}{"\n"}{end}'
+   ```
+
+   The endpoint list must now be non-empty and contain no `otel-collector-opentelemetry-collector-` pod. Run `go run ./cmd/sandtrap platform status` again; `backend.otel_collector` must still be healthy.
+
+`sandtrap-ops bootstrap` also removes objects that Argo CD reports as needing pruning for the observability applications. It now defers that removal until every other resource of the application is Synced and Healthy, which for the collector means the new Deployment has rolled out. That check does not look at the controller, so on an existing install do step 1 (and prove it) before you run bootstrap, or the controller probe fails after the old Service is pruned.
+
+The ServiceAccount `sandtrap-otel-collector` has a fixed name and is reused. Do not delete it.
 
 ## 6. Maintainer-only telemetry access
 
@@ -244,7 +346,15 @@ kubectl -n sandtrap-system port-forward svc/loki-gateway 3100:80
 curl -s http://127.0.0.1:3100/loki/api/v1/labels
 ```
 
-Query a bounded time range. The exact query keys depend on Loki's OTLP attribute-to-label policy, so inspect the labels endpoint first. Do not make unbounded queries.
+Once a sandbox log has arrived in the queried window, the labels endpoint should list `telemetry_origin`, `sandbox_id` and `service_name`. The first two come from the OTLP resource attributes `telemetry.origin` and `sandbox.id`. `infra/values/loki.yaml` keeps them as stream labels (`limits_config.otlp_config`), so a stream selector such as `{telemetry_origin="sandbox", sandbox_id="<namespace>"}` matches. Loki turns dots in attribute names into underscores.
+
+The value of `sandbox_id` is the sandbox's Kubernetes namespace, because the collector sets `sandbox.id` from `k8s.namespace.name`. It equals the logical sandbox ID only when the sandbox was created without `--namespace`. The controller reads the namespace from the stored sandbox record when it builds the selector for logs, traces and metrics, so use the namespace in manual selectors.
+
+An empty labels list proves nothing on its own: a correctly configured fresh Loki lists no names until a matching log arrives. Only treat missing `telemetry_origin` or `sandbox_id` as a stale config when a sandbox log is known to have been sent inside the queried time range (pass `start` and `end`) and the labels are still absent. To check whether the setting is applied, read the rendered or running Loki config rather than the labels endpoint: look for `limits_config.otlp_config` with `index_label` for `telemetry.origin` and `sandbox.id` in the `loki` ConfigMap (or the config file mounted in the running Loki pod), and confirm the pod started after that config last changed.
+
+Log lines stored before that config change keep their old form. The two attributes were structured metadata on those lines, not stream labels, so the selector does not match them. They stop mattering once they age out. Retention is seven days (`retention_period: 168h`). To read older lines, select on another label such as `{service_name="..."}` and filter with `| sandbox_id="<namespace>"`.
+
+Query a bounded time range. Do not make unbounded queries.
 
 ```bash
 curl -G -s http://127.0.0.1:3100/loki/api/v1/query_range \

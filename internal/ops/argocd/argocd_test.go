@@ -358,6 +358,64 @@ func TestWaitForRequiredApplicationsWaitsWhenRootStatusNotReady(t *testing.T) {
 	}
 }
 
+func readyResource(kind, name string) applicationResource {
+	r := applicationResource{Kind: kind, Name: name, Namespace: "sandtrap-system", Status: "Synced"}
+	r.Health.Status = "Healthy"
+	return r
+}
+
+func countDeletes(cmds []opexec.Recorded) int {
+	n := 0
+	for _, cmd := range cmds {
+		if cmd.Name == "kubectl" && slicesContains(cmd.Args, "delete") {
+			n++
+		}
+	}
+	return n
+}
+
+// The old collector objects must survive while the replacement Deployment is
+// still rolling out, because both share selector labels.
+func TestWaitForAppsDoesNotPruneWhileReplacementProgressing(t *testing.T) {
+	app := "observability-otel-collector"
+	newDep := applicationResource{Kind: "Deployment", Name: "otel-collector", Namespace: "sandtrap-system", Status: "OutOfSync"}
+	newDep.Health.Status = "Progressing"
+	resources := []applicationResource{
+		newDep,
+		{Kind: "Service", Name: "otel-collector-opentelemetry-collector", Namespace: "sandtrap-system", RequiresPruning: true},
+		{Kind: "Deployment", Name: "otel-collector-opentelemetry-collector", Namespace: "sandtrap-system", RequiresPruning: true},
+		{Kind: "ConfigMap", Name: "otel-collector-opentelemetry-collector", Namespace: "sandtrap-system", RequiresPruning: true},
+		{Kind: "ClusterRole", Name: "otel-collector-opentelemetry-collector", RequiresPruning: true},
+	}
+	outputs := healthyAppOutputs()
+	outputs[appStatusKey(app)] = opexec.OutputResult{Data: []byte("OutOfSync Progressing")}
+	outputs["kubectl -n argocd get application "+app+" -o json"] = opexec.OutputResult{Data: applicationJSON(t, resources)}
+	runner := &opexec.FakeRunner{Outputs: outputs}
+	err := WaitForApps(context.Background(), ApplyRootOptions{
+		Runner: runner, Root: t.TempDir(), Timeout: 50 * time.Millisecond,
+		Stdout: io.Discard, Stderr: io.Discard,
+	})
+	if err == nil {
+		t.Fatal("expected a timeout while the app stays OutOfSync/Progressing")
+	}
+	if n := countDeletes(runner.Commands); n != 0 {
+		t.Fatalf("issued %d deletes while the app is OutOfSync/Progressing; commands = %#v", n, runner.Commands)
+	}
+}
+
+func TestPruneApplicationExtrasDeletesOnceReplacementReady(t *testing.T) {
+	runner := &opexec.FakeRunner{Outputs: map[string]opexec.OutputResult{
+		"kubectl -n argocd get application observability-otel-collector -o json": {Data: applicationJSON(t, []applicationResource{
+			readyResource("Deployment", "otel-collector"),
+			{Kind: "Service", Name: "otel-collector-opentelemetry-collector", Namespace: "sandtrap-system", RequiresPruning: true},
+		})},
+	}}
+	removed, err := pruneApplicationExtras(context.Background(), runner, t.TempDir(), "observability-otel-collector", io.Discard, io.Discard)
+	if err != nil || removed != 1 || countDeletes(runner.Commands) != 1 {
+		t.Fatalf("removed=%d err=%v commands=%#v", removed, err, runner.Commands)
+	}
+}
+
 func TestPruneApplicationExtrasDeletesRequiresPruningResources(t *testing.T) {
 	runner := &opexec.FakeRunner{
 		Outputs: map[string]opexec.OutputResult{
@@ -365,7 +423,7 @@ func TestPruneApplicationExtrasDeletesRequiresPruningResources(t *testing.T) {
 				Data: applicationJSON(t, []applicationResource{
 					{Kind: "Service", Name: "prometheus-prometheus-node-exporter", Namespace: "sandtrap-system", RequiresPruning: true},
 					{Kind: "DaemonSet", Name: "prometheus-prometheus-node-exporter", Namespace: "sandtrap-system", RequiresPruning: true},
-					{Kind: "Deployment", Name: "prometheus-server", Namespace: "sandtrap-system", RequiresPruning: false},
+					readyResource("Deployment", "prometheus-server"),
 				}),
 			},
 		},

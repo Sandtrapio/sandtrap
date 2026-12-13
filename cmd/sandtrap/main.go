@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"os/user"
 	"sort"
 	"strings"
 	"syscall"
@@ -189,12 +188,7 @@ func runController() {
 		checker.Probes = append(checker.Probes, platformstatus.Probe{Name: "kubernetes.api", Critical: true, Run: func(context.Context) error { return err }})
 	}
 	client := &http.Client{}
-	checker.Probes = append(checker.Probes,
-		platformstatus.HTTPProbe("backend.loki", envOr("LOKI_HEALTH_URL", "http://loki-gateway/loki/api/v1/status/buildinfo"), false, client),
-		platformstatus.HTTPProbe("backend.tempo", envOr("TEMPO_HEALTH_URL", "http://tempo:3200/ready"), false, client),
-		platformstatus.HTTPProbe("backend.prometheus", envOr("PROMETHEUS_HEALTH_URL", "http://prometheus-server/-/ready"), false, client),
-		platformstatus.HTTPProbe("backend.otel_collector", envOr("OTEL_COLLECTOR_HEALTH_URL", "http://otel-collector-opentelemetry-collector:13133/"), false, client),
-	)
+	checker.Probes = append(checker.Probes, backendProbes(client)...)
 	mux := http.NewServeMux()
 	platformstatus.Handler{Checker: checker}.Register(mux)
 
@@ -596,11 +590,7 @@ func controllerClient(args []string, actor string) *controllerclient.Client {
 }
 
 func controllerURL(args []string) string {
-	base := value(args, "--controller-url")
-	if base == "" {
-		base = envOr("SANDTRAP_CONTROLLER_URL", "http://127.0.0.1:8080")
-	}
-	return base
+	return controllerclient.ResolveURL(value(args, "--controller-url"))
 }
 
 func actorFrom(args []string, defaultActor string) string {
@@ -629,6 +619,23 @@ func printJSON(value any) {
 	fmt.Println(string(data))
 }
 
+// backendProbes returns the observability backend probes the controller
+// registers at startup. Each reads its URL override or default itself.
+func backendProbes(client *http.Client) []platformstatus.Probe {
+	return []platformstatus.Probe{
+		platformstatus.HTTPProbe("backend.loki", envOr("LOKI_HEALTH_URL", "http://loki-gateway/loki/api/v1/status/buildinfo"), false, client),
+		platformstatus.HTTPProbe("backend.tempo", envOr("TEMPO_HEALTH_URL", "http://tempo:3200/ready"), false, client),
+		platformstatus.HTTPProbe("backend.prometheus", envOr("PROMETHEUS_HEALTH_URL", "http://prometheus-server/-/ready"), false, client),
+		platformstatus.HTTPProbe("backend.otel_collector", collectorHealthURL(), false, client),
+	}
+}
+
+// collectorHealthURL is the URL the controller probes for backend.otel_collector.
+// OTEL_COLLECTOR_HEALTH_URL overrides the default.
+func collectorHealthURL() string {
+	return envOr("OTEL_COLLECTOR_HEALTH_URL", kubernetes.CollectorHealthURL)
+}
+
 func envOr(name, fallback string) string {
 	if v := os.Getenv(name); v != "" {
 		return v
@@ -637,11 +644,7 @@ func envOr(name, fallback string) string {
 }
 
 func localActor() string {
-	current, err := user.Current()
-	if err == nil && current.Username != "" {
-		return current.Username
-	}
-	return "unknown-local-user"
+	return controllerclient.LocalActor()
 }
 
 func value(args []string, flag string) string {
