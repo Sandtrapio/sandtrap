@@ -168,3 +168,21 @@ func TestRunbookUsesTheReadbackProgram(t *testing.T) {
 		t.Error("the runbook read-back does not select the probe by service name and marker")
 	}
 }
+
+// The sender guidance for the SB-169 forwarder must not present the batch
+// processor as bounding bytes or pacing, and must mark itself as unverified here.
+func TestRunbookSenderGuidanceIsMarkedAsInputToSB169(t *testing.T) {
+	rb := string(readFile(t, "docs", "Docs", "Maintainer Runbook — Control Plane and Telemetry.md"))
+	for _, want := range []string{
+		"input to SB-169, not verified here",
+		"reduce `429`s and do not prevent them",
+		"`413`, as permanent",
+	} {
+		if !strings.Contains(rb, want) {
+			t.Errorf("runbook sender guidance lacks %q", want)
+		}
+	}
+	if strings.Contains(rb, "send_batch_max_size` set for 256 KiB does this") {
+		t.Error("the runbook still says the batch processor meets the sender contract")
+	}
+}

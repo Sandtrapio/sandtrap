@@ -590,13 +590,47 @@ What this number is and is not:
 - It is **shared by all outside senders**. One bucket, because every sender arrives from the tailnet proxy and a per-address bucket would not tell them apart. One chatty app can make another get `429`.
 - Retention deletes by age, not by size. The limit is the only thing that keeps outside logs from filling the volume.
 
-Sender contract. A sender must:
+Sender contract, what the gateway enforces and what a sender has to do. The gateway enforces the budget: it answers `429` beyond 6 requests per minute (burst 6) and `413` above 256 KiB. The sender is expected to keep inside it:
 
-- batch: export at most once every 10 s, with each request under 256 KiB (before compression is the safe reading; the proxy checks the size as sent and the receiver checks it after decompression);
-- on `429`, retry with exponential backoff and jitter, and keep records in a bounded buffer meanwhile, so a long refusal drops the oldest records and does not grow memory;
-- on `413`, split the batch and do not retry the same body.
+- export at most once every 10 s, with each request under 256 KiB;
+- on `429`, retry with backoff and keep records in a bounded buffer meanwhile, so a long refusal drops the oldest records and does not grow memory;
+- never send a request the gateway will answer `413` to. Do not rely on a retry: see below.
 
-The planned sender is a forwarder collector (SB-169), whose `batch` processor with `timeout: 10s` and `send_batch_max_size` set for 256 KiB does this, and whose `otlphttp` exporter retries on `429`. A raw OTLP SDK that exports every second is throttled by design: six requests pass at once and then one every 10 s.
+**Forwarder settings (SB-169). This is input to SB-169, not verified here.** No collector setting was run against this gateway in this pull request. SB-169 must prove the settings below with a test against this gateway's config (the docker test in `internal/loggateway` is the place to start) before any sender is onboarded: byte-aware batching, aggregate request pacing, and handling of a record that is too large by itself. The facts below come from the OpenTelemetry Collector sources and READMEs at tag v0.158.0 (`processor/batchprocessor/README.md`, `exporter/exporterhelper/README.md`, `exporter/otlphttpexporter/otlp.go`, `config/confighttp/server.go` and its README).
+
+- The `batch` processor does not bound bytes or pace requests. `send_batch_size` and `send_batch_max_size` count spans, metric data points or log records, not bytes, so two 140 KiB records already pass 256 KiB in a two-record batch. `send_batch_size` is a trigger that flushes before `timeout`, so `timeout: 10s` is a latency limit and not a pacing interval. Do not use the batch processor to meet this contract.
+- Byte-based sizing exists in the exporter's `sending_queue`. With `sizer: bytes` and a `batch` block, `batch.min_size`, `batch.max_size` and `batch.flush_timeout` are in bytes of serialized data, and `max_size` splits larger data. A starting point to test, not a recommendation proven here:
+
+  ```yaml
+  exporters:
+    otlphttp/gateway:
+      endpoint: http://sandtrap-log-gateway:9318
+      compression: gzip
+      sending_queue:
+        enabled: true
+        sizer: bytes
+        queue_size: 8388608      # bytes held while the gateway refuses, a bound on memory
+        num_consumers: 1
+        block_on_overflow: false
+        batch:
+          sizer: bytes
+          min_size: 131072
+          max_size: 204800       # 200 KiB, under the 256 KiB cap
+          flush_timeout: 10s
+      retry_on_failure:
+        enabled: true
+        initial_interval: 5s
+        max_interval: 30s
+        max_elapsed_time: 300s
+  ```
+
+- What these settings do and do not guarantee. `max_size` bounds the serialized (uncompressed protobuf) request, which is what the receiver checks, so 200 KiB leaves about 56 KiB of margin for the encoding overhead the sizer may not count. `flush_timeout` is a maximum wait: a batch is sent when `min_size` is reached or at `flush_timeout`, whichever comes first, so it can send sooner than 10 s, and when data above `max_size` is split the pieces can go out back to back. Nothing here paces requests across the whole forwarder, so these settings **reduce `429`s and do not prevent them**. `num_consumers: 1` limits concurrent sends but still does not space them. The gateway is what enforces the budget.
+- How each limit counts a gzip body. nginx `client_max_body_size 256k` counts the body as sent, that is, the compressed bytes. The collector receiver's `max_request_body_size: 262144` is handed to the content decompressor in `confighttp` (`server.go`), so it counts the decompressed body. Both caps are 256 KiB and both apply, so the decompressed protobuf is the one that has to stay under 256 KiB. The OTLP/HTTP exporter compresses with `gzip` by default.
+- Responses. The OTLP/HTTP exporter retries `429`, `502`, `503` and `504`, and treats every other status, including `413`, as permanent: that request is dropped and is not split. It honours a `Retry-After` header if the server sends one; this gateway does not send one, so the exporter's own backoff applies (`initial_interval` 5s, `max_interval` 30s, `max_elapsed_time` 300s by default; after that the batch is dropped). A bounded queue (`queue_size`) means a long refusal drops data when it is full, and does not grow memory.
+- A single record whose size alone exceeds the cap cannot be split by `max_size`. The forwarder must truncate or drop such records before export, and count them.
+- What the forwarder should alert on: permanent export errors (a `413` drops that request for good), enqueue failures (the exporterhelper README names `otelcol_exporter_enqueue_failed_*` for data refused by a full queue), batches dropped after `max_elapsed_time`, and a sustained rate of `429` from the gateway (the budget is too small for the sender, or it is not batching). SB-169 must confirm the exact metric names for 0.158.0. Records are lost silently in all of these if nobody looks.
+
+A raw OTLP SDK that exports every second is throttled by design: six requests pass at once and then one every 10 s.
 
 What a maintainer watches: Loki volume usage (`kubectl -n sandtrap-system exec` into the Loki pod and `df -h` on the data path, or the volume metric in Prometheus), and the share of `429`s in the gateway's `ratelimit` log. If outside senders are throttled and the volume has room, raise the budget. Before raising it:
 
