@@ -233,17 +233,17 @@ What it does:
 
 1. Creates a sandbox with a fresh ID such as `smoke-20261212-101500-abcdef01`. The same string is the marker.
 2. Provisions the `http_api_fixture` through the controller and waits for its Deployment to roll out.
-3. Starts its own `kubectl port-forward` to the fixture Service and sends one `GET /api/work` with `X-Request-ID: <marker>`. It stops the port-forward when done.
-4. Reads each signal back through the controller's scoped telemetry queries, the same path as `sandtrap telemetry query`. It polls until the data appears or `--timeout` (default `3m`) runs out. The timeout applies separately to the rollout wait and to the polling, so a run can take up to twice that long.
+3. Starts its own `kubectl port-forward` to the fixture Service and sends one `GET /api/work?fail=true` with `X-Request-ID: <marker>`. `fail=true` is the fixture's controlled failure, so the request answers HTTP 503 `simulated_failure` and the check expects that answer. It stops the port-forward when done.
+4. Reads each signal back through the controller's scoped telemetry queries, the same path as `sandtrap telemetry query`. It polls the three signals at the same time, so a slow or stuck query on one signal does not stop the others from being checked. It polls until the data appears or `--timeout` (default `3m`) runs out. The timeout applies separately to the rollout wait and to the polling, so a run can take up to twice that long.
 5. Destroys the sandbox, also on failure, unless you pass `--keep`.
 
 How each signal is matched:
 
 - Logs: the log attribute `request.id`, which Loki stores as `request_id`. The marker is the value.
 - Traces: the span attribute `request.id`. The marker is the value.
-- Metrics: the counter `sandtrap_fixture_requests_total` has no per-request marker, because that would be a cardinality problem. The marker is the sandbox ID, which the controller adds to the query. The check needs a sample with a value of at least 1.
+- Metrics: the counter `sandtrap_fixture_requests_total` has no per-request marker, because that would be a cardinality problem. The fixture also sends itself a request every 30 seconds, which counts under the same sandbox ID. So the check sends its request as the controlled failure and queries `sandtrap_fixture_requests_total{fixture_outcome="failure"}`. The sandbox ID, which the controller adds, plus that label select a series only the marked request creates. The check needs a sample with a value of at least 1. The logs and traces for this request carry the error severity and error status; that is expected.
 
-It prints one line per signal with the OTLP endpoint the workload sent to (read from the fixture Deployment), the scoped query the controller ran, and PASS or FAIL. A failure in one signal does not hide the others. Exit code is `0` if all three pass, `1` if any fail, `2` for bad arguments.
+It prints one line per signal with the OTLP endpoint the workload sent to (read from the fixture Deployment), the scoped query the controller ran, and PASS or FAIL. When a backend fails, the controller returns no scoped query, so the line shows `submitted_query=...` with the query the check sent instead. `query=none (not sent)` appears only when the check failed before it queried. A failure in one signal does not hide the others. Exit code is `0` if all three pass and the sandbox was cleaned up (or you passed `--keep`), `1` if any signal fails or the cleanup fails, `2` for bad arguments. Error text never includes user information from `--controller-url`.
 
 It needs:
 
@@ -258,6 +258,8 @@ Record on the Linear issue:
 - The three result lines.
 
 Do not paste credentials or raw log bodies. The command prints neither.
+
+If the sandbox cannot be destroyed, the run fails even when all three signals pass. The cleanup line and the result line (`result: FAIL (cleanup: sandbox <id> was left behind)`) name the sandbox. Its namespace and the fixture Deployment are still running. Destroy it with `sandtrap sandbox destroy <id>` and rerun the check.
 
 If it passes, the sandbox is already gone. Use `--keep` only when you need to inspect the sandbox by hand, and destroy it afterwards with `sandtrap sandbox destroy`.
 
