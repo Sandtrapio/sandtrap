@@ -404,9 +404,48 @@ What it accepts and does:
 
 ### 10.1 Rollout
 
-Run from the repository root at the merged commit. Stop at the first failure and roll back. Record each outcome with a UTC timestamp.
+**Merging deploys and publishes the gateway.** The root Application syncs `deploy/argocd/apps` from `master`, and the gateway Service carries `tailscale.com/expose: "true"`. Once the operator creates the proxy, the gateway is on the tailnet. So the tailnet policy must already be in force at the merge. Part A is a prerequisite of the merge, not a step after it.
 
-1. Tailnet admin merges `deploy/tailscale/log-sender-grant.json` into the live policy, as described in `deploy/tailscale/README.md`, and runs the policy tests. Record the policy revision and `date -u`.
+Run from the repository root. Stop at the first failure and, after the merge, roll back. Record each outcome with a UTC timestamp.
+
+#### Part A. Before the merge (required)
+
+Who and where: a tailnet admin (Owner, Admin or IT admin), in the Tailscale admin console, Access controls page. No cluster access is needed. Do not merge the pull request until A1 to A4 are recorded.
+
+A1. Read the live policy. Look for anything that already lets a source reach `tag:sandtrap-log-gateway` or port 9318, because Tailscale policy is additive and any such rule would let an untagged peer in whatever the new grant says. Check these, as `deploy/tailscale/README.md` lists:
+
+- a tailnet with no `acls` or `grants` section, which Tailscale treats as allow all (see [Access control lists](https://tailscale.com/docs/features/access-control/acls)); the default policy of a new tailnet also allows all devices to talk to each other;
+- an `acls` or `grants` rule with `*` or `autogroup:member` as source or destination, or any rule whose destination includes the gateway tag or `tcp:9318`;
+- subnet routers and exit nodes that give a peer another path.
+
+Pass: none of these cover the gateway tag. If one does, narrow it before going on, and record what you changed.
+
+A2. Merge `deploy/tailscale/log-sender-grant.json` into a copy of the live policy: its `tagOwners` entries, the one `grants` entry, and the `tests` entries. Add one deny test per real other source in the live policy, so that an untagged peer is checked by name. At least:
+
+```json
+{ "src": "<your-login-name>@<your-domain>", "proto": "tcp", "deny": ["tag:sandtrap-log-gateway:9318"] }
+```
+
+and one entry for each other tag in use, and for `autogroup:member` if the policy has rules for it. Replace the placeholders with real names.
+
+A3. Validate. Paste the merged policy into the policy editor and save. The tests run on save, and a failing test rejects the update (the editor shows which test failed). Expected result: the save succeeds, which means every test passed:
+
+| Test | Expected |
+| --- | --- |
+| `tag:sandtrap-log-sender` to `tag:sandtrap-log-gateway:9318` | accept |
+| `tag:sandtrap-log-sender` to gateway ports 22, 80, 443, 3100, 4317, 4318, 13133, to the health gateway on 8080 and to `tag:k8s-operator` on 443 and 6443 | deny |
+| `tag:k8s-operator` and `tag:sandtrap-health-probe` to the gateway on 9318 | deny |
+| your untagged user and each other tag from A2 to the gateway on 9318 | deny |
+
+If you want a check that saves nothing, `POST /api/v2/tailnet/-/acl/validate` takes a full policy (not a patch) and returns the test errors. It needs an API credential from Infisical, so keep it out of shell history. Record the result either way.
+
+A4. Apply the policy. The save in A3 is the apply, so A3 and A4 are one action. Record the policy revision (the editor's version history entry) and `date -u`. The new tags and the grant have no device behind them yet, so applying them changes nothing for any existing device. Confirm that the Access controls page now shows `tag:sandtrap-log-gateway` and `tag:sandtrap-log-sender` under tags, and that `tag:k8s-operator` owns the gateway tag. The operator must already run in namespace `tailscale` (see Prerequisites).
+
+Only now merge. The untagged-peer check against the live gateway is repeated after the merge, in step 5 and 6 of Part B.
+
+#### Part B. After the merge
+
+1. Confirm that Part A was recorded and that its policy revision is still the live one (the editor's version history). If it is not, treat the gateway as exposed and go to the rollback, step 1.
 2. Check that the operator runs, and record the commit:
 
    ```bash
@@ -482,7 +521,7 @@ Evidence to record on the Linear issue (no credentials, no raw logs):
 | Item | Record |
 | --- | --- |
 | Commit and Argo CD revision | SHA, `date -u` |
-| Policy revision and test result | id, pass or fail |
+| Part A (before the merge) | policy revision, test result, `date -u`, and who applied it |
 | Steps 3 and 4 | outcome, pod and proxy Ready, UTC time |
 | Tagged push, plain and claiming sandbox | HTTP status, UTC time |
 | Rejected requests | the four status codes, and that the marker count in Loki did not change |
