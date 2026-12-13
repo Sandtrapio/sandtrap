@@ -420,13 +420,14 @@ A1. Read the live policy. Look for anything that already lets a source reach `ta
 
 Pass: none of these cover the gateway tag. If one does, narrow it before going on, and record what you changed.
 
-A2. Merge `deploy/tailscale/log-sender-grant.json` into a copy of the live policy: its `tagOwners` entries, the one `grants` entry, and the `tests` entries. Add one deny test per real other source in the live policy, so that an untagged peer is checked by name. At least:
+A2. Merge `deploy/tailscale/log-sender-grant.json` into a copy of the live policy: its `tagOwners` entries, the one `grants` entry, and the `tests` entries. Add one deny test per real other source, named, so that an untagged peer is checked by name. The `src` of a test is a user (login name, an email address), a group or a tag. Tailscale's policy reference shows only users and tags there, and `autogroup:member` has been reported to fail validation as a test source (the unknown user or host error, [tailscale/tailscale#12370](https://github.com/tailscale/tailscale/issues/12370)), which would block the save. Do not use an autogroup as a test `src`. Use one entry per named member account that has no tag, filled in by the tailnet admin (these are placeholders, the repository holds no real addresses):
 
 ```json
-{ "src": "<your-login-name>@<your-domain>", "proto": "tcp", "deny": ["tag:sandtrap-log-gateway:9318"] }
+{ "src": "<member-1-login>", "proto": "tcp", "deny": ["tag:sandtrap-log-gateway:9318"] },
+{ "src": "<member-2-login>", "proto": "tcp", "deny": ["tag:sandtrap-log-gateway:9318"] }
 ```
 
-and one entry for each other tag in use, and for `autogroup:member` if the policy has rules for it. Replace the placeholders with real names.
+and one entry for each other group or tag in use. Choose accounts that stand for the kinds of member the tailnet has (an owner, an admin, an ordinary member). Rules written with `autogroup:member` stay a thing to look for in A1, because they would admit all of those accounts, and these tests are what would catch it.
 
 A3. Validate. Paste the merged policy into the policy editor and save. The tests run on save, and a failing test rejects the update (the editor shows which test failed). Expected result: the save succeeds, which means every test passed:
 
@@ -435,7 +436,7 @@ A3. Validate. Paste the merged policy into the policy editor and save. The tests
 | `tag:sandtrap-log-sender` to `tag:sandtrap-log-gateway:9318` | accept |
 | `tag:sandtrap-log-sender` to gateway ports 22, 80, 443, 3100, 4317, 4318, 13133, to the health gateway on 8080 and to `tag:k8s-operator` on 443 and 6443 | deny |
 | `tag:k8s-operator` and `tag:sandtrap-health-probe` to the gateway on 9318 | deny |
-| your untagged user and each other tag from A2 to the gateway on 9318 | deny |
+| each named member account, group and other tag from A2 to the gateway on 9318 | deny |
 
 If you want a check that saves nothing, `POST /api/v2/tailnet/-/acl/validate` takes a full policy (not a patch) and returns the test errors. It needs an API credential from Infisical, so keep it out of shell history. Record the result either way.
 

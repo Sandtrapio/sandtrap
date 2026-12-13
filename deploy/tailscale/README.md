@@ -19,8 +19,11 @@ live tailnet policy file. Plain JSON here; the live file may be HuJSON.
    apply only at proxy creation, so changing them means recreating the Service:
    https://tailscale.com/docs/kubernetes-operator/reference/tags
 4. Add extra deny tests: the K3s node's own tailnet identity (if on the
-   tailnet) for 6443/22/10250, and the tailnet's real other tags, users and
-   `autogroup:member` reaching gateway:8080. The patch can only use
+   tailnet) for 6443/22/10250, and the tailnet's real other tags, groups and
+   named member accounts reaching gateway:8080. Do not use `autogroup:member`
+   as a test `src`: the policy reference shows users and tags there, and an
+   autogroup has been reported to fail validation (tailscale/tailscale#12370).
+   Keep looking for autogroup rules in step 2. The patch can only use
    `tag:k8s-operator` as a representative ungranted source.
 
 ## Validate without applying
@@ -49,7 +52,8 @@ Rollout and rollback steps are in section 10 of the Maintainer Runbook.
 Apply it with the same checks as above: read the live policy, look for wildcard
 or `autogroup` rules that cover the gateway tag or port 9318, merge on a copy,
 run the tests, then save. The tests include a deny for the health probe tag and
-for `tag:k8s-operator`. Add deny tests for your real other tags and users.
+for `tag:k8s-operator`. Add deny tests for your real other tags and for named
+member accounts (not `autogroup:member`, see above).
 
 Tags:
 
