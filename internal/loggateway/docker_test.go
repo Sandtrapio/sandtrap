@@ -36,7 +36,7 @@ type dockerEnv struct {
 	t       *testing.T
 	ctx     context.Context
 	network string
-	gateway string // host:port of the published gateway port
+	gateway string // host:port of the rate limiting proxy, the gateway's only listener
 	control string // host:port of the fake Loki control port
 }
 
@@ -96,6 +96,10 @@ func setupDocker(t *testing.T) *dockerEnv {
 	if err := os.WriteFile(filepath.Join(dir, "relay.yaml"), raw, 0o644); err != nil { //nolint:gosec // see above
 		t.Fatal(err)
 	}
+	// The sidecar's config is the ConfigMap in the committed values.
+	if err := os.WriteFile(filepath.Join(dir, "nginx.conf"), []byte(ratelimitConf(t)), 0o644); err != nil { //nolint:gosec // see above
+		t.Fatal(err)
+	}
 	fake := filepath.Join(dir, "fakeloki")
 	build := exec.CommandContext(ctx, "go", "build", "-o", fake, "./internal/loggateway/testdata/fakeloki")
 	build.Dir = repoRoot(t)
@@ -106,7 +110,7 @@ func setupDocker(t *testing.T) *dockerEnv {
 
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	e := &dockerEnv{t: t, ctx: ctx, network: "loggw-net-" + suffix}
-	lokiName, gwName := "loggw-loki-"+suffix, "loggw-gateway-"+suffix
+	lokiName, gwName, rlName := "loggw-loki-"+suffix, "loggw-gateway-"+suffix, "loggw-ratelimit-"+suffix
 	t.Cleanup(func() {
 		cctx, ccancel := context.WithTimeout(context.Background(), time.Minute)
 		defer ccancel()
@@ -114,8 +118,11 @@ func setupDocker(t *testing.T) *dockerEnv {
 			if logs, err := docker(cctx, "logs", "--tail", "60", gwName); err == nil || logs != "" {
 				t.Logf("gateway container log (tail):\n%s", logs)
 			}
+			if logs, err := docker(cctx, "logs", "--tail", "60", rlName); err == nil || logs != "" {
+				t.Logf("rate limit proxy log (tail):\n%s", logs)
+			}
 		}
-		for _, n := range []string{gwName, lokiName} {
+		for _, n := range []string{rlName, gwName, lokiName} {
 			if _, err := docker(cctx, "rm", "-f", n); err != nil {
 				t.Logf("cleanup: %v", err)
 			}
@@ -134,6 +141,16 @@ func setupDocker(t *testing.T) *dockerEnv {
 		"-p", "127.0.0.1::9318", "-e", "MY_POD_IP=0.0.0.0",
 		"-v", filepath.Join(dir, "relay.yaml")+":/conf/relay.yaml:ro",
 		image, "--config=/conf/relay.yaml")
+	// The proxy shares the collector's network namespace, as a sidecar does in
+	// the pod: the collector listens on 127.0.0.1:9319 and only the proxy, on
+	// 9318, is published. It runs with the pod's hardening: non-root, read-only
+	// root filesystem, no capabilities, only /tmp writable.
+	mustDocker(ctx, t, "run", "-d", "--name", rlName, "--network", "container:"+gwName,
+		"--user", "10001:10001", "--read-only", "--cap-drop", "ALL",
+		"--security-opt", "no-new-privileges", "--tmpfs", "/tmp:rw,size=64m,uid=10001,gid=10001",
+		"-v", filepath.Join(dir, "nginx.conf")+":/etc/ratelimit/nginx.conf:ro",
+		"--entrypoint", "nginx", ratelimitImage(t),
+		"-c", "/etc/ratelimit/nginx.conf", "-g", "daemon off;")
 	e.control = publishedAddr(ctx, t, lokiName, "8081/tcp")
 	e.gateway = publishedAddr(ctx, t, gwName, "9318/tcp")
 
@@ -146,9 +163,19 @@ func setupDocker(t *testing.T) *dockerEnv {
 		if time.Now().After(deadline) {
 			t.Fatalf("gateway not ready: status=%d err=%v", resp, err)
 		}
-		time.Sleep(time.Second)
+		time.Sleep(1200 * time.Millisecond)
 	}
+	e.refill()
 	return e
+}
+
+// refill waits until the proxy's bucket is full again (burst 4 at 1 request/s).
+func (e *dockerEnv) refill() { time.Sleep(6 * time.Second) }
+
+// paced waits just over one refill interval, so a request is under the limit.
+func (e *dockerEnv) paced(method, path, contentType string, body []byte) (int, error) {
+	time.Sleep(1100 * time.Millisecond)
+	return e.do(method, path, contentType, body)
 }
 
 // do sends one request to the gateway and returns the status code.
@@ -266,7 +293,7 @@ func TestDockerGatewayWithRealCollector(t *testing.T) {
 			{"oversized body", "POST", "/v1/logs", "application/json", oversized()},
 		}
 		for _, c := range cases {
-			code, err := e.do(c.method, c.path, c.ctype, c.body)
+			code, err := e.paced(c.method, c.path, c.ctype, c.body)
 			if err != nil {
 				// A closed connection also counts as a rejection, and is shown in the log.
 				t.Logf("%-26s %-6s -> connection error: %v", c.name, c.method, err)
@@ -275,6 +302,13 @@ func TestDockerGatewayWithRealCollector(t *testing.T) {
 			t.Logf("%-26s %-6s %s -> %d", c.name, c.method, strings.SplitN(c.path, "?", 2)[0], code)
 			if code < 400 {
 				t.Errorf("%s: status %d, want a 4xx or 5xx", c.name, code)
+			}
+			// Requests are paced under the limit, so a 429 would hide the collector's answer.
+			if code == http.StatusTooManyRequests {
+				t.Errorf("%s: rate limited, the test was not under the limit", c.name)
+			}
+			if c.name == "oversized body" && code != http.StatusRequestEntityTooLarge {
+				t.Errorf("oversized body: status %d, want 413 from the proxy", code)
 			}
 		}
 		// Wait longer than the batch timeout, then check that nothing was forwarded.
@@ -288,7 +322,7 @@ func TestDockerGatewayWithRealCollector(t *testing.T) {
 
 	t.Run("accepts a log push and marks it external", func(t *testing.T) {
 		marker := "loggw-accepted-1"
-		code, err := e.do("POST", "/v1/logs", "application/json", pushBody(marker, "external"))
+		code, err := e.paced("POST", "/v1/logs", "application/json", pushBody(marker, "external"))
 		if err != nil || code != http.StatusOK {
 			t.Fatalf("push: status=%d err=%v", code, err)
 		}
@@ -307,7 +341,7 @@ func TestDockerGatewayWithRealCollector(t *testing.T) {
 
 	t.Run("a claim of sandbox origin is stored as external with no tenancy attributes", func(t *testing.T) {
 		marker := "loggw-claim-1"
-		code, err := e.do("POST", "/v1/logs", "application/json", pushBody(marker, "sandbox"))
+		code, err := e.paced("POST", "/v1/logs", "application/json", pushBody(marker, "sandbox"))
 		if err != nil || code != http.StatusOK {
 			t.Fatalf("push: status=%d err=%v", code, err)
 		}
@@ -325,6 +359,124 @@ func TestDockerGatewayWithRealCollector(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("a sender under the limit is never refused", func(t *testing.T) {
+		e.refill()
+		for i := 0; i < 6; i++ {
+			marker := fmt.Sprintf("loggw-steady-%d", i)
+			code, err := e.paced("POST", "/v1/logs", "application/json", pushBody(marker, "external"))
+			if err != nil || code != http.StatusOK {
+				t.Fatalf("request %d: status=%d err=%v, want 200", i, code, err)
+			}
+		}
+	})
+
+	t.Run("a burst far over the limit is answered 429 and only the accepted part is forwarded", func(t *testing.T) {
+		e.refill()
+		res := e.flood("loggw-burst", 40, 0, 100<<10)
+		t.Logf("burst: %d requests in %s: %v", res.sent, res.elapsed.Round(time.Millisecond), res.codes)
+		// burst 4 plus the first request, plus one more per second elapsed.
+		maxOK := 5 + int(res.elapsed.Seconds()) + 1
+		if len(res.accepted) < 1 || len(res.accepted) > maxOK {
+			t.Errorf("accepted %d, want 1..%d", len(res.accepted), maxOK)
+		}
+		if res.codes[http.StatusTooManyRequests] < 25 {
+			t.Errorf("429 count = %d, want at least 25 of 40", res.codes[http.StatusTooManyRequests])
+		}
+		if other := res.sent - len(res.accepted) - res.codes[http.StatusTooManyRequests]; other != 0 {
+			t.Errorf("%d responses were neither 200 nor 429: %v", other, res.codes)
+		}
+		e.assertForwardedWithinBudget(t, res, maxOK)
+	})
+
+	t.Run("sustained overload stays within one request per second", func(t *testing.T) {
+		e.refill()
+		res := e.flood("loggw-sustained", 40, 200*time.Millisecond, 100<<10)
+		t.Logf("sustained: %d requests in %s (%.1f/s offered): %v", res.sent,
+			res.elapsed.Round(time.Millisecond), float64(res.sent)/res.elapsed.Seconds(), res.codes)
+		maxOK := 5 + int(res.elapsed.Seconds()) + 1
+		if len(res.accepted) > maxOK {
+			t.Errorf("accepted %d in %s, budget allows at most %d", len(res.accepted), res.elapsed, maxOK)
+		}
+		// The limiter must still admit its budget, not refuse everything.
+		if minOK := int(res.elapsed.Seconds()) - 1; len(res.accepted) < minOK {
+			t.Errorf("accepted %d in %s, want at least %d", len(res.accepted), res.elapsed, minOK)
+		}
+		e.assertForwardedWithinBudget(t, res, maxOK)
+	})
+}
+
+type floodResult struct {
+	prefix   string
+	sent     int
+	size     int
+	elapsed  time.Duration
+	codes    map[int]int
+	accepted []string // markers answered 200
+	refused  []string // markers answered 429
+}
+
+// flood sends n log pushes of about size bytes, gap apart (no gap: back to back).
+func (e *dockerEnv) flood(prefix string, n int, gap time.Duration, size int) floodResult {
+	res := floodResult{prefix: prefix, sent: n, size: size, codes: map[int]int{}}
+	pad := strings.Repeat("x", size)
+	start := time.Now()
+	for i := 0; i < n; i++ {
+		id := fmt.Sprintf("%s-%02d-", prefix, i)
+		code, err := e.do("POST", "/v1/logs", "application/json", pushBody(id+pad, "external"))
+		if err != nil {
+			e.t.Fatalf("%s %d: %v", prefix, i, err)
+		}
+		res.codes[code]++
+		switch code {
+		case http.StatusOK:
+			res.accepted = append(res.accepted, id)
+		case http.StatusTooManyRequests:
+			res.refused = append(res.refused, id)
+		}
+		if gap > 0 {
+			time.Sleep(gap)
+		}
+	}
+	res.elapsed = time.Since(start)
+	return res
+}
+
+// assertForwardedWithinBudget waits for the batch processor to flush, then
+// checks that exactly the accepted pushes reached the fake Loki, and that the
+// bytes forwarded do not exceed what the request budget allows at 1 MiB each.
+func (e *dockerEnv) assertForwardedWithinBudget(t *testing.T, res floodResult, maxRequests int) {
+	t.Helper()
+	time.Sleep(8 * time.Second) // batch timeout is 5s
+	var forwardedBytes int
+	all := e.recorded()
+	for _, r := range all {
+		if bytes.Contains(r.Body, []byte(res.prefix+"-")) {
+			forwardedBytes += len(r.Body)
+		}
+	}
+	seen := func(id string) bool {
+		for _, r := range all {
+			if bytes.Contains(r.Body, []byte(id)) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, id := range res.accepted {
+		if !seen(id) {
+			t.Errorf("accepted push %s never reached the fake Loki", id)
+		}
+	}
+	for _, id := range res.refused {
+		if seen(id) {
+			t.Errorf("refused push %s reached the fake Loki", id)
+		}
+	}
+	if budget := maxRequests << 20; forwardedBytes > budget {
+		t.Errorf("forwarded %d bytes, over the budget of %d", forwardedBytes, budget)
+	}
+	t.Logf("forwarded %d bytes for %d accepted pushes (budget %d)", forwardedBytes, len(res.accepted), maxRequests<<20)
 }
 
 // aroundKey returns the bytes on both sides of the telemetry.origin key, for failure output.

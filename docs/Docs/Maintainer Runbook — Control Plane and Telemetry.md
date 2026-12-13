@@ -375,19 +375,20 @@ go run ./cmd/sandtrap telemetry query --sandbox sbx-fixture-gate --signal traces
 | Release | Argo CD Application `observability-otel-log-gateway`, chart `opentelemetry-collector` 0.170.0, release `log-ingest-gateway` |
 | Values | [`infra/values/otel-log-gateway.yaml`](../../infra/values/otel-log-gateway.yaml) |
 | Image | `otel/opentelemetry-collector-contrib`, the chart's appVersion (0.158.0 for chart 0.170.0) |
-| Service | `log-ingest-gateway` in `sandtrap-system`, ClusterIP, port `9318` |
+| Service | `log-ingest-gateway` in `sandtrap-system`, ClusterIP, port `9318` (the rate limiting proxy; the collector listens on loopback `9319`) |
 | Tailnet name and tag | `sandtrap-log-gateway`, `tag:sandtrap-log-gateway` |
 | Sender tag | `tag:sandtrap-log-sender` (shared, see `deploy/tailscale/README.md`) |
 | Grant | [`deploy/tailscale/log-sender-grant.json`](../../deploy/tailscale/log-sender-grant.json): sender tag to gateway tag, `tcp:9318` only |
-| Path | sender, tailnet, operator proxy in namespace `tailscale`, `log-ingest-gateway:9318`, `http://loki-gateway:80/otlp` |
+| Rate limiter | sidecar `nginxinc/nginx-unprivileged` 1.30.6-alpine3.24, pinned by digest, config in ConfigMap `log-ingest-gateway-ratelimit` (from `extraManifests` in the values) |
+| Path | sender, tailnet, operator proxy in namespace `tailscale`, `log-ingest-gateway:9318` (rate limiter), `127.0.0.1:9319` (collector), `http://loki-gateway:80/otlp` |
 
 What it accepts and does:
 
-- One receiver: OTLP/HTTP on 9318. No gRPC. One pipeline: logs. The receiver registers `POST /v1/logs` only. Other paths and other methods are rejected. The gateway has no route to Loki's query or delete APIs, and its NetworkPolicy lets it reach only Loki's gateway and DNS.
+- One receiver: OTLP/HTTP, on loopback 9319 behind the rate limiter on 9318. No gRPC. One pipeline: logs. The receiver registers `POST /v1/logs` only. Other paths and other methods are rejected. The gateway has no route to Loki's query or delete APIs, and its NetworkPolicy lets it reach only Loki's gateway and DNS.
 - Port 9318 is not 4317 or 4318. The sandbox egress policy allows those two ports into `sandtrap-system`, and the gateway must stay outside it. Sandbox pods have no allowed path to 9318, and the gateway NetworkPolicy admits only the `tailscale` namespace.
 - It deletes every `sandbox.*` and `platform.*` attribute (this covers `sandbox.id`, `sandbox.owner.id` and `platform.resource.id`) and any `telemetry.origin`, at resource, scope and log record level. Both `.` and `_` spellings are deleted, because Loki turns `.` into `_` in label names. It then sets `telemetry.origin=external` on the resource. `service.name` passes through.
-- Limits: 1 MiB per request body (`max_request_body_size`), `memory_limiter` at 192 MiB inside a 256 Mi container limit, batches of at most 2000 records.
-- **No sustained rate limit.** The collector image has no rate limiting processor or extension. The memory limiter protects the gateway, not the Loki volume. The only rate bound today is Loki's own `ingestion_rate_mb: 4` for the whole tenant. It is shared with sandbox and platform logs, so a noisy outside app can starve them, and 4 MB/s would still fill 40 Gi in under three hours. The gateway adds no protection against this. What limits the risk today: only tagged tailnet devices can push, and each sender is one of the owner's own apps. The smallest honest step beyond that is a separate Loki tenant or stream limit for `telemetry.origin=external`, or a rate-limiting proxy in front of the gateway. Both need a decision and a change to `loki.yaml` or a new component. Until then, watch the Loki volume (section 7) and use the rollback below if it grows unexpectedly.
+- Limits: 1 MiB per request body (the proxy answers `413` above it, and `max_request_body_size` is the same cap in the collector), `memory_limiter` at 192 MiB inside a 256 Mi container limit, batches of at most 2000 records.
+- **Sustained rate limit: 1 request per second, burst 4, for all outside senders together.** The collector image has no rate limiting component (checked in the otelcol-contrib 0.158.0 manifest: only `memorylimiter` and `deltatorate` match). A rate limiting nginx sidecar, `ratelimit`, listens on 9318 and forwards to the collector, whose receiver listens on `127.0.0.1:9319` and cannot be reached from outside the pod. Over the budget the proxy answers `429 Too Many Requests`, so OTLP SDKs back off and retry. Every request is at most 1 MiB, so the worst case is 1 MiB/s sustained, a quarter of Loki's shared `ingestion_rate_mb: 4`. Normal requests are far smaller. Section 10.3 says how to change it.
 
 ### Prerequisites and secrets
 
@@ -422,7 +423,7 @@ Run from the repository root at the merged commit. Stop at the first failure and
    kubectl -n sandtrap-system logs deployment/log-ingest-gateway --tail=50
    ```
 
-   Pass: `Synced Healthy`, one Ready pod, one Service port `9318`, one NetworkPolicy, no errors in the log.
+   Pass: `Synced Healthy`, one pod with 2/2 containers Ready (`opentelemetry-collector` and `ratelimit`), one Service port `9318`, one NetworkPolicy, no errors in the log.
 4. Check the proxy node. It can take a minute. Record the tailnet name and tag, not keys:
 
    ```bash
@@ -450,7 +451,8 @@ Run from the repository root at the merged commit. Stop at the first failure and
    }
    push external      # a plain push: expect 200
    push sandbox       # a push that claims sandbox: expect 200, stored as external
-   # Rejected: expect a 4xx for each, and nothing stored
+   sleep 6            # let the rate limit bucket refill (section 10.3)
+   # Rejected: expect a 4xx for each, and nothing stored. Four requests are within the burst.
    curl -sS -o /dev/null -w '%{http_code}\n' "$GW/loki/api/v1/query_range?query=%7Bjob%3D~%22.%2B%22%7D"
    curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$GW/loki/api/v1/delete?query=%7Bjob%3D~%22.%2B%22%7D"
    curl -sS -o /dev/null -w '%{http_code}\n' "$GW/v1/logs"
@@ -503,3 +505,26 @@ Argo CD runs with `prune: false` and the root Application recreates a deleted Ap
 
 4. In the tailnet, revoke the sender devices and auth keys, then remove the grant, its tests and both tagOwners entries. Delete the Infisical secrets for the senders.
 5. Check that the shared collector still works (section 5 sample workload) and that `kubectl -n sandtrap-system get svc,networkpolicy` shows no `log-ingest-gateway`. Loki keeps the logs already stored until retention removes them. Record revision, outcome and UTC times.
+
+### 10.3 Ingestion budget for outside senders
+
+Why: Loki has one tenant and one shared `ingestion_rate_mb: 4` (`infra/values/loki.yaml`). Without a limit of its own, one authorized sender could use all of it and starve sandbox and platform logs. The gateway therefore takes the outside traffic down to a fixed budget before Loki is reached.
+
+| Setting | Value | Where |
+| --- | --- | --- |
+| Sustained | 1 request per second (`rate=1r/s`) | `limit_req_zone` in the ConfigMap `log-ingest-gateway-ratelimit`, in `extraManifests` of `infra/values/otel-log-gateway.yaml` |
+| Burst | 4 requests, served at once (`burst=4 nodelay`), so 5 in the first instant | `limit_req` in the same file |
+| Request cap | 1 MiB (`client_max_body_size 1m`; the receiver has the same cap) | same file |
+| Over the limit | `429` (`limit_req_status 429`) | same file |
+| Worst-case volume | 1 MiB/s sustained, 4 MiB extra at once | request cap times rate |
+
+All outside senders share one bucket. Every sender arrives from the tailnet proxy, so a per-address bucket would not tell them apart. One chatty app can therefore make another get `429`. That is the intended trade for now: the 1 MiB/s bound holds whoever sends. An SDK that exports about once a second, such as Hydro's, stays inside the budget alone. Two or three such apps share it with little headroom, so raise the rate before adding a sender that exports more than that.
+
+To change it:
+
+1. Edit `rate=`, `burst=` or `client_max_body_size` in `infra/values/otel-log-gateway.yaml`. Keep `rate` times the request cap well under Loki's 4 MB/s, and below what the 40 Gi volume can hold for the retention you keep. The static test `TestSustainedRateLimitIsConfigured` fails above 2 MiB/s, and the docker test `TestDockerGatewayWithRealCollector` asserts `429`s and the forwarded volume against the values.
+2. Merge it through a pull request. Argo CD updates the ConfigMap, but a changed ConfigMap does not restart the pod. Run `kubectl -n sandtrap-system rollout restart deployment/log-ingest-gateway` and check that the pod is 2/2 Ready.
+
+To see it working: `kubectl -n sandtrap-system logs deployment/log-ingest-gateway -c ratelimit --tail=50` shows `limiting requests, excess: ...` at warn level for every refused request. Senders see the `429` in their own export errors.
+
+What it does not do: it does not limit by sender, and it does not bound the records per request, only the bytes. Loki's `ingestion_rate_mb` stays as the last backstop for everything.

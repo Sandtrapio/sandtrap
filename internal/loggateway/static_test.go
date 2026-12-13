@@ -18,7 +18,8 @@ import (
 type obj = map[string]any
 
 const (
-	gatewayPort   = 9318
+	gatewayPort   = 9318 // the rate limiting proxy, the Service target
+	collectorPort = 9319 // the receiver, loopback only
 	lokiPush      = "http://loki-gateway:80/otlp"
 	maxBodyBudget = 1 << 20
 )
@@ -102,8 +103,8 @@ func TestOnlyLogsPipelineAndOTLPHTTPReceiver(t *testing.T) {
 		t.Fatalf("protocols = %v, want only http (no grpc)", got)
 	}
 	endpoint := str(get(protocols, "http", "endpoint"))
-	if !strings.HasSuffix(endpoint, ":"+strconv.Itoa(gatewayPort)) {
-		t.Fatalf("http endpoint = %q, want port %d", endpoint, gatewayPort)
+	if endpoint != "127.0.0.1:"+strconv.Itoa(collectorPort) {
+		t.Fatalf("http endpoint = %q, want loopback port %d: only the rate limiting proxy may reach the receiver", endpoint, collectorPort)
 	}
 	if got := keys(c["extensions"]); !reflect.DeepEqual(got, []string{"health_check"}) {
 		t.Fatalf("extensions = %v", got)
@@ -469,5 +470,130 @@ func TestSharedCollectorValuesAreNotTheGatewaysValues(t *testing.T) {
 	}
 	if get(shared, "alternateConfig", "service", "pipelines", "logs/external") != nil {
 		t.Fatal("shared collector carries the external pipeline")
+	}
+}
+
+// ratelimitConf returns nginx.conf from the ConfigMap in extraManifests.
+func ratelimitConf(t *testing.T) string {
+	t.Helper()
+	for _, m := range list(values(t)["extraManifests"]) {
+		if get(m, "kind") == "ConfigMap" && get(m, "metadata", "name") == "log-ingest-gateway-ratelimit" {
+			return str(get(m, "data", "nginx.conf"))
+		}
+	}
+	t.Fatal("ConfigMap log-ingest-gateway-ratelimit not in extraManifests")
+	return ""
+}
+
+func ratelimitContainer(t *testing.T) obj {
+	t.Helper()
+	cs := list(values(t)["extraContainers"])
+	if len(cs) != 1 {
+		t.Fatalf("extraContainers = %d, want exactly the rate limiting proxy", len(cs))
+	}
+	return cs[0].(obj)
+}
+
+func ratelimitImage(t *testing.T) string {
+	t.Helper()
+	if v := os.Getenv("SANDTRAP_LOGGATEWAY_RATELIMIT_IMAGE"); v != "" {
+		return v
+	}
+	return str(ratelimitContainer(t)["image"])
+}
+
+// The sustained budget (SB-164 review). nginx admits rate=1r/s with burst=4 and
+// answers 429. Every request is at most 1 MiB, so the bound is 1 MiB/s.
+func TestSustainedRateLimitIsConfigured(t *testing.T) {
+	conf := ratelimitConf(t)
+	for _, want := range []string{
+		`limit_req_zone "external" zone=external:64k rate=1r/s;`,
+		"limit_req_status 429;",
+		"limit_req zone=external burst=4 nodelay;",
+		"client_max_body_size 1m;",
+		"listen 9318;",
+		"proxy_pass http://127.0.0.1:9319;",
+	} {
+		if !strings.Contains(conf, want) {
+			t.Errorf("nginx.conf lacks %q", want)
+		}
+	}
+	// One bucket for everyone: a per-address key would let many senders add up.
+	if strings.Contains(conf, "$binary_remote_addr") || strings.Contains(conf, "$remote_addr") {
+		t.Error("the zone is keyed by client address; the budget must be one shared bucket")
+	}
+	// Bytes per second = requests per second x the request cap. Keep it well under Loki's 4 MB/s.
+	rate := regexp.MustCompile(`rate=(\d+)r/s`).FindStringSubmatch(conf)
+	if rate == nil {
+		t.Fatal("no rate in nginx.conf")
+	}
+	perSecond, _ := strconv.Atoi(rate[1])
+	if mib := perSecond * maxBodyBudget / (1 << 20); mib > 2 {
+		t.Errorf("budget is %d MiB/s, want at most 2 MiB/s against Loki's 4 MB/s", mib)
+	}
+	loki := loadYAML(t, "infra", "values", "loki.yaml")
+	if get(loki, "loki", "limits_config", "ingestion_rate_mb") != 4 {
+		t.Error("loki ingestion_rate_mb changed; revisit the external budget")
+	}
+	// One proxied location, and the limit applies to it. Nothing can bypass the limit.
+	if n := strings.Count(conf, "proxy_pass"); n != 1 {
+		t.Errorf("proxy_pass appears %d times, want 1", n)
+	}
+	if n := strings.Count(conf, "limit_req zone="); n != 1 {
+		t.Errorf("limit_req appears %d times, want 1", n)
+	}
+}
+
+func TestRateLimitProxyIsTheOnlyListenerOnTheServicePort(t *testing.T) {
+	v := values(t)
+	c := ratelimitContainer(t)
+	image := str(c["image"])
+	if !regexp.MustCompile(`^nginxinc/nginx-unprivileged:\d+\.\d+\.\d+-alpine[\d.]+@sha256:[0-9a-f]{64}$`).MatchString(image) {
+		t.Errorf("image = %q, want a pinned tag and digest", image)
+	}
+	sc := get(c, "securityContext")
+	if get(sc, "readOnlyRootFilesystem") != true || get(sc, "allowPrivilegeEscalation") != false || get(sc, "runAsNonRoot") != true {
+		t.Errorf("proxy securityContext = %v", sc)
+	}
+	if !reflect.DeepEqual(get(sc, "capabilities", "drop"), []any{"ALL"}) {
+		t.Errorf("proxy does not drop all capabilities: %v", get(sc, "capabilities"))
+	}
+	if get(v, "podSecurityContext", "runAsNonRoot") != true {
+		t.Error("pod is not runAsNonRoot")
+	}
+	// The collector receiver is on loopback; the proxy listens on the Service port.
+	conf := ratelimitConf(t)
+	for _, l := range regexp.MustCompile(`listen ([^;]+);`).FindAllStringSubmatch(conf, -1) {
+		if l[1] != "9318" && l[1] != "8081" {
+			t.Errorf("unexpected listener %q", l[1])
+		}
+	}
+	// The proxy has probes, on a port that is neither on the Service nor in the policy.
+	for _, probe := range []string{"livenessProbe", "readinessProbe"} {
+		if get(c, probe, "httpGet", "port") != 8081 {
+			t.Errorf("proxy %s port = %v, want 8081", probe, get(c, probe, "httpGet", "port"))
+		}
+	}
+	// Only /tmp is writable, from a bounded emptyDir.
+	var tmp bool
+	for _, m := range list(c["volumeMounts"]) {
+		if get(m, "mountPath") == "/tmp" {
+			tmp = true
+		}
+	}
+	if !tmp {
+		t.Error("proxy has no /tmp mount, nginx cannot start on a read-only root filesystem")
+	}
+	for _, vol := range list(v["extraVolumes"]) {
+		if get(vol, "emptyDir") != nil && get(vol, "emptyDir", "sizeLimit") == nil {
+			t.Error("emptyDir without sizeLimit")
+		}
+	}
+	// The Service still targets 9318 (the proxy) and the health port stays off the Service.
+	if get(v, "ports", "ingest-http", "containerPort") != gatewayPort || get(v, "ports", "ingest-http", "servicePort") != gatewayPort {
+		t.Error("ingest-http port is not the proxy port")
+	}
+	if get(v, "ports", "health-check", "enabled") != false {
+		t.Error("health-check port is enabled")
 	}
 }

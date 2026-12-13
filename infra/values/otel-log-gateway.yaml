@@ -5,6 +5,14 @@
 # separate from the shared collector (infra/values/otel-collector.yaml), whose
 # sandbox pipeline and ports are untouched.
 #
+# Sustained rate limit (SB-164 review). The collector image has no rate
+# limiting component, so an nginx sidecar (extraContainers below) listens on
+# 9318 and forwards to the collector on 127.0.0.1:9319. It admits 1 request per
+# second with a burst of 4 for all external senders together, and answers 429
+# beyond that. Every request is at most 1 MiB, so the budget is at most
+# 1 MiB/s sustained, a quarter of Loki's shared 4 MB/s. See the runbook
+# (section 10.3) before changing the number.
+#
 # Port 9318 is deliberate. The sandbox egress policy
 # (internal/kubernetes/adapter.go) allows TCP 4317 and 4318 into sandtrap-system.
 # The gateway must listen on neither. The NetworkPolicy below admits only the
@@ -51,7 +59,8 @@ alternateConfig:
         # HTTP only. No gRPC. Without a traces or metrics pipeline the
         # receiver does not register /v1/traces or /v1/metrics.
         http:
-          endpoint: ${env:MY_POD_IP}:9318
+          # Loopback only. The rate limiting proxy below is the only way in.
+          endpoint: 127.0.0.1:9319
           # 1 MiB per request, measured by the receiver.
           max_request_body_size: 1048576
   processors:
@@ -115,6 +124,96 @@ ports:
     containerPort: 9318
     servicePort: 9318
     protocol: TCP
+extraVolumes:
+  - name: ratelimit-conf
+    configMap:
+      name: log-ingest-gateway-ratelimit
+  - name: ratelimit-tmp
+    emptyDir:
+      sizeLimit: 64Mi
+extraContainers:
+  - name: ratelimit
+    # Pinned by tag and by the digest of the multi-arch index (Docker Hub,
+    # nginxinc/nginx-unprivileged 1.30.6-alpine3.24).
+    image: nginxinc/nginx-unprivileged:1.30.6-alpine3.24@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+    # Bypass the image entrypoint scripts, which write under /etc/nginx.
+    command: ["nginx"]
+    args: ["-c", "/etc/ratelimit/nginx.conf", "-g", "daemon off;"]
+    securityContext:
+      runAsNonRoot: true
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: ["ALL"]
+    resources:
+      requests:
+        cpu: 10m
+        memory: 16Mi
+      limits:
+        cpu: 200m
+        memory: 64Mi
+    volumeMounts:
+      - name: ratelimit-conf
+        mountPath: /etc/ratelimit
+        readOnly: true
+      - name: ratelimit-tmp
+        mountPath: /tmp
+    livenessProbe:
+      httpGet:
+        port: 8081
+        path: /healthz
+    readinessProbe:
+      httpGet:
+        port: 8081
+        path: /healthz
+extraManifests:
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: log-ingest-gateway-ratelimit
+      # The rollback in the runbook deletes by this label.
+      labels:
+        app.kubernetes.io/instance: log-ingest-gateway
+    data:
+      nginx.conf: |
+        worker_processes 1;
+        pid /tmp/nginx.pid;
+        error_log /dev/stderr warn;
+        events { worker_connections 1024; }
+        http {
+          access_log off;
+          server_tokens off;
+          client_body_temp_path /tmp/client_temp;
+          proxy_temp_path /tmp/proxy_temp;
+          fastcgi_temp_path /tmp/fastcgi_temp;
+          uwsgi_temp_path /tmp/uwsgi_temp;
+          scgi_temp_path /tmp/scgi_temp;
+          # The same cap as the collector receiver. nginx answers 413 first.
+          client_max_body_size 1m;
+          client_body_buffer_size 1m;
+          # One bucket for all external senders. Every sender reaches this pod
+          # from the tailnet proxy, so a per-address key would not separate them.
+          limit_req_zone "external" zone=external:64k rate=1r/s;
+          limit_req_status 429;
+          limit_req_log_level warn;
+          server {
+            listen 9318;
+            location / {
+              limit_req zone=external burst=4 nodelay;
+              proxy_pass http://127.0.0.1:9319;
+              proxy_http_version 1.1;
+              proxy_set_header Connection "";
+              proxy_connect_timeout 2s;
+              proxy_read_timeout 30s;
+            }
+          }
+          # Probe port. Not on the Service, not in the NetworkPolicy.
+          server {
+            listen 8081;
+            location = /healthz { access_log off; return 200 "ok"; }
+            location / { return 404; }
+          }
+        }
 # The health check port is not declared, so it is not on the Service or in the
 # NetworkPolicy. Kubelet probes it by number.
 livenessProbe:
