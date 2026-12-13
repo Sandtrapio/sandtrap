@@ -255,7 +255,8 @@ func liveDependencies(stdout, stderr io.Writer) dependencies {
 					BaseURL: controllerclient.ResolveURL(opts.ControllerURL),
 					ActorID: controllerclient.LocalActor(),
 				},
-				Runner: runner, Timeout: timeout,
+				ControllerFlagGiven: opts.ControllerURL != "",
+				Runner:              runner, Timeout: timeout,
 				Keep: opts.Keep, Stdout: stdout,
 			})
 		},

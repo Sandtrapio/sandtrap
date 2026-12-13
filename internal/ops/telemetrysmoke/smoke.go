@@ -69,6 +69,9 @@ type Forwarder interface {
 // Options configures Run.
 type Options struct {
 	Controller Controller
+	// ControllerFlagGiven is true when the operator passed --controller-url, so
+	// the recovery command must name the same controller.
+	ControllerFlagGiven bool
 	Runner     opexec.Runner
 	Forwarder  Forwarder
 	HTTP       *http.Client
@@ -189,7 +192,7 @@ func Run(ctx context.Context, opts Options) error {
 		errs = append(errs, ErrSignalsFailed)
 	}
 	if cleanupErr != nil {
-		reasons = append(reasons, "cleanup: sandbox "+sandboxID+" was left behind")
+		reasons = append(reasons, "cleanup: sandbox "+sandboxID+" may be left behind")
 		errs = append(errs, cleanupErr)
 	}
 	if len(errs) > 0 {
@@ -313,17 +316,34 @@ func sendRequest(ctx context.Context, opts Options, namespace, marker string) er
 	return nil
 }
 
-// destroy removes the sandbox and reports what happened. On failure the
-// sandbox and everything provisioned in it, including the fixture Deployment
-// and its namespace, are still running, so the error is returned and fails the
-// run.
+// recoveryCommand is the sandtrap CLI command that destroys a sandbox. The
+// flag is the one `sandtrap sandbox destroy` reads (see cmd/sandtrap).
+func recoveryCommand(sandboxID string, explicitController bool) string {
+	command := "sandtrap sandbox destroy --id " + sandboxID
+	if explicitController {
+		command += " --controller-url <the same URL you gave this command>"
+	}
+	return command
+}
+
+// destroy removes the sandbox and reports what happened.
+//
+//   - Destroyed, or the controller reports it does not exist: nothing is left,
+//     and there is no error. A missing sandbox is normal when creation failed.
+//   - Any other failure: the state is unknown, so the sandbox, its namespace and
+//     the fixture Deployment may still be running. The error fails the run.
 func destroy(opts Options, sandboxID string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), opts.CleanupTimeout)
 	defer cancel()
-	if _, err := opts.Controller.Destroy(ctx, sandboxID, "smoke-destroy-"+sandboxID); err != nil {
-		reason := describe(err)
-		return "FAILED to destroy sandbox " + sandboxID + " (" + reason + "); the sandbox, its namespace and the fixture Deployment were left behind. Destroy it with: sandtrap sandbox destroy " + sandboxID,
-			fmt.Errorf("%w: sandbox %s (%s)", ErrCleanupFailed, sandboxID, reason)
+	_, err := opts.Controller.Destroy(ctx, sandboxID, "smoke-destroy-"+sandboxID)
+	if err == nil {
+		return "destroyed", nil
 	}
-	return "destroyed", nil
+	var api *controllerclient.APIError
+	if errors.As(err, &api) && api.Status == http.StatusNotFound {
+		return "sandbox " + sandboxID + " does not exist (controller HTTP 404); nothing was left behind", nil
+	}
+	reason := describe(err)
+	return "FAILED to confirm destroy of sandbox " + sandboxID + " (" + reason + "); the sandbox, its namespace and the fixture Deployment may still be running. Check and destroy it with: " + recoveryCommand(sandboxID, opts.ControllerFlagGiven),
+		fmt.Errorf("%w: sandbox %s (%s)", ErrCleanupFailed, sandboxID, reason)
 }

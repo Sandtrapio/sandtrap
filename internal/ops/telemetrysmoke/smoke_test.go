@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -529,13 +532,13 @@ func TestDestroyFailureFailsTheRun(t *testing.T) {
 		t.Fatalf("Run() = %v", err)
 	}
 	out := h.out.String()
-	if !strings.Contains(out, "FAILED to destroy sandbox "+wantMarker+" (controller HTTP 500") || strings.Contains(out, canary) || strings.Contains(err.Error(), canary) {
+	if !strings.Contains(out, "FAILED to confirm destroy of sandbox "+wantMarker+" (controller HTTP 500") || strings.Contains(out, canary) || strings.Contains(err.Error(), canary) {
 		t.Errorf("output:\n%s", out)
 	}
-	if !strings.Contains(out, "left behind") || strings.Contains(out, "PASS (3 of 3") {
+	if !strings.Contains(out, "may still be running") || strings.Contains(out, "PASS (3 of 3") {
 		t.Errorf("output:\n%s", out)
 	}
-	if !strings.Contains(out, "result: FAIL (cleanup: sandbox "+wantMarker+" was left behind)") {
+	if !strings.Contains(out, "result: FAIL (cleanup: sandbox "+wantMarker+" may be left behind)") {
 		t.Errorf("output:\n%s", out)
 	}
 	// The three signal results are kept.
@@ -543,6 +546,58 @@ func TestDestroyFailureFailsTheRun(t *testing.T) {
 		if l := line(out, signal); !strings.Contains(l, "PASS") {
 			t.Errorf("%s line = %q", signal, l)
 		}
+	}
+}
+
+func TestDestroyNotFoundMeansNothingLeftBehind(t *testing.T) {
+	h := newHarness(t)
+	h.ctrl.createStatus = 503
+	h.ctrl.destroyStatus = 404
+	err := h.run()
+	if !errors.Is(err, ErrSignalsFailed) || errors.Is(err, ErrCleanupFailed) {
+		t.Fatalf("Run() = %v", err)
+	}
+	out := h.out.String()
+	if !strings.Contains(out, "nothing was left behind") || strings.Contains(out, "may still be running") || strings.Contains(out, "(cleanup:") {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
+func TestRecoveryCommandNamesControllerWhenFlagGiven(t *testing.T) {
+	h := newHarness(t)
+	h.opts.ControllerFlagGiven = true
+	h.ctrl.destroyStatus = 500
+	_ = h.run()
+	if !strings.Contains(h.out.String(), "sandtrap sandbox destroy --id "+wantMarker+" --controller-url") {
+		t.Errorf("output:\n%s", h.out)
+	}
+}
+
+// TestRecoveryCommandRunsInTheRealCLI builds cmd/sandtrap and runs the printed
+// command against a fake controller, so the printed flags cannot drift from the
+// ones the CLI reads.
+func TestRecoveryCommandRunsInTheRealCLI(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the sandtrap CLI")
+	}
+	ctrl := newFakeController(t)
+	binary := filepath.Join(t.TempDir(), "sandtrap")
+	build := exec.Command("go", "build", "-o", binary, "github.com/sandtrap/platform/cmd/sandtrap")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	fields := strings.Fields(recoveryCommand("smoke-recovery-1", false))
+	if fields[0] != "sandtrap" {
+		t.Fatalf("command = %v", fields)
+	}
+	args := append(fields[1:], "--controller-url", ctrl.server.URL)
+	cmd := exec.Command(binary, args...)
+	cmd.Env = append(os.Environ(), "SANDTRAP_CONTROLLER_URL=")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("printed command failed: %v\n%s", err, out)
+	}
+	if ctrl.destroyed != 1 {
+		t.Errorf("destroyed = %d", ctrl.destroyed)
 	}
 }
 

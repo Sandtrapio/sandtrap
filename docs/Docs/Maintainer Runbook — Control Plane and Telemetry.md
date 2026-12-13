@@ -259,9 +259,9 @@ Record on the Linear issue:
 
 Do not paste credentials or raw log bodies. The command prints neither.
 
-If the sandbox cannot be destroyed, the run fails even when all three signals pass. The cleanup line and the result line (`result: FAIL (cleanup: sandbox <id> was left behind)`) name the sandbox. Its namespace and the fixture Deployment are still running. Destroy it with `sandtrap sandbox destroy <id>` and rerun the check.
+If the sandbox cannot be destroyed, the run fails even when all three signals pass. The cleanup line and the result line (`result: FAIL (cleanup: sandbox <id> may be left behind)`) name the sandbox. The check could not confirm the state, so the sandbox, its namespace and the fixture Deployment may still be running. Check and destroy it with `go run ./cmd/sandtrap sandbox destroy --id <id>`, adding the same `--controller-url` you gave the smoke check if you gave one, then rerun the check. If the controller answers 404 for the destroy, the sandbox does not exist (for example, creation failed). The line then says nothing was left behind, and that alone does not fail the run.
 
-If it passes, the sandbox is already gone. Use `--keep` only when you need to inspect the sandbox by hand, and destroy it afterwards with `sandtrap sandbox destroy`.
+If it passes, the sandbox is already gone. Use `--keep` only when you need to inspect the sandbox by hand, and destroy it afterwards with `sandtrap sandbox destroy --id <id>`.
 
 ## 6. Maintainer-only telemetry access
 
