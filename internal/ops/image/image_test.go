@@ -192,7 +192,9 @@ func TestPublishValidationAndPrerequisites(t *testing.T) {
 func TestPublishFindsRepositoryRootByDefault(t *testing.T) {
 	r := &opexec.FakeRunner{}
 	err := Publish(context.Background(), PublishOptions{
-		Runner: r, SkipBuild: true, SkipPush: true, SkipSync: true,
+		// SkipBump: the root is the real repository, and the bump would rewrite
+		// its chart values.yaml. This test only checks root resolution.
+		Runner: r, SkipBuild: true, SkipPush: true, SkipBump: true, SkipSync: true,
 		Stdout: io.Discard, Stderr: io.Discard,
 	})
 	if err != nil {

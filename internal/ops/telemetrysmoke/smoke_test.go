@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -218,6 +219,17 @@ func (f *fakeForwarder) Forward(_ context.Context, namespace string) (string, fu
 
 // scriptedRunner answers kubectl Output calls.
 type scriptedRunner struct {
+	mu           sync.Mutex
+	rolloutBlock bool     // rollout status waits until its context ends, like a pod that never gets ready
+	podsJSON     string   // answer to `get pods`; empty means the command fails
+	podsSeq      []string // when set, successive `get pods` answers; the last one repeats
+	eventsJSON   string   // answer to `get events`; empty means the command fails
+	podsErr      error
+	rolloutFn    func(ctx context.Context) ([]byte, error)        // overrides the rollout answers
+	podsFn       func(ctx context.Context, n int) (string, error) // overrides the pod answers; n counts calls from 1
+	podCalls     int
+	rolloutOut   string // output of a blocked rollout, for secret-leak tests
+	eventsErr    error
 	rolloutErr   error
 	endpoint     string
 	endpointErr  error
@@ -227,20 +239,81 @@ type scriptedRunner struct {
 	runReturnNow bool
 }
 
-func (r *scriptedRunner) Output(_ context.Context, name string, args []string) ([]byte, error) {
+func (r *scriptedRunner) Output(ctx context.Context, name string, args []string) ([]byte, error) {
+	r.mu.Lock()
 	r.commands = append(r.commands, append([]string{name}, args...))
+	rolloutBlock, podsJSON, eventsJSON := r.rolloutBlock, r.podsJSON, r.eventsJSON
+	rolloutFn, podsFn, rolloutOut := r.rolloutFn, r.podsFn, r.rolloutOut
+	isPods := strings.Contains(strings.Join(args, " "), "get pods")
+	if isPods {
+		r.podCalls++
+	}
+	podCall := r.podCalls
+	if strings.Contains(strings.Join(args, " "), "get pods") && len(r.podsSeq) > 0 {
+		podsJSON = r.podsSeq[0]
+		if len(r.podsSeq) > 1 {
+			r.podsSeq = r.podsSeq[1:]
+		}
+	}
+	r.mu.Unlock()
 	joined := strings.Join(args, " ")
 	switch {
 	case strings.Contains(joined, "rollout status"):
+		if rolloutFn != nil {
+			return rolloutFn(ctx)
+		}
+		if rolloutBlock {
+			<-ctx.Done()
+			if rolloutOut == "" {
+				rolloutOut = "Waiting for deployment rollout to finish: 0 of 1 updated replicas are available..."
+			}
+			return []byte(rolloutOut), ctx.Err()
+		}
 		return []byte("deployment successfully rolled out"), r.rolloutErr
+	case strings.Contains(joined, "get pods"):
+		if podsFn != nil {
+			data, err := podsFn(ctx, podCall)
+			return []byte(data), err
+		}
+		if r.podsErr != nil || podsJSON == "" {
+			return nil, orError(r.podsErr, "pods unavailable")
+		}
+		return []byte(podsJSON), nil
+	case strings.Contains(joined, "get events"):
+		if r.eventsErr != nil || eventsJSON == "" {
+			return nil, orError(r.eventsErr, "events unavailable")
+		}
+		return []byte(eventsJSON), nil
 	case strings.Contains(joined, "jsonpath"):
 		return []byte(r.endpoint), r.endpointErr
 	}
 	return nil, fmt.Errorf("unexpected command %s", joined)
 }
 
+func orError(err error, fallback string) error {
+	if err != nil {
+		return err
+	}
+	return errors.New(fallback)
+}
+
+// commandsMatching counts recorded kubectl calls whose arguments contain text.
+func (r *scriptedRunner) commandsMatching(text string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, c := range r.commands {
+		if strings.Contains(strings.Join(c, " "), text) {
+			n++
+		}
+	}
+	return n
+}
+
 func (r *scriptedRunner) Run(ctx context.Context, spec opexec.Spec) error {
+	r.mu.Lock()
 	r.commands = append(r.commands, append([]string{spec.Name}, spec.Args...))
+	r.mu.Unlock()
 	if r.runStarted != nil {
 		close(r.runStarted)
 	}
@@ -579,8 +652,8 @@ func TestDestroyNotFoundMeansNothingLeftBehind(t *testing.T) {
 
 func TestUnrecognizedNotFoundIsNotConfirmedCleanup(t *testing.T) {
 	cases := map[string]func(*harness){
-		"proxy html page":       func(h *harness) { h.ctrl.destroyHTML = true },
-		"json 404, other code":  func(h *harness) { h.ctrl.destroyCode = "route_not_found" },
+		"proxy html page":        func(h *harness) { h.ctrl.destroyHTML = true },
+		"json 404, other code":   func(h *harness) { h.ctrl.destroyCode = "route_not_found" },
 		"json 404, default code": func(h *harness) {},
 	}
 	for name, setup := range cases {
@@ -857,5 +930,472 @@ func TestSanitizeAndDescribe(t *testing.T) {
 	}
 	if orNone("") != "none" || orNone("x") != "x" {
 		t.Error("orNone")
+	}
+}
+
+// podsJSON builds `kubectl get pods -o json` output for one fixture pod. The
+// message is a free-form field that the report must never print.
+func podsJSON(phase, reason, message string) string {
+	return fmt.Sprintf(`{"items":[{"metadata":{"name":"sandtrap-http-fixture-abc"},"status":{"phase":%q,"containerStatuses":[{"name":"http-api","restartCount":2,"state":{"waiting":{"reason":%q,"message":%q}},"lastState":{"terminated":{"reason":"Error","exitCode":1,"message":%q}}}]}}]}`, phase, reason, message, message)
+}
+
+const (
+	secretPath   = "SECRET-PATH-TOKEN-91ac"
+	secretBearer = "SECRET-BEARER-7f3e"
+	secretStderr = "SECRET-STDERR-TOKEN-55d0"
+	secretWait   = "SECRET-WAITING-3b21"
+)
+
+var pullEventsJSON = fmt.Sprintf(`{"items":[
+{"type":"Normal","reason":"Scheduled","message":"Successfully assigned","count":1,"lastTimestamp":"2026-12-12T10:15:01Z","involvedObject":{"kind":"Pod","name":"sandtrap-http-fixture-abc"}},
+{"type":"Normal","reason":"Pulling","message":"Pulling image https://registry.example.invalid/v2/%s/blobs","count":1,"lastTimestamp":"2026-12-12T10:15:02Z","involvedObject":{"kind":"Pod","name":"sandtrap-http-fixture-abc"}},
+{"type":"Warning","reason":"Failed","message":"Authorization: Bearer %s","count":3,"lastTimestamp":"2026-12-12T10:15:03Z","involvedObject":{"kind":"Pod","name":"sandtrap-http-fixture-abc"}},
+{"type":"Warning","reason":"BackOff","message":"Back-off pulling image","count":4,"lastTimestamp":"2026-12-12T10:15:04Z","involvedObject":{"kind":"Pod","name":"sandtrap-http-fixture-abc"}}]}`, secretPath, secretBearer)
+
+var pullMessage = fmt.Sprintf(`Back-off pulling image "registry.example.invalid/%s/fixture@sha256:abc": pull access denied; token=%s`, secretPath, secretWait)
+
+func assertNoSecrets(t *testing.T, out string) {
+	t.Helper()
+	for _, secret := range []string{secretPath, secretBearer, secretStderr, secretWait, "pull access denied", "Authorization"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("free-form text %q reached the report:\n%s", secret, out)
+		}
+	}
+}
+
+func TestImagePullFailureFailsFastWithReasonAndHint(t *testing.T) {
+	h := newHarness(t)
+	h.opts.Timeout = time.Minute // the run must not need it
+	h.runner.rolloutBlock = true
+	h.runner.rolloutOut = "error: " + secretStderr
+	h.runner.podsJSON = podsJSON("Pending", "ImagePullBackOff", pullMessage)
+	h.runner.eventsJSON = pullEventsJSON
+	start := time.Now()
+	if err := h.run(); !errors.Is(err, ErrSignalsFailed) {
+		t.Fatalf("Run() = %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 20*time.Second {
+		t.Errorf("took %s, want an early stop", elapsed)
+	}
+	out := h.out.String()
+	t.Logf("output:\n%s", out)
+	for _, want := range []string{
+		"image pull failure",
+		"phase=Pending",
+		"waiting reason=ImagePullBackOff",
+		"restarts=2",
+		"summary: image pull was denied or the image does not exist",
+		"Warning Failed Pod/pod#1 x3",
+		"rollout status was cancelled by the smoke check",
+		"go run ./cmd/sandtrap-ops fixture prepare",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q", want)
+		}
+	}
+	assertNoSecrets(t, out)
+	if h.ctrl.destroyed != 1 {
+		t.Errorf("destroyed = %d, want 1", h.ctrl.destroyed)
+	}
+	if n := h.runner.commandsMatching("get pods"); n < 3 {
+		t.Errorf("pods read %d times, want at least 2 polls and the diagnostics", n)
+	}
+}
+
+func TestTransientPullErrorDoesNotStopTheWait(t *testing.T) {
+	// One ErrImagePull, then the pod recovers: the wait must go on to the timeout.
+	h := newHarness(t)
+	h.runner.rolloutBlock = true
+	h.runner.podsSeq = []string{
+		podsJSON("Pending", "ErrImagePull", pullMessage),
+		podsJSON("Pending", "ContainerCreating", ""),
+	}
+	h.opts.Timeout = 150 * time.Millisecond
+	if err := h.run(); !errors.Is(err, ErrSignalsFailed) {
+		t.Fatalf("Run() = %v", err)
+	}
+	if !strings.Contains(h.out.String(), "did not become ready within 150ms") || strings.Contains(h.out.String(), "stopped waiting early") {
+		t.Errorf("a single ErrImagePull stopped the wait:\n%s", h.out)
+	}
+}
+
+func TestPullFailureExitCodeAndKeepBehaviourUnchanged(t *testing.T) {
+	h := newHarness(t)
+	h.opts.Keep = true
+	h.runner.rolloutBlock = true
+	h.runner.podsJSON = podsJSON("Pending", "ErrImagePull", pullMessage)
+	h.runner.eventsJSON = pullEventsJSON
+	if err := h.run(); !errors.Is(err, ErrSignalsFailed) {
+		t.Fatalf("Run() = %v", err)
+	}
+	if h.ctrl.destroyed != 0 || !strings.Contains(h.out.String(), "sandbox cleanup: kept (--keep)") {
+		t.Errorf("--keep not honoured:\n%s", h.out)
+	}
+}
+
+func TestCrashLoopWaitsForTimeoutAndPrintsReason(t *testing.T) {
+	h := newHarness(t)
+	h.opts.Timeout = 150 * time.Millisecond
+	h.runner.rolloutBlock = true
+	h.runner.podsJSON = podsJSON("Running", "CrashLoopBackOff", "back-off "+secretWait)
+	h.runner.eventsJSON = pullEventsJSON
+	start := time.Now()
+	if err := h.run(); !errors.Is(err, ErrSignalsFailed) {
+		t.Fatalf("Run() = %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < h.opts.Timeout {
+		t.Errorf("stopped after %s, before the %s timeout", elapsed, h.opts.Timeout)
+	}
+	out := h.out.String()
+	t.Logf("output:\n%s", out)
+	for _, want := range []string{"did not become ready within 150ms", "waiting reason=CrashLoopBackOff", "last terminated reason=Error exit=1", "summary: container is crash-looping"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q", want)
+		}
+	}
+	if strings.Contains(out, "fixture prepare") {
+		t.Errorf("crash loop must not suggest fixture prepare:\n%s", out)
+	}
+	assertNoSecrets(t, out)
+}
+
+func TestDiagnosticsFailureDoesNotMaskOriginalError(t *testing.T) {
+	h := newHarness(t)
+	h.opts.Timeout = 100 * time.Millisecond
+	h.runner.rolloutBlock = true // pods and events both fail
+	h.runner.podsErr = errors.New("connection refused " + secretStderr)
+	h.runner.eventsErr = errors.New("forbidden " + secretStderr)
+	if err := h.run(); !errors.Is(err, ErrSignalsFailed) {
+		t.Fatalf("Run() = %v", err)
+	}
+	out := h.out.String()
+	for _, want := range []string{"did not become ready within 100ms", "later pod snapshot unavailable: kubectl get pods failed (connection refused)", "events unavailable: kubectl get events failed (forbidden)", "see `kubectl -n "} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	assertNoSecrets(t, out)
+	if h.ctrl.destroyed != 1 {
+		t.Errorf("destroyed = %d, want 1", h.ctrl.destroyed)
+	}
+}
+
+func TestKubectlStderrIsClassifiedNotPrinted(t *testing.T) {
+	h := newHarness(t)
+	h.runner.rolloutErr = errors.New("error: " + secretStderr + " the server could not find the requested resource (NotFound)")
+	if err := h.run(); !errors.Is(err, ErrSignalsFailed) {
+		t.Fatalf("Run() = %v", err)
+	}
+	out := h.out.String()
+	if !strings.Contains(out, "rollout status failed on its own (not found)") {
+		t.Errorf("class missing:\n%s", out)
+	}
+	assertNoSecrets(t, out)
+}
+
+func TestSecretsInEveryDiagnosticSourceStayOut(t *testing.T) {
+	h := newHarness(t)
+	h.opts.Timeout = 100 * time.Millisecond
+	h.runner.rolloutBlock = true
+	h.runner.rolloutOut = "Unable to connect: bearer " + secretStderr
+	h.runner.podsJSON = podsJSON("Running", "CrashLoopBackOff", "https://u:p@registry.example.invalid/"+secretPath+" "+secretWait)
+	h.runner.eventsJSON = pullEventsJSON
+	_ = h.run()
+	assertNoSecrets(t, h.out.String())
+}
+
+func TestHappyPathPrintsNoDiagnostics(t *testing.T) {
+	h := newHarness(t)
+	if err := h.run(); err != nil {
+		t.Fatalf("Run() = %v", err)
+	}
+	if strings.Contains(h.out.String(), "fixture diagnostics") {
+		t.Errorf("diagnostics printed on success:\n%s", h.out)
+	}
+	if n := h.runner.commandsMatching("get events"); n != 0 {
+		t.Errorf("events read %d times on success", n)
+	}
+}
+
+// A slow pod poll must not turn a rollout that finished before the deadline
+// into a failure: the watcher's result wins and the poll is interrupted.
+func TestSlowPodPollDoesNotOverrideOnTimeRolloutSuccess(t *testing.T) {
+	h := newHarness(t)
+	h.opts.Timeout = 5 * time.Second
+	pollStarted := make(chan struct{})
+	pollCancelled := make(chan struct{})
+	h.runner.rolloutFn = func(ctx context.Context) ([]byte, error) {
+		select {
+		case <-pollStarted: // finish while the first poll is in flight
+			return []byte("deployment successfully rolled out"), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	var once sync.Once
+	h.runner.podsFn = func(ctx context.Context, n int) (string, error) {
+		once.Do(func() { close(pollStarted) })
+		<-ctx.Done() // a poll that would outlast the whole run
+		select {
+		case <-pollCancelled:
+		default:
+			close(pollCancelled)
+		}
+		return "", ctx.Err()
+	}
+	start := time.Now()
+	if err := h.run(); err != nil {
+		t.Fatalf("Run() = %v\n%s", err, h.out)
+	}
+	if time.Since(start) > 4*time.Second {
+		t.Errorf("took %s: the poll was not interrupted", time.Since(start))
+	}
+	select {
+	case <-pollCancelled:
+	default:
+		t.Error("the in-flight poll was not cancelled when the rollout finished")
+	}
+}
+
+// An independent rollout error must not be hidden by an image pull verdict.
+func TestIndependentRolloutErrorIsReportedWithPullVerdict(t *testing.T) {
+	h := newHarness(t)
+	h.opts.Timeout = 5 * time.Second
+	failRollout := make(chan struct{})
+	h.runner.rolloutFn = func(ctx context.Context) ([]byte, error) {
+		select {
+		case <-failRollout:
+			return []byte("error: " + secretStderr + " forbidden"), errors.New("exit status 23")
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	h.runner.eventsJSON = pullEventsJSON
+	h.runner.podsFn = func(ctx context.Context, n int) (string, error) {
+		switch n {
+		case 1:
+			return podsJSON("Pending", "ErrImagePull", pullMessage), nil
+		case 2: // the second poll is in flight when the rollout fails
+			close(failRollout)
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
+		return podsJSON("Pending", "ImagePullBackOff", pullMessage), nil
+	}
+	if err := h.run(); !errors.Is(err, ErrSignalsFailed) {
+		t.Fatalf("Run() = %v", err)
+	}
+	out := h.out.String()
+	t.Logf("output:\n%s", out)
+	for _, want := range []string{"rollout status failed on its own (forbidden)", "reason=ErrImagePull", "fixture prepare"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q", want)
+		}
+	}
+	assertNoSecrets(t, out)
+}
+
+// The reason and the hint come from the polls that triggered the stop, not from
+// a third read that can be empty or fail.
+func TestTriggeringObservationSurvivesAnEmptyOrFailedThirdRead(t *testing.T) {
+	for name, third := range map[string]func() (string, error){
+		"empty":  func() (string, error) { return `{"items":[]}`, nil },
+		"failed": func() (string, error) { return "", errors.New("connection refused") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.opts.Timeout = time.Minute
+			h.runner.rolloutBlock = true
+			h.runner.podsFn = func(ctx context.Context, n int) (string, error) {
+				if n <= 2 {
+					return podsJSON("Pending", "ImagePullBackOff", pullMessage), nil
+				}
+				return third()
+			}
+			if err := h.run(); !errors.Is(err, ErrSignalsFailed) {
+				t.Fatalf("Run() = %v", err)
+			}
+			out := h.out.String()
+			for _, want := range []string{"waiting reason=ImagePullBackOff", "summary: image pull was denied", "fixture prepare"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("output lacks %q:\n%s", want, out)
+				}
+			}
+		})
+	}
+}
+
+const (
+	jwtToken    = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJzZWNyZXQifQ.c2lnbmF0dXJl"
+	dottedToken = "tok.opaque.bearer.9f8e7d"
+)
+
+// Every string field read from the API is planted with a token. Only allowlisted
+// values and validated object names may print.
+func TestNoAPIStringReachesTheReportUnlessKnown(t *testing.T) {
+	for _, secret := range []string{jwtToken, dottedToken} {
+		h := newHarness(t)
+		h.opts.Timeout = 100 * time.Millisecond
+		h.runner.rolloutBlock = true
+		h.runner.podsJSON = fmt.Sprintf(`{"items":[{"metadata":{"name":%[1]q},"status":{"phase":%[1]q,"containerStatuses":[{"name":%[1]q,"restartCount":1,"state":{"waiting":{"reason":%[1]q}},"lastState":{"terminated":{"reason":%[1]q,"exitCode":3}}}]}}]}`, secret)
+		h.runner.eventsJSON = fmt.Sprintf(`{"items":[{"type":%[1]q,"reason":%[1]q,"count":2,"lastTimestamp":"2026-12-12T10:15:01Z","involvedObject":{"kind":%[1]q,"name":%[1]q}},{"type":"Warning","reason":%[1]q,"count":2,"lastTimestamp":"2026-12-12T10:15:02Z","involvedObject":{"kind":"Pod","name":%[1]q}}]}`, secret)
+		_ = h.run()
+		out := h.out.String()
+		if strings.Contains(out, secret) || strings.Contains(out, "opaque") || strings.Contains(out, "eyJ") {
+			t.Errorf("planted token %q reached the report:\n%s", secret, out)
+		}
+		for _, want := range []string{"pod#1", "<container>", "phase=other", "waiting reason=other", "<object>"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("output lacks %q:\n%s", want, out)
+			}
+		}
+	}
+}
+
+func TestOtherAPIDerivedValuesAreNotPrintedEither(t *testing.T) {
+	h := newHarness(t)
+	h.opts.Timeout = 100 * time.Millisecond
+	h.ctrl.namespace = jwtToken
+	h.runner.rolloutBlock = true
+	_ = h.run()
+	if strings.Contains(h.out.String(), jwtToken) {
+		t.Errorf("namespace from the controller reached the report:\n%s", h.out)
+	}
+}
+
+// Modern events carry series.count and series.lastObservedTime and no count.
+func TestModernEventSeriesCountAndOrder(t *testing.T) {
+	h := newHarness(t)
+	h.opts.Timeout = 100 * time.Millisecond
+	h.runner.rolloutBlock = true
+	h.runner.podsJSON = podsJSON("Pending", "ImagePullBackOff", "")
+	h.runner.eventsJSON = `{"items":[
+{"type":"Warning","reason":"BackOff","series":{"count":17,"lastObservedTime":"2026-12-12T10:20:00.123456Z"},"eventTime":"2026-12-12T10:00:00.000000Z","involvedObject":{"kind":"Pod","name":"sandtrap-http-fixture-abc"}},
+{"type":"Normal","reason":"Scheduled","lastTimestamp":"2026-12-12T10:10:00Z","involvedObject":{"kind":"Pod","name":"sandtrap-http-fixture-abc"}},
+{"type":"Normal","reason":"Pulling","count":0,"eventTime":"2026-12-12T10:11:00.000000Z","involvedObject":{"kind":"Pod","name":"sandtrap-http-fixture-abc"}},
+{"type":"Normal","reason":"Pulled","lastTimestamp":"2026-12-12T10:12:00Z","involvedObject":{"kind":"Pod","name":"sandtrap-http-fixture-abc"}},
+{"type":"Normal","reason":"Created","lastTimestamp":"2026-12-12T10:13:00Z","involvedObject":{"kind":"Pod","name":"sandtrap-http-fixture-abc"}},
+{"type":"Normal","reason":"Started","lastTimestamp":"2026-12-12T10:14:00Z","involvedObject":{"kind":"Pod","name":"sandtrap-http-fixture-abc"}}]}`
+	_ = h.run()
+	out := h.out.String()
+	// The series event was observed last (10:20), although its eventTime is oldest.
+	if !strings.Contains(out, "Warning BackOff Pod/pod#1 x17") {
+		t.Errorf("series count or latest-event selection wrong:\n%s", out)
+	}
+	if strings.Contains(out, "Scheduled") {
+		t.Errorf("oldest event kept instead of dropped:\n%s", out)
+	}
+}
+
+// stubKubectl puts a kubectl shell script first on PATH and returns a real
+// runner whose pipe-drain bound is short.
+func stubKubectl(t *testing.T, script string) opexec.RealRunner {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX shell")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return opexec.RealRunner{WaitDelay: 300 * time.Millisecond}
+}
+
+const stubPods = `{"items":[{"metadata":{"name":"sandtrap-http-fixture-abc"},"status":{"phase":"Pending","containerStatuses":[{"name":"http-api","state":{"waiting":{"reason":"ImagePullBackOff"}}}]}}]}`
+
+// The watcher exits 23 with a forbidden error and a descendant keeps its stderr
+// open. The pull failure triggers the early stop while Output is still
+// draining. The process failed on its own, so the report must say so.
+func TestIndependentExitIsKeptWhileTheCommandsPipesDrain(t *testing.T) {
+	r := stubKubectl(t, `case "$*" in
+*"rollout status"*) echo "error: forbidden $SECRETS" >&2; sleep 5 & exit 23;;
+*"get pods"*) echo '`+stubPods+`';;
+*"get events"*) echo '{"items":[]}';;
+*jsonpath*) echo http://collector.example.invalid:4318;;
+esac
+`)
+	h := newHarness(t)
+	h.opts.Runner = r
+	h.opts.Timeout = time.Minute
+	err := h.run()
+	if !errors.Is(err, ErrSignalsFailed) {
+		t.Fatalf("Run() = %v", err)
+	}
+	out := h.out.String()
+	t.Logf("output:\n%s", out)
+	if !strings.Contains(out, "rollout status failed on its own (forbidden)") {
+		t.Errorf("independent exit hidden:\n%s", out)
+	}
+	if strings.Contains(out, "cancelled by the smoke check") {
+		t.Errorf("a real failure was reported as our cancellation:\n%s", out)
+	}
+	if !strings.Contains(out, "fixture prepare") {
+		t.Errorf("pull verdict lost:\n%s", out)
+	}
+}
+
+// Truncated output with exit 0 counts as a successful rollout: only the exit
+// status matters, and the text is never printed.
+func TestTruncatedRolloutOutputWithExitZeroCountsAsSuccess(t *testing.T) {
+	r := stubKubectl(t, `case "$*" in
+*"rollout status"*) echo "deployment successfully rolled out"; (sleep 5; echo more) & exit 0;;
+*"get pods"*) echo '{"items":[]}';;
+*jsonpath*) echo http://collector.example.invalid:4318;;
+esac
+`)
+	h := newHarness(t)
+	h.opts.Runner = r
+	h.opts.Timeout = time.Minute
+	if err := h.run(); err != nil {
+		t.Fatalf("Run() = %v\n%s", err, h.out)
+	}
+}
+
+// A lowercase, DNS-valid value after the permitted prefix is still an
+// API-supplied string, so no part of a name may be printed.
+func TestNamesAreAliasedNotPrinted(t *testing.T) {
+	const suffix = "opaquebearervalue7f3e"
+	h := newHarness(t)
+	h.opts.Timeout = 100 * time.Millisecond
+	h.runner.rolloutBlock = true
+	pod := "sandtrap-http-fixture-" + suffix
+	h.runner.podsJSON = fmt.Sprintf(`{"items":[{"metadata":{"name":%[1]q},"status":{"phase":"Pending","containerStatuses":[{"name":"http-api-%[2]s","state":{"waiting":{"reason":"ErrImagePull"}}}]}}]}`, pod, suffix)
+	h.runner.eventsJSON = fmt.Sprintf(`{"items":[
+{"type":"Warning","reason":"Failed","lastTimestamp":"2026-12-12T10:15:01Z","involvedObject":{"kind":"Pod","name":%[1]q}},
+{"type":"Normal","reason":"SuccessfulCreate","lastTimestamp":"2026-12-12T10:15:02Z","involvedObject":{"kind":"ReplicaSet","name":"sandtrap-http-fixture-%[2]s-rs"}},
+{"type":"Normal","reason":"ScalingReplicaSet","lastTimestamp":"2026-12-12T10:15:03Z","involvedObject":{"kind":"Deployment","name":"sandtrap-http-fixture-%[2]s"}},
+{"type":"Normal","reason":"Created","lastTimestamp":"2026-12-12T10:15:04Z","involvedObject":{"kind":"Service","name":"sandtrap-http-fixture-%[2]s"}}]}`, pod, suffix)
+	_ = h.run()
+	out := h.out.String()
+	if strings.Contains(out, suffix) {
+		t.Errorf("part of an API-supplied name reached the report:\n%s", out)
+	}
+	for _, want := range []string{"pod#1", "replicaset#1", "<container>", "<object>"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// The namespace prints only when it equals the sandbox ID this check generated.
+// A well-formed name that differs is not printed.
+func TestNamespacePrintsOnlyWhenItIsTheGeneratedSandboxID(t *testing.T) {
+	h := newHarness(t)
+	h.opts.Timeout = 100 * time.Millisecond
+	h.ctrl.namespace = "valid-looking-but-other-ns"
+	h.runner.rolloutBlock = true
+	_ = h.run()
+	out := h.out.String()
+	if strings.Contains(out, "valid-looking-but-other-ns") || !strings.Contains(out, "kubectl -n <namespace> describe pods") {
+		t.Errorf("namespace handling wrong:\n%s", out)
+	}
+
+	h = newHarness(t)
+	h.opts.Timeout = 100 * time.Millisecond
+	h.runner.rolloutBlock = true
+	_ = h.run()
+	if !strings.Contains(h.out.String(), "kubectl -n "+wantMarker+" describe pods") {
+		t.Errorf("generated sandbox ID not shown:\n%s", h.out)
 	}
 }

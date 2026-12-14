@@ -2,12 +2,14 @@
 package opexec
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // Runner executes external commands. Tests supply recording fakes.
@@ -28,8 +30,30 @@ type Spec struct {
 	Stderr io.Writer
 }
 
-// RealRunner shells out with os/exec.
-type RealRunner struct{}
+// DefaultWaitDelay is how long BoundedOutput waits on I/O pipes after the
+// command exits or its context ends.
+const DefaultWaitDelay = 3 * time.Second
+
+// BoundedRunner is implemented by runners that can run a command with a bound
+// on pipe draining. It is separate from Runner on purpose: Run and Output wait
+// for all output, and callers rely on that. BoundedOutput is for callers that
+// only classify or parse small results and must not hang on a descendant (a
+// kubectl credential helper, for example) that inherited stdout or stderr.
+type BoundedRunner interface {
+	// BoundedOutput returns stdout and stderr combined. When the command
+	// exited successfully but a descendant still held its pipes after the
+	// delay, the output read so far is returned with an error that satisfies
+	// errors.Is(err, exec.ErrWaitDelay): the output can be incomplete.
+	BoundedOutput(ctx context.Context, name string, args []string) ([]byte, error)
+}
+
+// RealRunner shells out with os/exec. Run and Output wait for the command's
+// output to end, as exec does by default.
+type RealRunner struct {
+	// WaitDelay is the pipe-drain bound for BoundedOutput. Zero means
+	// DefaultWaitDelay.
+	WaitDelay time.Duration
+}
 
 func (RealRunner) Run(ctx context.Context, spec Spec) error {
 	cmd := exec.CommandContext(ctx, spec.Name, spec.Args...)
@@ -45,6 +69,20 @@ func (RealRunner) Run(ctx context.Context, spec Spec) error {
 
 func (RealRunner) Output(ctx context.Context, name string, args []string) ([]byte, error) {
 	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+}
+
+// BoundedOutput implements BoundedRunner.
+func (r RealRunner) BoundedOutput(ctx context.Context, name string, args []string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = r.WaitDelay
+	if cmd.WaitDelay <= 0 {
+		cmd.WaitDelay = DefaultWaitDelay
+	}
+	var buf bytes.Buffer
+	cmd.Stdout = &buf
+	cmd.Stderr = &buf
+	err := cmd.Run()
+	return buf.Bytes(), err
 }
 
 func (RealRunner) LookPath(file string) (string, error) {
