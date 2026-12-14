@@ -4,7 +4,6 @@ package opexec
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -31,23 +30,30 @@ type Spec struct {
 	Stderr io.Writer
 }
 
-// waitDelay bounds how long a finished or cancelled command may keep Run and
-// Output waiting on its I/O pipes. A killed command can leave descendants (a
-// kubectl credential helper, for example) that inherited stdout or stderr and
-// would otherwise block the read until they exit.
-var waitDelay = 3 * time.Second
+// DefaultWaitDelay is how long BoundedOutput waits on I/O pipes after the
+// command exits or its context ends.
+const DefaultWaitDelay = 3 * time.Second
 
-// waitErr treats a command that exited successfully but left a descendant
-// holding its pipes as a success. Output read up to the delay is kept.
-func waitErr(cmd *exec.Cmd, err error) error {
-	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
-		return nil
-	}
-	return err
+// BoundedRunner is implemented by runners that can run a command with a bound
+// on pipe draining. It is separate from Runner on purpose: Run and Output wait
+// for all output, and callers rely on that. BoundedOutput is for callers that
+// only classify or parse small results and must not hang on a descendant (a
+// kubectl credential helper, for example) that inherited stdout or stderr.
+type BoundedRunner interface {
+	// BoundedOutput returns stdout and stderr combined. When the command
+	// exited successfully but a descendant still held its pipes after the
+	// delay, the output read so far is returned with an error that satisfies
+	// errors.Is(err, exec.ErrWaitDelay): the output can be incomplete.
+	BoundedOutput(ctx context.Context, name string, args []string) ([]byte, error)
 }
 
-// RealRunner shells out with os/exec.
-type RealRunner struct{}
+// RealRunner shells out with os/exec. Run and Output wait for the command's
+// output to end, as exec does by default.
+type RealRunner struct {
+	// WaitDelay is the pipe-drain bound for BoundedOutput. Zero means
+	// DefaultWaitDelay.
+	WaitDelay time.Duration
+}
 
 func (RealRunner) Run(ctx context.Context, spec Spec) error {
 	cmd := exec.CommandContext(ctx, spec.Name, spec.Args...)
@@ -58,18 +64,25 @@ func (RealRunner) Run(ctx context.Context, spec Spec) error {
 	cmd.Stdin = spec.Stdin
 	cmd.Stdout = spec.Stdout
 	cmd.Stderr = spec.Stderr
-	cmd.WaitDelay = waitDelay
-	return waitErr(cmd, cmd.Run())
+	return cmd.Run()
 }
 
 func (RealRunner) Output(ctx context.Context, name string, args []string) ([]byte, error) {
+	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+}
+
+// BoundedOutput implements BoundedRunner.
+func (r RealRunner) BoundedOutput(ctx context.Context, name string, args []string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.WaitDelay = waitDelay
+	cmd.WaitDelay = r.WaitDelay
+	if cmd.WaitDelay <= 0 {
+		cmd.WaitDelay = DefaultWaitDelay
+	}
 	var buf bytes.Buffer
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf
 	err := cmd.Run()
-	return buf.Bytes(), waitErr(cmd, err)
+	return buf.Bytes(), err
 }
 
 func (RealRunner) LookPath(file string) (string, error) {
