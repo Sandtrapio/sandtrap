@@ -5,9 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os/exec"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/sandtrap/platform/internal/ops/opexec"
 )
 
 const (
@@ -23,7 +27,6 @@ const (
 	podPollTimeout = 10 * time.Second
 
 	recentEvents = 5
-	maxTokenLen  = 63
 
 	// fixturePrepareHint names the command that puts the fixture image on the
 	// node. Bootstrap does not run it.
@@ -97,9 +100,13 @@ type containerStatus struct {
 
 type eventList struct {
 	Items []struct {
-		Type           string `json:"type"`
-		Reason         string `json:"reason"`
-		Count          int    `json:"count"`
+		Type   string `json:"type"`
+		Reason string `json:"reason"`
+		Count  int    `json:"count"` // legacy
+		Series struct {
+			Count            int    `json:"count"`
+			LastObservedTime string `json:"lastObservedTime"`
+		} `json:"series"`
 		LastTimestamp  string `json:"lastTimestamp"`
 		EventTime      string `json:"eventTime"`
 		InvolvedObject struct {
@@ -137,29 +144,100 @@ func pullObservations(p *podList) []observation {
 	var seen []observation
 	p.allContainers(func(pod, _ string, c containerStatus) {
 		if c.pullFailure() {
-			seen = append(seen, observation{Pod: token(pod), Container: token(c.Name), Reason: token(c.State.Waiting.Reason)})
+			seen = append(seen, observation{Pod: podName(pod), Container: containerName(c.Name), Reason: c.State.Waiting.Reason})
 		}
 	})
 	return seen
 }
 
-// token reduces a value to characters that cannot carry a secret in any useful
-// form: letters, digits and . _ - only, and a bounded length. It is applied to
-// every API-supplied name or enum-like word before it is printed.
-func token(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' || r == '.' {
-			b.WriteRune(r)
+// Nothing the API returns as a string is printed unless it is checked against
+// something this program already knows. Reasons, phases, types and kinds come
+// from fixed allowlists and anything else prints as "other". Object names are
+// printed only when they have the shape of the fixture's own objects. A reason
+// is a string like any other, so it can carry a token.
+var (
+	knownPhases = setOf("Pending", "Running", "Succeeded", "Failed", "Unknown")
+	// Waiting reasons that Kubernetes documents for containers.
+	knownWaitingReasons = setOf("ContainerCreating", "PodInitializing", "ImagePullBackOff", "ErrImagePull",
+		"InvalidImageName", "ErrImageNeverPull", "CrashLoopBackOff", "CreateContainerConfigError",
+		"CreateContainerError", "RunContainerError", "PreStartHookError", "PostStartHookError")
+	knownTerminatedReasons = setOf("Completed", "Error", "OOMKilled", "ContainerCannotRun", "DeadlineExceeded", "StartError")
+	knownEventReasons      = setOf("Scheduled", "Pulling", "Pulled", "Created", "Started", "Killing", "Failed", "BackOff",
+		"Unhealthy", "FailedScheduling", "FailedMount", "FailedCreatePodSandBox", "SuccessfulCreate",
+		"ScalingReplicaSet", "InspectFailed", "ErrImageNeverPull", "FailedCreate", "Preempted", "NodeNotReady")
+	knownEventTypes = setOf("Normal", "Warning")
+	knownKinds      = setOf("Pod", "Deployment", "ReplicaSet", "Service", "Node")
+
+	// knownContainers are the container names the fixtures run. See
+	// internal/kubernetes/fixture.go; they are copied, not imported.
+	knownContainers = setOf("http-api")
+
+	dnsSubdomain = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
+	dnsLabel     = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+)
+
+func setOf(values ...string) map[string]bool {
+	m := make(map[string]bool, len(values))
+	for _, v := range values {
+		m[v] = true
+	}
+	return m
+}
+
+// oneOf returns v when the allowlist has it, else "other".
+func oneOf(allowed map[string]bool, v string) string {
+	if allowed[v] {
+		return v
+	}
+	return "other"
+}
+
+// validName reports whether name is a DNS-1123 subdomain that starts with
+// prefix, so it has the shape of an object the fixture deployment created.
+func validName(name, prefix string) bool {
+	return len(name) <= 253 && strings.HasPrefix(name, prefix) && dnsSubdomain.MatchString(name)
+}
+
+func podName(name string) string {
+	if validName(name, fixtureName+"-") {
+		return name
+	}
+	return "<pod>"
+}
+
+func containerName(name string) string {
+	if knownContainers[name] {
+		return name
+	}
+	return "<container>"
+}
+
+// objectName covers the fixture's Deployment, ReplicaSet and Pods.
+func objectName(kind, name string) string {
+	switch kind {
+	case "Pod":
+		return podName(name)
+	case "Deployment":
+		if name == fixtureName {
+			return name
 		}
-		if b.Len() >= maxTokenLen {
-			break
+	case "ReplicaSet":
+		if validName(name, fixtureName+"-") {
+			return name
+		}
+	case "Service":
+		if name == fixtureName {
+			return name
 		}
 	}
-	if b.Len() == 0 {
-		return "unknown"
+	return "<object>"
+}
+
+func namespaceName(ns string) string {
+	if len(ns) <= 63 && dnsLabel.MatchString(ns) {
+		return ns
 	}
-	return b.String()
+	return "<namespace>"
 }
 
 // classify names the kind of a kubectl failure without printing its text.
@@ -187,12 +265,33 @@ func classify(output string, err error) string {
 	return "other"
 }
 
+// kubectlOutput runs kubectl with a bound on pipe draining when the runner
+// offers one, so a killed kubectl whose descendant holds a pipe (a credential
+// helper) cannot block the check. Runners without it use Output.
+func kubectlOutput(ctx context.Context, opts Options, args []string) ([]byte, error) {
+	if br, ok := opts.Runner.(opexec.BoundedRunner); ok {
+		return br.BoundedOutput(ctx, "kubectl", args)
+	}
+	return opts.Runner.Output(ctx, "kubectl", args)
+}
+
+// ranOnItsOwn reports whether err is a command that ended by itself with a
+// non-zero exit code, as opposed to one our cancellation ended (a signal, or a
+// context error).
+func ranOnItsOwn(err error) bool {
+	var ee *exec.ExitError
+	return errors.As(err, &ee) && ee.ExitCode() > 0
+}
+
 // getJSON runs `kubectl get <resource> -o json` and parses it. The error never
 // carries kubectl's text, only its class.
 func getJSON(ctx context.Context, opts Options, timeout time.Duration, namespace, resource string, into any) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	data, err := opts.Runner.Output(ctx, "kubectl", []string{"-n", namespace, "get", resource, "-o", "json"})
+	data, err := kubectlOutput(ctx, opts, []string{"-n", namespace, "get", resource, "-o", "json"})
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return fmt.Errorf("kubectl get %s returned incomplete output", resource)
+	}
 	if err != nil {
 		return fmt.Errorf("kubectl get %s failed (%s)", resource, classify(string(data), err))
 	}
@@ -226,10 +325,17 @@ func waitRollout(ctx context.Context, opts Options, namespace string) error {
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		out, watchErr = opts.Runner.Output(watchCtx, "kubectl", []string{
+		out, watchErr = kubectlOutput(watchCtx, opts, []string{
 			"-n", namespace, "rollout", "status", "deployment/" + fixtureName,
 			fmt.Sprintf("--timeout=%ds", seconds),
 		})
+		// exec.ErrWaitDelay means kubectl exited 0 but a descendant still held
+		// its pipes, so the output may be incomplete. This code only classifies
+		// that output and never prints it, and the exit status is the result of
+		// the rollout, so the rollout counts as successful.
+		if errors.Is(watchErr, exec.ErrWaitDelay) {
+			watchErr = nil
+		}
 	}()
 	isFinished := func() bool {
 		select {
@@ -314,12 +420,15 @@ func waitRollout(ctx context.Context, opts Options, namespace string) error {
 		if watchErr == nil {
 			return nil // it became ready while we were stopping it
 		}
-		// The watcher had not finished when we stopped it, so its error is ours.
-		return failedRollout(ctx, opts, namespace, rolloutFacts{
-			pullEarly: true,
-			watcher:   "rollout status was cancelled by the smoke check",
-			seen:      trigger,
-		})
+		// Output returns after the process exits, and later when a descendant
+		// holds a pipe. A non-zero exit of the process itself is an independent
+		// failure even if we cancelled while the pipes drained. Only an end by
+		// our cancellation is reported as cancelled.
+		watcher := "rollout status was cancelled by the smoke check"
+		if ranOnItsOwn(watchErr) {
+			watcher = "rollout status failed on its own (" + classify(string(out), watchErr) + ")"
+		}
+		return failedRollout(ctx, opts, namespace, rolloutFacts{pullEarly: true, watcher: watcher, seen: trigger})
 	}
 }
 
@@ -371,24 +480,27 @@ func fixtureDiagnostics(ctx context.Context, opts Options, namespace string, see
 	if err := getJSON(ctx, opts, diagnosticsTimeout, namespace, "pods", &pods); err != nil {
 		lines = append(lines, "later pod snapshot unavailable: "+err.Error())
 	} else if len(pods.Items) == 0 {
-		lines = append(lines, "later pod snapshot: no pods in namespace "+token(namespace))
+		lines = append(lines, "later pod snapshot: no pods in namespace "+namespaceName(namespace))
 	}
 	for _, pod := range pods.Items {
-		lines = append(lines, fmt.Sprintf("pod %s: phase=%s", token(pod.Metadata.Name), token(pod.Status.Phase)))
+		lines = append(lines, fmt.Sprintf("pod %s: phase=%s", podName(pod.Metadata.Name), oneOf(knownPhases, pod.Status.Phase)))
 	}
 	pods.allContainers(func(pod, _ string, c containerStatus) {
-		line := fmt.Sprintf("  pod %s container %s: restarts=%d", token(pod), token(c.Name), c.RestartCount)
+		line := fmt.Sprintf("  pod %s container %s: restarts=%d", podName(pod), containerName(c.Name), c.RestartCount)
 		switch {
 		case c.State.Waiting != nil:
-			line += " waiting reason=" + token(c.State.Waiting.Reason)
-			reasons[c.State.Waiting.Reason] = true
+			r := oneOf(knownWaitingReasons, c.State.Waiting.Reason)
+			line += " waiting reason=" + r
+			reasons[r] = true
 		case c.State.Terminated != nil:
-			line += fmt.Sprintf(" terminated reason=%s exit=%d", token(c.State.Terminated.Reason), c.State.Terminated.ExitCode)
-			reasons[c.State.Terminated.Reason] = true
+			r := oneOf(knownTerminatedReasons, c.State.Terminated.Reason)
+			line += fmt.Sprintf(" terminated reason=%s exit=%d", r, c.State.Terminated.ExitCode)
+			reasons[r] = true
 		}
 		if t := c.LastState.Terminated; t != nil {
-			line += fmt.Sprintf(" last terminated reason=%s exit=%d", token(t.Reason), t.ExitCode)
-			reasons[t.Reason] = true
+			r := oneOf(knownTerminatedReasons, t.Reason)
+			line += fmt.Sprintf(" last terminated reason=%s exit=%d", r, t.ExitCode)
+			reasons[r] = true
 		}
 		lines = append(lines, line)
 		if c.pullFailure() {
@@ -431,7 +543,7 @@ func summaryLines(reasons map[string]bool, namespace string) []string {
 		}
 	}
 	if len(found) == 0 {
-		found = append(found, "summary: cause not recognised; see `kubectl -n "+token(namespace)+" describe pods`")
+		found = append(found, "summary: cause not recognised; see `kubectl -n "+namespaceName(namespace)+" describe pods`")
 	}
 	return found
 }
@@ -441,20 +553,25 @@ func summaryLines(reasons map[string]bool, namespace string) []string {
 func recentEventLines(events *eventList) ([]string, map[string]bool) {
 	items := events.Items
 	reasons := map[string]bool{}
-	stamp := func(i int) string {
+	// Latest by series last-observed time, then lastTimestamp, then eventTime,
+	// then creation time. The first one present decides.
+	stamp := func(i int) time.Time {
 		e := items[i]
-		for _, s := range []string{e.LastTimestamp, e.EventTime, e.Metadata.CreationTimestamp} {
-			if s != "" {
-				return s
+		for _, v := range []string{e.Series.LastObservedTime, e.LastTimestamp, e.EventTime, e.Metadata.CreationTimestamp} {
+			if v == "" {
+				continue
+			}
+			if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
+				return t
 			}
 		}
-		return ""
+		return time.Time{}
 	}
 	order := make([]int, len(items))
 	for i := range order {
 		order[i] = i
 	}
-	sort.SliceStable(order, func(a, b int) bool { return stamp(order[a]) < stamp(order[b]) })
+	sort.SliceStable(order, func(a, b int) bool { return stamp(order[a]).Before(stamp(order[b])) })
 	if len(order) > recentEvents {
 		order = order[len(order)-recentEvents:]
 	}
@@ -464,13 +581,18 @@ func recentEventLines(events *eventList) ([]string, map[string]bool) {
 	lines := []string{fmt.Sprintf("last %d events (type reason object count):", len(order))}
 	for _, i := range order {
 		e := items[i]
-		count := e.Count
-		if count < 1 {
-			count = 1
+		count := 1
+		switch {
+		case e.Series.Count > 0:
+			count = e.Series.Count
+		case e.Count > 0:
+			count = e.Count
 		}
-		lines = append(lines, fmt.Sprintf("  %s %s %s/%s x%d", token(e.Type), token(e.Reason),
-			token(e.InvolvedObject.Kind), token(e.InvolvedObject.Name), count))
-		reasons[e.Reason] = true
+		reason := oneOf(knownEventReasons, e.Reason)
+		kind := oneOf(knownKinds, e.InvolvedObject.Kind)
+		lines = append(lines, fmt.Sprintf("  %s %s %s/%s x%d", oneOf(knownEventTypes, e.Type), reason,
+			kind, objectName(kind, e.InvolvedObject.Name), count))
+		reasons[reason] = true
 	}
 	return lines, reasons
 }

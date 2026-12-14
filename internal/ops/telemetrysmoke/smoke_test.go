@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -946,10 +947,10 @@ const (
 )
 
 var pullEventsJSON = fmt.Sprintf(`{"items":[
-{"type":"Normal","reason":"Scheduled","message":"Successfully assigned","count":1,"lastTimestamp":"2026-12-12T10:15:01Z","involvedObject":{"kind":"Pod","name":"p"}},
-{"type":"Normal","reason":"Pulling","message":"Pulling image https://registry.example.invalid/v2/%s/blobs","count":1,"lastTimestamp":"2026-12-12T10:15:02Z","involvedObject":{"kind":"Pod","name":"p"}},
-{"type":"Warning","reason":"Failed","message":"Authorization: Bearer %s","count":3,"lastTimestamp":"2026-12-12T10:15:03Z","involvedObject":{"kind":"Pod","name":"p"}},
-{"type":"Warning","reason":"BackOff","message":"Back-off pulling image","count":4,"lastTimestamp":"2026-12-12T10:15:04Z","involvedObject":{"kind":"Pod","name":"p"}}]}`, secretPath, secretBearer)
+{"type":"Normal","reason":"Scheduled","message":"Successfully assigned","count":1,"lastTimestamp":"2026-12-12T10:15:01Z","involvedObject":{"kind":"Pod","name":"sandtrap-http-fixture-abc"}},
+{"type":"Normal","reason":"Pulling","message":"Pulling image https://registry.example.invalid/v2/%s/blobs","count":1,"lastTimestamp":"2026-12-12T10:15:02Z","involvedObject":{"kind":"Pod","name":"sandtrap-http-fixture-abc"}},
+{"type":"Warning","reason":"Failed","message":"Authorization: Bearer %s","count":3,"lastTimestamp":"2026-12-12T10:15:03Z","involvedObject":{"kind":"Pod","name":"sandtrap-http-fixture-abc"}},
+{"type":"Warning","reason":"BackOff","message":"Back-off pulling image","count":4,"lastTimestamp":"2026-12-12T10:15:04Z","involvedObject":{"kind":"Pod","name":"sandtrap-http-fixture-abc"}}]}`, secretPath, secretBearer)
 
 var pullMessage = fmt.Sprintf(`Back-off pulling image "registry.example.invalid/%s/fixture@sha256:abc": pull access denied; token=%s`, secretPath, secretWait)
 
@@ -984,7 +985,7 @@ func TestImagePullFailureFailsFastWithReasonAndHint(t *testing.T) {
 		"waiting reason=ImagePullBackOff",
 		"restarts=2",
 		"summary: image pull was denied or the image does not exist",
-		"Warning Failed Pod/p x3",
+		"Warning Failed Pod/sandtrap-http-fixture-abc x3",
 		"rollout status was cancelled by the smoke check",
 		"go run ./cmd/sandtrap-ops fixture prepare",
 	} {
@@ -1221,5 +1222,132 @@ func TestTriggeringObservationSurvivesAnEmptyOrFailedThirdRead(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+const (
+	jwtToken    = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJzZWNyZXQifQ.c2lnbmF0dXJl"
+	dottedToken = "tok.opaque.bearer.9f8e7d"
+)
+
+// Every string field read from the API is planted with a token. Only allowlisted
+// values and validated object names may print.
+func TestNoAPIStringReachesTheReportUnlessKnown(t *testing.T) {
+	for _, secret := range []string{jwtToken, dottedToken} {
+		h := newHarness(t)
+		h.opts.Timeout = 100 * time.Millisecond
+		h.runner.rolloutBlock = true
+		h.runner.podsJSON = fmt.Sprintf(`{"items":[{"metadata":{"name":%[1]q},"status":{"phase":%[1]q,"containerStatuses":[{"name":%[1]q,"restartCount":1,"state":{"waiting":{"reason":%[1]q}},"lastState":{"terminated":{"reason":%[1]q,"exitCode":3}}}]}}]}`, secret)
+		h.runner.eventsJSON = fmt.Sprintf(`{"items":[{"type":%[1]q,"reason":%[1]q,"count":2,"lastTimestamp":"2026-12-12T10:15:01Z","involvedObject":{"kind":%[1]q,"name":%[1]q}},{"type":"Warning","reason":%[1]q,"count":2,"lastTimestamp":"2026-12-12T10:15:02Z","involvedObject":{"kind":"Pod","name":%[1]q}}]}`, secret)
+		_ = h.run()
+		out := h.out.String()
+		if strings.Contains(out, secret) || strings.Contains(out, "opaque") || strings.Contains(out, "eyJ") {
+			t.Errorf("planted token %q reached the report:\n%s", secret, out)
+		}
+		for _, want := range []string{"<pod>", "<container>", "phase=other", "waiting reason=other", "<object>"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("output lacks %q:\n%s", want, out)
+			}
+		}
+	}
+}
+
+func TestOtherAPIDerivedValuesAreNotPrintedEither(t *testing.T) {
+	h := newHarness(t)
+	h.opts.Timeout = 100 * time.Millisecond
+	h.ctrl.namespace = jwtToken
+	h.runner.rolloutBlock = true
+	_ = h.run()
+	if strings.Contains(h.out.String(), jwtToken) {
+		t.Errorf("namespace from the controller reached the report:\n%s", h.out)
+	}
+}
+
+// Modern events carry series.count and series.lastObservedTime and no count.
+func TestModernEventSeriesCountAndOrder(t *testing.T) {
+	h := newHarness(t)
+	h.opts.Timeout = 100 * time.Millisecond
+	h.runner.rolloutBlock = true
+	h.runner.podsJSON = podsJSON("Pending", "ImagePullBackOff", "")
+	h.runner.eventsJSON = `{"items":[
+{"type":"Warning","reason":"BackOff","series":{"count":17,"lastObservedTime":"2026-12-12T10:20:00.123456Z"},"eventTime":"2026-12-12T10:00:00.000000Z","involvedObject":{"kind":"Pod","name":"sandtrap-http-fixture-abc"}},
+{"type":"Normal","reason":"Scheduled","lastTimestamp":"2026-12-12T10:10:00Z","involvedObject":{"kind":"Pod","name":"sandtrap-http-fixture-abc"}},
+{"type":"Normal","reason":"Pulling","count":0,"eventTime":"2026-12-12T10:11:00.000000Z","involvedObject":{"kind":"Pod","name":"sandtrap-http-fixture-abc"}},
+{"type":"Normal","reason":"Pulled","lastTimestamp":"2026-12-12T10:12:00Z","involvedObject":{"kind":"Pod","name":"sandtrap-http-fixture-abc"}},
+{"type":"Normal","reason":"Created","lastTimestamp":"2026-12-12T10:13:00Z","involvedObject":{"kind":"Pod","name":"sandtrap-http-fixture-abc"}},
+{"type":"Normal","reason":"Started","lastTimestamp":"2026-12-12T10:14:00Z","involvedObject":{"kind":"Pod","name":"sandtrap-http-fixture-abc"}}]}`
+	_ = h.run()
+	out := h.out.String()
+	// The series event was observed last (10:20), although its eventTime is oldest.
+	if !strings.Contains(out, "Warning BackOff Pod/sandtrap-http-fixture-abc x17") {
+		t.Errorf("series count or latest-event selection wrong:\n%s", out)
+	}
+	if strings.Contains(out, "Scheduled") {
+		t.Errorf("oldest event kept instead of dropped:\n%s", out)
+	}
+}
+
+// stubKubectl puts a kubectl shell script first on PATH and returns a real
+// runner whose pipe-drain bound is short.
+func stubKubectl(t *testing.T, script string) opexec.RealRunner {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX shell")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return opexec.RealRunner{WaitDelay: 300 * time.Millisecond}
+}
+
+const stubPods = `{"items":[{"metadata":{"name":"sandtrap-http-fixture-abc"},"status":{"phase":"Pending","containerStatuses":[{"name":"http-api","state":{"waiting":{"reason":"ImagePullBackOff"}}}]}}]}`
+
+// The watcher exits 23 with a forbidden error and a descendant keeps its stderr
+// open. The pull failure triggers the early stop while Output is still
+// draining. The process failed on its own, so the report must say so.
+func TestIndependentExitIsKeptWhileTheCommandsPipesDrain(t *testing.T) {
+	r := stubKubectl(t, `case "$*" in
+*"rollout status"*) echo "error: forbidden $SECRETS" >&2; sleep 5 & exit 23;;
+*"get pods"*) echo '`+stubPods+`';;
+*"get events"*) echo '{"items":[]}';;
+*jsonpath*) echo http://collector.example.invalid:4318;;
+esac
+`)
+	h := newHarness(t)
+	h.opts.Runner = r
+	h.opts.Timeout = time.Minute
+	err := h.run()
+	if !errors.Is(err, ErrSignalsFailed) {
+		t.Fatalf("Run() = %v", err)
+	}
+	out := h.out.String()
+	t.Logf("output:\n%s", out)
+	if !strings.Contains(out, "rollout status failed on its own (forbidden)") {
+		t.Errorf("independent exit hidden:\n%s", out)
+	}
+	if strings.Contains(out, "cancelled by the smoke check") {
+		t.Errorf("a real failure was reported as our cancellation:\n%s", out)
+	}
+	if !strings.Contains(out, "fixture prepare") {
+		t.Errorf("pull verdict lost:\n%s", out)
+	}
+}
+
+// Truncated output with exit 0 counts as a successful rollout: only the exit
+// status matters, and the text is never printed.
+func TestTruncatedRolloutOutputWithExitZeroCountsAsSuccess(t *testing.T) {
+	r := stubKubectl(t, `case "$*" in
+*"rollout status"*) echo "deployment successfully rolled out"; (sleep 5; echo more) & exit 0;;
+*"get pods"*) echo '{"items":[]}';;
+*jsonpath*) echo http://collector.example.invalid:4318;;
+esac
+`)
+	h := newHarness(t)
+	h.opts.Runner = r
+	h.opts.Timeout = time.Minute
+	if err := h.run(); err != nil {
+		t.Fatalf("Run() = %v\n%s", err, h.out)
 	}
 }
