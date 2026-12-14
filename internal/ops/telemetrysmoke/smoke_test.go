@@ -218,6 +218,13 @@ func (f *fakeForwarder) Forward(_ context.Context, namespace string) (string, fu
 
 // scriptedRunner answers kubectl Output calls.
 type scriptedRunner struct {
+	mu           sync.Mutex
+	rolloutBlock bool     // rollout status waits until its context ends, like a pod that never gets ready
+	podsJSON     string   // answer to `get pods`; empty means the command fails
+	podsSeq      []string // when set, successive `get pods` answers; the last one repeats
+	eventsJSON   string   // answer to `get events`; empty means the command fails
+	podsErr      error
+	eventsErr    error
 	rolloutErr   error
 	endpoint     string
 	endpointErr  error
@@ -227,20 +234,65 @@ type scriptedRunner struct {
 	runReturnNow bool
 }
 
-func (r *scriptedRunner) Output(_ context.Context, name string, args []string) ([]byte, error) {
+func (r *scriptedRunner) Output(ctx context.Context, name string, args []string) ([]byte, error) {
+	r.mu.Lock()
 	r.commands = append(r.commands, append([]string{name}, args...))
+	rolloutBlock, podsJSON, eventsJSON := r.rolloutBlock, r.podsJSON, r.eventsJSON
+	if strings.Contains(strings.Join(args, " "), "get pods") && len(r.podsSeq) > 0 {
+		podsJSON = r.podsSeq[0]
+		if len(r.podsSeq) > 1 {
+			r.podsSeq = r.podsSeq[1:]
+		}
+	}
+	r.mu.Unlock()
 	joined := strings.Join(args, " ")
 	switch {
 	case strings.Contains(joined, "rollout status"):
+		if rolloutBlock {
+			<-ctx.Done()
+			return []byte("Waiting for deployment \"sandtrap-http-fixture\" rollout to finish: 0 of 1 updated replicas are available..."), ctx.Err()
+		}
 		return []byte("deployment successfully rolled out"), r.rolloutErr
+	case strings.Contains(joined, "get pods"):
+		if r.podsErr != nil || podsJSON == "" {
+			return nil, orError(r.podsErr, "pods unavailable")
+		}
+		return []byte(podsJSON), nil
+	case strings.Contains(joined, "get events"):
+		if r.eventsErr != nil || eventsJSON == "" {
+			return nil, orError(r.eventsErr, "events unavailable")
+		}
+		return []byte(eventsJSON), nil
 	case strings.Contains(joined, "jsonpath"):
 		return []byte(r.endpoint), r.endpointErr
 	}
 	return nil, fmt.Errorf("unexpected command %s", joined)
 }
 
+func orError(err error, fallback string) error {
+	if err != nil {
+		return err
+	}
+	return errors.New(fallback)
+}
+
+// commandsMatching counts recorded kubectl calls whose arguments contain text.
+func (r *scriptedRunner) commandsMatching(text string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, c := range r.commands {
+		if strings.Contains(strings.Join(c, " "), text) {
+			n++
+		}
+	}
+	return n
+}
+
 func (r *scriptedRunner) Run(ctx context.Context, spec opexec.Spec) error {
+	r.mu.Lock()
 	r.commands = append(r.commands, append([]string{spec.Name}, spec.Args...))
+	r.mu.Unlock()
 	if r.runStarted != nil {
 		close(r.runStarted)
 	}
@@ -579,8 +631,8 @@ func TestDestroyNotFoundMeansNothingLeftBehind(t *testing.T) {
 
 func TestUnrecognizedNotFoundIsNotConfirmedCleanup(t *testing.T) {
 	cases := map[string]func(*harness){
-		"proxy html page":       func(h *harness) { h.ctrl.destroyHTML = true },
-		"json 404, other code":  func(h *harness) { h.ctrl.destroyCode = "route_not_found" },
+		"proxy html page":        func(h *harness) { h.ctrl.destroyHTML = true },
+		"json 404, other code":   func(h *harness) { h.ctrl.destroyCode = "route_not_found" },
 		"json 404, default code": func(h *harness) {},
 	}
 	for name, setup := range cases {
@@ -857,5 +909,143 @@ func TestSanitizeAndDescribe(t *testing.T) {
 	}
 	if orNone("") != "none" || orNone("x") != "x" {
 		t.Error("orNone")
+	}
+}
+
+// podsJSON builds `kubectl get pods -o json` output for one fixture pod.
+func podsJSON(phase, reason, message string) string {
+	return fmt.Sprintf(`{"items":[{"metadata":{"name":"sandtrap-http-fixture-abc"},"status":{"phase":%q,"containerStatuses":[{"name":"http-api","state":{"waiting":{"reason":%q,"message":%q}}}]}}]}`, phase, reason, message)
+}
+
+const pullEventsJSON = `{"items":[
+{"type":"Normal","reason":"Scheduled","message":"Successfully assigned ns/pod to node","lastTimestamp":"2026-12-12T10:15:01Z","involvedObject":{"kind":"Pod","name":"p"}},
+{"type":"Normal","reason":"Pulling","message":"Pulling image","lastTimestamp":"2026-12-12T10:15:02Z","involvedObject":{"kind":"Pod","name":"p"}},
+{"type":"Warning","reason":"Failed","message":"Failed to pull image: pull access denied, repository does not exist https://user:hunter2@registry.example.invalid/v2/","lastTimestamp":"2026-12-12T10:15:03Z","involvedObject":{"kind":"Pod","name":"p"}},
+{"type":"Warning","reason":"BackOff","message":"Back-off pulling image","lastTimestamp":"2026-12-12T10:15:04Z","involvedObject":{"kind":"Pod","name":"p"}}]}`
+
+const pullMessage = `Back-off pulling image "docker.io/sandtrap/http-api-fixture@sha256:abc": pull access denied`
+
+func TestImagePullFailureFailsFastWithReasonAndHint(t *testing.T) {
+	h := newHarness(t)
+	h.opts.Timeout = time.Minute // the run must not need it
+	h.runner.rolloutBlock = true
+	h.runner.podsJSON = podsJSON("Pending", "ImagePullBackOff", pullMessage)
+	h.runner.eventsJSON = pullEventsJSON
+	start := time.Now()
+	if err := h.run(); !errors.Is(err, ErrSignalsFailed) {
+		t.Fatalf("Run() = %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 20*time.Second {
+		t.Errorf("took %s, want an early stop", elapsed)
+	}
+	out := h.out.String()
+	t.Logf("output:\n%s", out)
+	for _, want := range []string{
+		"image pull failure",
+		"phase=Pending",
+		"reason=ImagePullBackOff",
+		"pull access denied",
+		"BackOff",
+		"go run ./cmd/sandtrap-ops fixture prepare",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q", want)
+		}
+	}
+	if strings.Contains(out, "hunter2") {
+		t.Errorf("credentials leaked:\n%s", out)
+	}
+	if h.ctrl.destroyed != 1 {
+		t.Errorf("destroyed = %d, want 1", h.ctrl.destroyed)
+	}
+	if n := h.runner.commandsMatching("get pods"); n < 3 {
+		t.Errorf("pods read %d times, want at least 2 polls and the diagnostics", n)
+	}
+}
+
+func TestTransientPullErrorDoesNotStopTheWait(t *testing.T) {
+	// One ErrImagePull, then the pod recovers: the wait must go on to the timeout.
+	h := newHarness(t)
+	h.runner.rolloutBlock = true
+	h.runner.podsSeq = []string{
+		podsJSON("Pending", "ErrImagePull", pullMessage),
+		podsJSON("Pending", "ContainerCreating", ""),
+	}
+	h.opts.Timeout = 150 * time.Millisecond
+	if err := h.run(); !errors.Is(err, ErrSignalsFailed) {
+		t.Fatalf("Run() = %v", err)
+	}
+	if !strings.Contains(h.out.String(), "did not become ready within 150ms") || strings.Contains(h.out.String(), "stopped waiting early") {
+		t.Errorf("a single ErrImagePull stopped the wait:\n%s", h.out)
+	}
+}
+
+func TestPullFailureExitCodeAndKeepBehaviourUnchanged(t *testing.T) {
+	h := newHarness(t)
+	h.opts.Keep = true
+	h.runner.rolloutBlock = true
+	h.runner.podsJSON = podsJSON("Pending", "ErrImagePull", pullMessage)
+	h.runner.eventsJSON = pullEventsJSON
+	if err := h.run(); !errors.Is(err, ErrSignalsFailed) {
+		t.Fatalf("Run() = %v", err)
+	}
+	if h.ctrl.destroyed != 0 || !strings.Contains(h.out.String(), "sandbox cleanup: kept (--keep)") {
+		t.Errorf("--keep not honoured:\n%s", h.out)
+	}
+}
+
+func TestCrashLoopWaitsForTimeoutAndPrintsReason(t *testing.T) {
+	h := newHarness(t)
+	h.opts.Timeout = 150 * time.Millisecond
+	h.runner.rolloutBlock = true
+	h.runner.podsJSON = podsJSON("Running", "CrashLoopBackOff", "back-off 40s restarting failed container")
+	h.runner.eventsJSON = pullEventsJSON
+	start := time.Now()
+	if err := h.run(); !errors.Is(err, ErrSignalsFailed) {
+		t.Fatalf("Run() = %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < h.opts.Timeout {
+		t.Errorf("stopped after %s, before the %s timeout", elapsed, h.opts.Timeout)
+	}
+	out := h.out.String()
+	t.Logf("output:\n%s", out)
+	for _, want := range []string{"did not become ready within 150ms", "reason=CrashLoopBackOff", "restarting failed container", "kubectl rollout status:"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q", want)
+		}
+	}
+	if strings.Contains(out, "fixture prepare") {
+		t.Errorf("crash loop must not suggest fixture prepare:\n%s", out)
+	}
+}
+
+func TestDiagnosticsFailureDoesNotMaskOriginalError(t *testing.T) {
+	h := newHarness(t)
+	h.opts.Timeout = 100 * time.Millisecond
+	h.runner.rolloutBlock = true // pods and events both fail
+	if err := h.run(); !errors.Is(err, ErrSignalsFailed) {
+		t.Fatalf("Run() = %v", err)
+	}
+	out := h.out.String()
+	for _, want := range []string{"did not become ready within 100ms", "could not read pod state", "could not read events", "kubectl rollout status:"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if h.ctrl.destroyed != 1 {
+		t.Errorf("destroyed = %d, want 1", h.ctrl.destroyed)
+	}
+}
+
+func TestHappyPathPrintsNoDiagnostics(t *testing.T) {
+	h := newHarness(t)
+	if err := h.run(); err != nil {
+		t.Fatalf("Run() = %v", err)
+	}
+	if strings.Contains(h.out.String(), "fixture diagnostics") {
+		t.Errorf("diagnostics printed on success:\n%s", h.out)
+	}
+	if n := h.runner.commandsMatching("get events"); n != 0 {
+		t.Errorf("events read %d times on success", n)
 	}
 }

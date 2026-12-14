@@ -72,9 +72,9 @@ type Options struct {
 	// ControllerFlagGiven is true when the operator passed --controller-url, so
 	// the recovery command must name the same controller.
 	ControllerFlagGiven bool
-	Runner     opexec.Runner
-	Forwarder  Forwarder
-	HTTP       *http.Client
+	Runner              opexec.Runner
+	Forwarder           Forwarder
+	HTTP                *http.Client
 
 	// Timeout bounds the rollout wait and, separately, the telemetry polling.
 	Timeout        time.Duration
@@ -95,8 +95,8 @@ type SignalResult struct {
 	// SubmittedQuery is the query this check sent. It is reported when the
 	// controller returned no scoped query, for example on a backend failure.
 	SubmittedQuery string
-	Pass        bool
-	Detail      string
+	Pass           bool
+	Detail         string
 }
 
 func (o *Options) defaults() {
@@ -172,6 +172,14 @@ func Run(ctx context.Context, opts Options) error {
 			verdict = "PASS"
 		}
 		fmt.Fprintf(out, "%s: %s endpoint=%s %s %s\n", r.Signal, verdict, orNone(r.Endpoint), queryField(r), r.Detail)
+	}
+	if setupErr != nil {
+		if lines := rolloutDiagnostics(setupErr); len(lines) > 0 {
+			fmt.Fprintf(out, "fixture diagnostics:\n")
+			for _, l := range lines {
+				fmt.Fprintf(out, "  %s\n", l)
+			}
+		}
 	}
 	fmt.Fprintf(out, "sandbox cleanup: %s\n", cleanup)
 	fmt.Fprintf(out, "finished: %s\n", opts.Now().UTC().Format(time.RFC3339))
@@ -265,23 +273,6 @@ func setup(ctx context.Context, opts Options, sandboxID, marker string) (string,
 		return "", err
 	}
 	return namespace, nil
-}
-
-func waitRollout(ctx context.Context, opts Options, namespace string) error {
-	seconds := int(opts.Timeout.Round(time.Second) / time.Second)
-	if seconds < 1 {
-		seconds = 1
-	}
-	rolloutCtx, cancel := context.WithTimeout(ctx, opts.Timeout+10*time.Second)
-	defer cancel()
-	_, err := opts.Runner.Output(rolloutCtx, "kubectl", []string{
-		"-n", namespace, "rollout", "status", "deployment/" + fixtureName,
-		fmt.Sprintf("--timeout=%ds", seconds),
-	})
-	if err != nil {
-		return fmt.Errorf("fixture deployment did not become ready within %s", opts.Timeout)
-	}
-	return nil
 }
 
 func sendRequest(ctx context.Context, opts Options, namespace, marker string) error {
