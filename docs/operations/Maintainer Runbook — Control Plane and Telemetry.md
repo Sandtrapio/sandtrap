@@ -189,47 +189,22 @@ Two things still point at the old name until you act, so the cutover is ordered.
    kubectl -n sandtrap-system rollout status deployment/sandtrap-controller
    ```
 
-   Gate. It must show that the running pods use the pushed image. An image that is only cached on the node proves nothing about the pods. **None of the commands below were run on a cluster when this was written.** Run them on the K3s node, where `crictl` can reach containerd; they need `jq`. Each check has its own stop condition. Stop at the first one that fails.
-
-   a. The Deployment and every running controller pod reference the expected tag:
+   Gate. It must show that the running pods use the pushed image. An image that is only cached on the node proves nothing about the pods. Run it on the K3s node, where `k3s crictl` can reach containerd (it uses `sudo` when you are not root). **This command has been tested against a fake runner only. It has not been run on a cluster.**
 
    ```bash
-   kubectl -n sandtrap-system get deployment sandtrap-controller -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'
-   kubectl -n sandtrap-system get pods -l app.kubernetes.io/name=sandtrap-controller -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.containers[0].image}{" "}{.status.phase}{"\n"}{end}'
+   go run ./cmd/sandtrap-ops image verify --tag 0.1.1 --digest sha256:<digest from the docker push output>
    ```
 
-   Every image field must end in `:0.1.1`. Stop if the Deployment shows the old tag (Argo CD has not seen the values change) or any pod references another tag (a pod of the old ReplicaSet is still running, for example while it terminates; wait for it to go away and run the check again).
+   Take the digest from the `digest: sha256:...` line that `docker push` printed during `image publish`. It must be the full `sha256:` and 64 hex characters, or the command refuses to run. To see the registry's digest from another machine, `docker buildx imagetools inspect ghcr.io/stbulmer/sandtrap-controller:0.1.1` works only after `docker login ghcr.io`, because the package is private.
 
-   b. Every running controller pod runs the same local image as the tag. The kubelet reports `imageID` from the container runtime's image ID when the runtime returns one, and containerd can return the image's config digest (`sha256:...`) there instead of a repo digest. So `imageID` is either a repo digest reference (`<repository>@sha256:...`) or a bare image ID, and it must not be compared as text with the pushed digest. Resolve it through the runtime instead, which accepts either form, and compare image IDs:
+   What it proves, and what stops it. It fails closed: any kubectl or crictl command that exits non-zero, or whose output is cut short, is a failure, even when it printed something. It prints one `FAIL:` line per failed check and exits non-zero. It prints no free-form command output.
 
-   ```bash
-   (
-     tag_ref=ghcr.io/stbulmer/sandtrap-controller:0.1.1
-     want=$(sudo k3s crictl inspecti -o json "$tag_ref" | jq -r '.status.id')
-     [ -n "$want" ] || { echo "FAIL: tag $tag_ref is not on the node" >&2; exit 1; }
-     bad=0; seen=0
-     while read -r pod image_id; do
-       seen=1
-       got=$(sudo k3s crictl inspecti -o json "${image_id#docker-pullable://}" | jq -r '.status.id')
-       if [ "$got" = "$want" ]; then echo "$pod: same image as $tag_ref ($want)"; else echo "$pod: STALE or unknown (pod imageID $image_id resolves to '${got:-nothing}', tag is $want)" >&2; bad=1; fi
-     done < <(kubectl -n sandtrap-system get pods -l app.kubernetes.io/name=sandtrap-controller --field-selector=status.phase=Running -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.containerStatuses[0].imageID}{"\n"}{end}')
-     [ "$seen" = 1 ] || { echo "FAIL: no running controller pod found" >&2; exit 1; }
-     [ "$bad" = 0 ] || exit 1
-   )
-   ```
+   - The Deployment `sandtrap-controller` and every controller pod reference `ghcr.io/stbulmer/sandtrap-controller:0.1.1`. A pod on another tag, for example one of the old ReplicaSet, is a failure, and so is a pod that is still terminating. Wait for it to go away and run the command again.
+   - At least one controller pod is running. With none, nothing was proven, and that is a failure.
+   - Each running pod has an `imageID`, and it resolves on the node to an image ID that equals the tag's image ID. The kubelet reports `imageID` from the container runtime's image ID when the runtime returns one, and containerd can return the image's config digest instead of a repo digest. So the command accepts both forms and compares the resolved image IDs, not the text. A missing, empty or `null` image ID on either side, or an ID that is not `sha256:` and 64 hex characters, is a failure, and so is a mismatch.
+   - The digest you passed is an exact entry among the tag's `repoDigests` on the node. A prefix is not a match.
 
-   Stop if any pod prints `STALE or unknown`: that pod does not run the tagged image, or its image is no longer on the node. Also stop on `no running controller pod found`, because then nothing was proven.
-
-   c. The digest that the push reported is one of that image's repo digests on the node. The push reports the index digest, and the node can list it in `repoDigests` even when a pod shows the platform manifest digest or the config digest:
-
-   ```bash
-   pushed=$(docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/stbulmer/sandtrap-controller:0.1.1 | sed 's/.*@//')
-   sudo k3s crictl inspecti -o json ghcr.io/stbulmer/sandtrap-controller:0.1.1 | jq -r '.status.repoDigests[]' | grep -F "$pushed" || echo "FAIL: $pushed is not among the node's repoDigests" >&2
-   ```
-
-   Stop if the grep prints nothing: the node holds different content under the tag. To see the registry's digest from another machine, `docker buildx imagetools inspect ghcr.io/stbulmer/sandtrap-controller:0.1.1` works only after `docker login ghcr.io`, because the package is private. Passing a, b and c means the Deployment and the running pods use the tagged image, and that image's repo digests include the pushed digest. It does not prove anything about the image content beyond its digest.
-
-   The sources for the `imageID` behaviour are the kubelet's image ID selection (`pkg/kubelet/kuberuntime/kuberuntime_container.go` in kubernetes/kubernetes) and containerd's container and image status (`internal/cri/server/container_status.go` and `internal/cri/server/images/image_status.go`). If your node's versions differ, compare what `kubectl get pod ... -o jsonpath='{.status.containerStatuses[0].imageID}'` shows with `crictl inspecti` before you rely on the comparison.
+   On success it prints what it compared: the tag, the image ID, each pod and the digest. On any failure, stop. Do not go on to the collector gates. The sources for the `imageID` behaviour are the kubelet's image ID selection (`pkg/kubelet/kuberuntime/kuberuntime_container.go` in kubernetes/kubernetes) and containerd's container and image status (`internal/cri/server/container_status.go` and `internal/cri/server/images/image_status.go`). This proves the pods use the tagged image and that the image has the pushed digest. It does not prove anything about the image content beyond its digest.
 
    The probe URL can be overridden with `OTEL_COLLECTOR_HEALTH_URL`, but the controller chart has no setting for it and a hand edit of the Deployment is reverted by Argo CD, so the new image is the supported path. The controller does not expose the probe target it uses, so the image digest is the proof of which code runs.
 
@@ -259,29 +234,15 @@ Two things still point at the old name until you act, so the cutover is ordered.
    kubectl -n sandtrap-system get endpoints otel-collector -o jsonpath='{range .subsets[*].addresses[*]}{.targetRef.name}{"\n"}{end}'
    ```
 
-   The old pod can linger while it terminates, so the list can still show it for a short time. Retry for about 30 seconds. Each attempt checks that kubectl succeeded as well as what it printed, bounds the request, and says which state it saw. The subshell exits non-zero when the budget runs out:
+   The old pod can linger while it terminates, so the list can still show it for a short time. Run the check, which retries for a wall-clock budget:
 
    ```bash
-   (
-     old='^otel-collector-opentelemetry-collector-'
-     state=
-     for i in 1 2 3 4 5 6; do
-       if out=$(kubectl --request-timeout=2s -n sandtrap-system get endpoints otel-collector -o jsonpath='{range .subsets[*].addresses[*]}{.targetRef.name}{"\n"}{end}'); then
-         if [ -z "$out" ]; then state="no endpoints"
-         elif printf '%s\n' "$out" | grep -q "$old"; then state="an old pod is still listed"
-         else printf '%s\n' "$out"; echo "OK: only new pods are behind the Service"; exit 0; fi
-       else
-         state="kubectl failed"
-       fi
-       echo "attempt $i of 6: $state" >&2
-       [ "$i" = 6 ] || sleep 3
-     done
-     echo "FAIL: after about 30 s the last state was: $state" >&2
-     exit 1
-   )
+   go run ./cmd/sandtrap-ops collector check-endpoints            # --budget 30s by default
    ```
 
-   The endpoint list must end up non-empty and contain no `otel-collector-opentelemetry-collector-` pod. If it does not within that time, stop. Run `go run ./cmd/sandtrap platform status` again; `backend.otel_collector` must still be healthy.
+   The budget covers the whole check. Every kubectl call shares it, so a slow call, such as a credential helper or API discovery, cannot run past it. It passes when the Service has at least one endpoint and none of them is a pod of the old Deployment. Each attempt prints its state, and the four failures are reported separately and exit non-zero: `kubectl failed` (a non-zero exit, even if it printed a list), `no endpoints`, `an old pod is still listed`, and `budget exhausted` (printed with the last state seen). This command has been tested against a fake runner only and has not been run on a cluster.
+
+   If the check does not pass within the budget, stop. Run `go run ./cmd/sandtrap platform status` again; `backend.otel_collector` must still be healthy.
 
 `sandtrap-ops bootstrap` also removes objects that Argo CD reports as needing pruning for the observability applications. It now defers that removal until every other resource of the application is Synced and Healthy, which for the collector means the new Deployment has rolled out. That check does not look at the controller, so on an existing install do step 1 (and prove it) before you run bootstrap, or the controller probe fails after the old Service is pruned.
 
