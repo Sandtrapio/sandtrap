@@ -161,9 +161,9 @@ Record on the Linear issue:
 
 - The sandbox ID, the marker, and the UTC `started` and `finished` times from the output.
 - The Git revision you ran (`git rev-parse HEAD`).
-- The three result lines.
+- The three result lines, after you have checked them as described below.
 
-Do not paste credentials or raw log bodies. The command prints neither.
+Only the `fixture diagnostics:` block is guaranteed free of credentials and raw log bodies. The result and signal lines are not: the OTLP endpoint on a signal line, the scoped query the controller returns and any controller error code can carry text supplied by the cluster or the controller, including credentials in a URL. Before you paste any other smoke output into an issue, read the OTLP endpoint line, the scoped query and any controller error code, and remove any credential you find. The code fix is tracked in SB-213. Do not paste raw log bodies.
 
 If the sandbox cannot be destroyed, the run fails even when all three signals pass. The cleanup line and the result line (`result: FAIL (cleanup: sandbox <id> may be left behind)`) name the sandbox. The check could not confirm the state, so the sandbox, its namespace and the fixture Deployment may still be running. Check and destroy it with `go run ./cmd/sandtrap sandbox destroy --id <id>`, adding the same `--controller-url` you gave the smoke check if you gave one, then rerun the check. Cleanup is confirmed only by a destroy that succeeds, or by a 404 that carries the `sandbox_not_found` code (the sandbox does not exist, for example because creation failed). That 404 line says nothing was left behind and does not fail the run. Any other failure, including a bare 404 such as a proxy's error page, is not a confirmation: the run exits `1`.
 
@@ -231,19 +231,22 @@ Two things still point at the old name until you act, so the cutover is ordered.
    kubectl -n sandtrap-system get endpointslices -l kubernetes.io/service-name=otel-collector -o yaml
    ```
 
-   In the core/v1 `Endpoints` object, ready addresses are under `subsets[].addresses[]`. Addresses that are not ready are under `subsets[].notReadyAddresses[]` and do not count. In each `discovery.k8s.io/v1` `EndpointSlice`, the endpoints are under `endpoints[]`, and an endpoint counts only when `conditions.ready` is `true`. For every ready address or endpoint, read its `targetRef`: its `kind` must be `Pod`, and it names the pod. Then show who owns each named pod, and the owner of that ReplicaSet (`metadata.ownerReferences` on each object):
+   In the core/v1 `Endpoints` object, ready addresses are under `subsets[].addresses[]`. Addresses that are not ready are under `subsets[].notReadyAddresses[]` and do not count. In each `discovery.k8s.io/v1` `EndpointSlice`, the endpoints are under `endpoints[]`, and an endpoint counts as ready unless `conditions.ready` is explicitly `false`: the API treats an unset value as `true`, so an endpoint with no `conditions.ready` (for example `conditions: {}`) is ready and must pass every check below. For every ready address or endpoint, read its `targetRef`: its `kind` must be `Pod`, and it names the pod. Then show each named pod's own `metadata.uid` and `metadata.ownerReferences`, the same two fields of the ReplicaSet it names, and the `metadata.uid` of the Deployment `otel-collector`:
 
    ```bash
-   kubectl -n sandtrap-system get pod <pod-name> -o jsonpath='{.metadata.ownerReferences}{"\n"}'
-   kubectl -n sandtrap-system get replicaset <replicaset-name> -o jsonpath='{.metadata.ownerReferences}{"\n"}'
+   kubectl -n sandtrap-system get pod <pod-name> -o jsonpath='{.metadata.uid}{"\n"}{.metadata.ownerReferences}{"\n"}'
+   kubectl -n sandtrap-system get replicaset <replicaset-name> -o jsonpath='{.metadata.uid}{"\n"}{.metadata.ownerReferences}{"\n"}'
+   kubectl -n sandtrap-system get deployment otel-collector -o jsonpath='{.metadata.uid}{"\n"}'
    ```
+
+   An object can list several owners and only one is its managing controller, so follow only the reference with `controller: true`, and compare UIDs, not names: a name can belong to an object that was deleted and recreated.
 
    The check passes only when all of these hold, and you have confirmed each one by reading the output:
 
    - Every command succeeded. Do not read a result from a command that failed, even if it printed something.
    - There is at least one ready address or endpoint.
    - Every ready address or endpoint has a `targetRef` of kind `Pod`. Stop if one has no `targetRef`, or a `targetRef` of another kind.
-   - Every one of those pods is owned (`ownerReferences`, kind `ReplicaSet`) by a ReplicaSet that is itself owned by the Deployment `otel-collector`. A name prefix alone is not evidence. Stop if a pod is owned by something else, by the old `otel-collector-opentelemetry-collector` Deployment, or by nothing.
+   - Every one of those pods has an `ownerReferences` entry with `controller: true`, of kind `ReplicaSet`, whose `uid` equals the `metadata.uid` of the ReplicaSet you read. That ReplicaSet has an entry with `controller: true`, of kind `Deployment`, whose `uid` equals the `metadata.uid` of the Deployment `otel-collector` in `sandtrap-system`. A name prefix alone is not evidence, and an owner reference without `controller: true` does not count. Stop if a pod or ReplicaSet has no `controller: true` reference, if its managing controller is of another kind (a StatefulSet, say) or is the old `otel-collector-opentelemetry-collector` Deployment, or if any UID differs.
 
    Stop if it does not pass within about 30 seconds. A tested command for this check is tracked in SB-212; until it exists the commands above only display data and the comparison is yours. They have not been run on a cluster. Then run `go run ./cmd/sandtrap platform status` again; `backend.otel_collector` must still be healthy.
 
