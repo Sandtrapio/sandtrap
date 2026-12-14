@@ -2,12 +2,15 @@
 package opexec
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // Runner executes external commands. Tests supply recording fakes.
@@ -28,6 +31,21 @@ type Spec struct {
 	Stderr io.Writer
 }
 
+// waitDelay bounds how long a finished or cancelled command may keep Run and
+// Output waiting on its I/O pipes. A killed command can leave descendants (a
+// kubectl credential helper, for example) that inherited stdout or stderr and
+// would otherwise block the read until they exit.
+var waitDelay = 3 * time.Second
+
+// waitErr treats a command that exited successfully but left a descendant
+// holding its pipes as a success. Output read up to the delay is kept.
+func waitErr(cmd *exec.Cmd, err error) error {
+	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
+		return nil
+	}
+	return err
+}
+
 // RealRunner shells out with os/exec.
 type RealRunner struct{}
 
@@ -40,11 +58,18 @@ func (RealRunner) Run(ctx context.Context, spec Spec) error {
 	cmd.Stdin = spec.Stdin
 	cmd.Stdout = spec.Stdout
 	cmd.Stderr = spec.Stderr
-	return cmd.Run()
+	cmd.WaitDelay = waitDelay
+	return waitErr(cmd, cmd.Run())
 }
 
 func (RealRunner) Output(ctx context.Context, name string, args []string) ([]byte, error) {
-	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = waitDelay
+	var buf bytes.Buffer
+	cmd.Stdout = &buf
+	cmd.Stderr = &buf
+	err := cmd.Run()
+	return buf.Bytes(), waitErr(cmd, err)
 }
 
 func (RealRunner) LookPath(file string) (string, error) {
