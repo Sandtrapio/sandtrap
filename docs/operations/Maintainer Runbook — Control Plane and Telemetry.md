@@ -137,7 +137,7 @@ What it does:
 
 1. Creates a sandbox with a fresh ID such as `smoke-20261212-101500-abcdef01`. The same string is the marker.
 2. Provisions the `http_api_fixture` through the controller and waits for its Deployment to roll out.
-3. Starts its own `kubectl port-forward` to the fixture Service and sends one `GET /api/work?fail=true` with `X-Request-ID: <marker>`. `fail=true` is the fixture's controlled failure, so the request answers HTTP 503 `simulated_failure` and the check expects that answer. It stops the port-forward when done.
+3. Starts its own `kubectl port-forward` to the fixture Service and sends one `GET /api/work?fail=true` with `X-Request-ID: <marker>`. `fail=true` is the fixture's controlled failure, so the request answers HTTP 503 `simulated_failure` by design, and the check expects that answer. A 503 here is not an error. It stops the port-forward when done.
 4. Reads each signal back through the controller's scoped telemetry queries, the same path as `sandtrap telemetry query`. It polls the three signals at the same time, so a slow or stuck query on one signal does not stop the others from being checked. It polls until the data appears or `--timeout` (default `3m`) runs out. The timeout applies separately to the rollout wait and to the polling, so a run can take up to twice that long.
 5. Destroys the sandbox, also on failure, unless you pass `--keep`.
 
@@ -153,7 +153,9 @@ It needs:
 
 - The controller port-forward from section 4, or `--controller-url` / `SANDTRAP_CONTROLLER_URL`.
 - `kubectl` access to the cluster.
-- The http-api fixture digest set on the controller. Run `go run ./cmd/sandtrap-ops fixture prepare` first if provisioning is refused.
+- The http-api fixture image on the node, and its digest set on the controller. Run `go run ./cmd/sandtrap-ops fixture prepare` first. It builds the image, imports it into K3s and sets the digest on the controller. `bootstrap` does not do this.
+
+If the fixture image is missing from the node, provisioning still succeeds, but the fixture pod sits in `ImagePullBackOff` (the kubelet tries `docker.io/sandtrap/http-api-fixture@sha256:...` and gets "pull access denied"), and the rollout never completes. The smoke check does not wait for the whole `--timeout` in that case. It polls the pod while it waits, and when a container has been in `ImagePullBackOff`, `ErrImagePull`, `InvalidImageName` or `ErrImageNeverPull` on two polls in a row (one `ErrImagePull` can be transient), it stops, prints the failure and exits `1`. Any other not-ready state, such as `CrashLoopBackOff`, waits until the timeout. In both cases a `fixture diagnostics:` block follows the signal lines. It shows the `kubectl rollout status` output, the pod phase, each waiting container's reason and message, and the last five events in the namespace, and for an image pull failure it names `go run ./cmd/sandtrap-ops fixture prepare`. If the diagnostics cannot be read within their short timeout, the block says so and the original failure is still reported. The check does not print credentials in URLs.
 
 Record on the Linear issue:
 
@@ -163,7 +165,7 @@ Record on the Linear issue:
 
 Do not paste credentials or raw log bodies. The command prints neither.
 
-If the sandbox cannot be destroyed, the run fails even when all three signals pass. The cleanup line and the result line (`result: FAIL (cleanup: sandbox <id> may be left behind)`) name the sandbox. The check could not confirm the state, so the sandbox, its namespace and the fixture Deployment may still be running. Check and destroy it with `go run ./cmd/sandtrap sandbox destroy --id <id>`, adding the same `--controller-url` you gave the smoke check if you gave one, then rerun the check. If the controller answers 404 for the destroy, the sandbox does not exist (for example, creation failed). The line then says nothing was left behind, and that alone does not fail the run.
+If the sandbox cannot be destroyed, the run fails even when all three signals pass. The cleanup line and the result line (`result: FAIL (cleanup: sandbox <id> may be left behind)`) name the sandbox. The check could not confirm the state, so the sandbox, its namespace and the fixture Deployment may still be running. Check and destroy it with `go run ./cmd/sandtrap sandbox destroy --id <id>`, adding the same `--controller-url` you gave the smoke check if you gave one, then rerun the check. Cleanup is confirmed only by a destroy that succeeds, or by a 404 that carries the `sandbox_not_found` code (the sandbox does not exist, for example because creation failed). That 404 line says nothing was left behind and does not fail the run. Any other failure, including a bare 404 such as a proxy's error page, is not a confirmation: the run exits `1`.
 
 If it passes, the sandbox is already gone. Use `--keep` only when you need to inspect the sandbox by hand, and destroy it afterwards with `sandtrap sandbox destroy --id <id>`.
 
@@ -193,9 +195,10 @@ Two things still point at the old name until you act, so the cutover is ordered.
    kubectl -n sandtrap-system get deployment sandtrap-controller -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'
    kubectl -n sandtrap-system get pods -l app.kubernetes.io/name=sandtrap-controller -o jsonpath='{.items[*].status.containerStatuses[0].imageID}{"\n"}'
    docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/stbulmer/sandtrap-controller:0.1.1
+   sudo k3s crictl inspecti ghcr.io/stbulmer/sandtrap-controller:0.1.1 | grep -A4 repoDigests
    ```
 
-   The first line must end in `:0.1.1`. The `imageID` of every controller pod must contain the same `sha256:` digest as the `RepoDigests` line. If the Deployment still shows the old tag, Argo CD has not seen the values change. If the digest differs, the pod runs older content. Stop in either case. The probe URL can be overridden with `OTEL_COLLECTOR_HEALTH_URL`, but the controller chart has no setting for it and a hand edit of the Deployment is reverted by Argo CD, so the new image is the supported path. The controller does not expose the probe target it uses, so the image digest is the proof of which code runs.
+   The first line must end in `:0.1.1`. The gate passes when the digest that the push reported (the `RepoDigests` line) appears among the node's `repoDigests` for the image (the `crictl` output). Do not require it to equal the pod's `imageID`: the `imageID` can show the platform manifest digest while the push reports the index digest, so the two strings can differ for the same image. The `imageID` of the controller pods should still name the new image, that is, a digest listed by `crictl`. To see the registry's digest from another machine, `docker buildx imagetools inspect ghcr.io/stbulmer/sandtrap-controller:0.1.1` works only after `docker login ghcr.io`, because the package is private. If the Deployment still shows the old tag, Argo CD has not seen the values change. If the pushed digest is not among the node's digests, the node holds older content. Stop in either case. The probe URL can be overridden with `OTEL_COLLECTOR_HEALTH_URL`, but the controller chart has no setting for it and a hand edit of the Deployment is reverted by Argo CD, so the new image is the supported path. The controller does not expose the probe target it uses, so the image digest is the proof of which code runs.
 
 2. **Gate: the new collector is ready.** Sync the `observability-otel-collector` application, then check the new Deployment and its endpoints:
 
@@ -223,7 +226,18 @@ Two things still point at the old name until you act, so the cutover is ordered.
    kubectl -n sandtrap-system get endpoints otel-collector -o jsonpath='{range .subsets[*].addresses[*]}{.targetRef.name}{"\n"}{end}'
    ```
 
-   The endpoint list must now be non-empty and contain no `otel-collector-opentelemetry-collector-` pod. Run `go run ./cmd/sandtrap platform status` again; `backend.otel_collector` must still be healthy.
+   The old pod can linger while it terminates, so the list can still show it for a short time. Retry for about 30 seconds before you treat it as a failure:
+
+   ```bash
+   for i in $(seq 1 15); do
+     out=$(kubectl -n sandtrap-system get endpoints otel-collector -o jsonpath='{range .subsets[*].addresses[*]}{.targetRef.name}{"\n"}{end}')
+     if [ -n "$out" ] && ! printf '%s\n' "$out" | grep -q '^otel-collector-opentelemetry-collector-'; then echo "$out"; echo OK; break; fi
+     [ "$i" = 15 ] && { echo "FAIL: old pod still behind the Service"; printf '%s\n' "$out"; }
+     sleep 2
+   done
+   ```
+
+   The endpoint list must end up non-empty and contain no `otel-collector-opentelemetry-collector-` pod. If it does not within that time, stop. Run `go run ./cmd/sandtrap platform status` again; `backend.otel_collector` must still be healthy.
 
 `sandtrap-ops bootstrap` also removes objects that Argo CD reports as needing pruning for the observability applications. It now defers that removal until every other resource of the application is Synced and Healthy, which for the collector means the new Deployment has rolled out. That check does not look at the controller, so on an existing install do step 1 (and prove it) before you run bootstrap, or the controller probe fails after the old Service is pruned.
 
@@ -252,7 +266,7 @@ curl -s http://127.0.0.1:3100/loki/api/v1/labels
 
 Once a sandbox log has arrived in the queried window, the labels endpoint should list `telemetry_origin`, `sandbox_id` and `service_name`. The first two come from the OTLP resource attributes `telemetry.origin` and `sandbox.id`. `infra/values/loki.yaml` keeps them as stream labels (`limits_config.otlp_config`), so a stream selector such as `{telemetry_origin="sandbox", sandbox_id="<namespace>"}` matches. Loki turns dots in attribute names into underscores.
 
-The value of `sandbox_id` is the sandbox's Kubernetes namespace, because the collector sets `sandbox.id` from `k8s.namespace.name`. It equals the logical sandbox ID only when the sandbox was created without `--namespace`. The controller reads the namespace from the stored sandbox record when it builds the selector for logs, traces and metrics, so use the namespace in manual selectors.
+The value of `sandbox_id` is the sandbox's Kubernetes namespace, because the collector sets `sandbox.id` from `k8s.namespace.name`. It equals the logical sandbox ID when `--namespace` is omitted or is set to the same value as the sandbox ID, and differs otherwise. The controller reads the namespace from the stored sandbox record when it builds the selector for logs, traces and metrics, so use the namespace in manual selectors.
 
 An empty labels list proves nothing on its own: a correctly configured fresh Loki lists no names until a matching log arrives. Only treat missing `telemetry_origin` or `sandbox_id` as a stale config when a sandbox log is known to have been sent inside the queried time range (pass `start` and `end`) and the labels are still absent. To check whether the setting is applied, read the rendered or running Loki config rather than the labels endpoint: look for `limits_config.otlp_config` with `index_label` for `telemetry.origin` and `sandbox.id` in the `loki` ConfigMap (or the config file mounted in the running Loki pod), and confirm the pod started after that config last changed.
 
@@ -586,7 +600,7 @@ Sender contract, what the gateway enforces and what a sender has to do. The gate
 **Forwarder settings (SB-169). This is input to SB-169, not verified here.** No collector setting was run against this gateway in this pull request. SB-169 must prove the settings below with a test against this gateway's config (the docker test in `internal/loggateway` is the place to start) before any sender is onboarded: byte-aware batching, aggregate request pacing, and handling of a record that is too large by itself. The facts below come from the OpenTelemetry Collector sources and READMEs at tag v0.158.0 (`processor/batchprocessor/README.md`, `exporter/exporterhelper/README.md`, `exporter/otlphttpexporter/otlp.go`, `config/confighttp/server.go` and its README).
 
 - The `batch` processor does not bound bytes or pace requests. `send_batch_size` and `send_batch_max_size` count spans, metric data points or log records, not bytes, so two 140 KiB records already pass 256 KiB in a two-record batch. `send_batch_size` is a trigger that flushes before `timeout`, so `timeout: 10s` is a latency limit and not a pacing interval. Do not use the batch processor to meet this contract.
-- Byte-based sizing exists in the exporter's `sending_queue`. With `sizer: bytes` and a `batch` block, `batch.min_size`, `batch.max_size` and `batch.flush_timeout` are in bytes of serialized data, and `max_size` splits larger data. A starting point to test, not a recommendation proven here:
+- Byte-based sizing exists in the exporter's `sending_queue`. With `sizer: bytes` and a `batch` block, `batch.min_size` and `batch.max_size` are in bytes of serialized data, and `max_size` splits larger data. `batch.flush_timeout` is not a size. It is a duration and needs a unit, for example `10s`; a bare number is not a valid duration. A starting point to test, not a recommendation proven here:
 
   ```yaml
   exporters:
@@ -598,12 +612,12 @@ Sender contract, what the gateway enforces and what a sender has to do. The gate
         sizer: bytes
         queue_size: 8388608      # bytes held while the gateway refuses, a bound on memory
         num_consumers: 1
-        block_on_overflow: false
+        block_on_overflow: false # full queue rejects incoming data instead of blocking the pipeline
         batch:
           sizer: bytes
           min_size: 131072
           max_size: 204800       # 200 KiB, under the 256 KiB cap
-          flush_timeout: 10s
+          flush_timeout: 10s     # a duration with a unit, not bytes
       retry_on_failure:
         enabled: true
         initial_interval: 5s
@@ -613,7 +627,7 @@ Sender contract, what the gateway enforces and what a sender has to do. The gate
 
 - What these settings do and do not guarantee. `max_size` bounds the serialized (uncompressed protobuf) request, which is what the receiver checks, so 200 KiB leaves about 56 KiB of margin for the encoding overhead the sizer may not count. `flush_timeout` is a maximum wait: a batch is sent when `min_size` is reached or at `flush_timeout`, whichever comes first, so it can send sooner than 10 s, and when data above `max_size` is split the pieces can go out back to back. Nothing here paces requests across the whole forwarder, so these settings **reduce `429`s and do not prevent them**. `num_consumers: 1` limits concurrent sends but still does not space them. The gateway is what enforces the budget.
 - How each limit counts a gzip body. nginx `client_max_body_size 256k` counts the body as sent, that is, the compressed bytes. The collector receiver's `max_request_body_size: 262144` is handed to the content decompressor in `confighttp` (`server.go`), so it counts the decompressed body. Both caps are 256 KiB and both apply, so the decompressed protobuf is the one that has to stay under 256 KiB. The OTLP/HTTP exporter compresses with `gzip` by default.
-- Responses. The OTLP/HTTP exporter retries `429`, `502`, `503` and `504`, and treats every other status, including `413`, as permanent: that request is dropped and is not split. It honours a `Retry-After` header if the server sends one; this gateway does not send one, so the exporter's own backoff applies (`initial_interval` 5s, `max_interval` 30s, `max_elapsed_time` 300s by default; after that the batch is dropped). A bounded queue (`queue_size`) means a long refusal drops data when it is full, and does not grow memory.
+- Responses. The OTLP/HTTP exporter retries `429`, `502`, `503` and `504`, and treats every other status, including `413`, as permanent: that request is dropped and is not split. It honours a `Retry-After` header if the server sends one; this gateway does not send one, so the exporter's own backoff applies (`initial_interval` 5s, `max_interval` 30s, `max_elapsed_time` 300s by default; after that the batch is dropped). A bounded queue (`queue_size`) means a long refusal drops data when it is full, and does not grow memory. In the example, `block_on_overflow: false` is what makes the full queue reject incoming data: the exporter returns an error for the new data and counts it as an enqueue failure, instead of blocking the receiver. With `true` the queue would block the pipeline instead.
 - A single record whose size alone exceeds the cap cannot be split by `max_size`. The forwarder must truncate or drop such records before export, and count them.
 - What the forwarder should alert on: permanent export errors (a `413` drops that request for good), enqueue failures (the exporterhelper README names `otelcol_exporter_enqueue_failed_*` for data refused by a full queue), batches dropped after `max_elapsed_time`, and a sustained rate of `429` from the gateway (the budget is too small for the sender, or it is not batching). SB-169 must confirm the exact metric names for 0.158.0. Records are lost silently in all of these if nobody looks.
 
