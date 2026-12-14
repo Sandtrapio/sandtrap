@@ -259,15 +259,26 @@ Two things still point at the old name until you act, so the cutover is ordered.
    kubectl -n sandtrap-system get endpoints otel-collector -o jsonpath='{range .subsets[*].addresses[*]}{.targetRef.name}{"\n"}{end}'
    ```
 
-   The old pod can linger while it terminates, so the list can still show it for a short time. Retry for about 30 seconds before you treat it as a failure:
+   The old pod can linger while it terminates, so the list can still show it for a short time. Retry for about 30 seconds. Each attempt checks that kubectl succeeded as well as what it printed, bounds the request, and says which state it saw. The subshell exits non-zero when the budget runs out:
 
    ```bash
-   for i in $(seq 1 15); do
-     out=$(kubectl -n sandtrap-system get endpoints otel-collector -o jsonpath='{range .subsets[*].addresses[*]}{.targetRef.name}{"\n"}{end}')
-     if [ -n "$out" ] && ! printf '%s\n' "$out" | grep -q '^otel-collector-opentelemetry-collector-'; then echo "$out"; echo OK; break; fi
-     [ "$i" = 15 ] && { echo "FAIL: old pod still behind the Service"; printf '%s\n' "$out"; }
-     sleep 2
-   done
+   (
+     old='^otel-collector-opentelemetry-collector-'
+     state=
+     for i in 1 2 3 4 5 6; do
+       if out=$(kubectl --request-timeout=2s -n sandtrap-system get endpoints otel-collector -o jsonpath='{range .subsets[*].addresses[*]}{.targetRef.name}{"\n"}{end}'); then
+         if [ -z "$out" ]; then state="no endpoints"
+         elif printf '%s\n' "$out" | grep -q "$old"; then state="an old pod is still listed"
+         else printf '%s\n' "$out"; echo "OK: only new pods are behind the Service"; exit 0; fi
+       else
+         state="kubectl failed"
+       fi
+       echo "attempt $i of 6: $state" >&2
+       [ "$i" = 6 ] || sleep 3
+     done
+     echo "FAIL: after about 30 s the last state was: $state" >&2
+     exit 1
+   )
    ```
 
    The endpoint list must end up non-empty and contain no `otel-collector-opentelemetry-collector-` pod. If it does not within that time, stop. Run `go run ./cmd/sandtrap platform status` again; `backend.otel_collector` must still be healthy.
