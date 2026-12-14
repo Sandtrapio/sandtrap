@@ -104,7 +104,7 @@ func Publish(ctx context.Context, opts PublishOptions) error {
 	if !opts.SkipBuild {
 		fmt.Fprintf(stdout, "Building %s.\n", image)
 		if err := runner.Run(ctx, opexec.Spec{
-			Name: docker, Args: []string{"build", "-t", image, "."}, Dir: root,
+			Name: docker, Args: []string{"build", "--build-arg", "VERSION=" + tag, "-t", image, "."}, Dir: root,
 			Stdout: stdout, Stderr: stderr, Env: dockerEnv,
 		}); err != nil {
 			return fmt.Errorf("build controller image: %w", err)

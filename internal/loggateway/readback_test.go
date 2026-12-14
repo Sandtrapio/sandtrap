@@ -153,7 +153,7 @@ func TestReadbackFailsWhenAMarkerAlsoAppearsUnderAnotherOrigin(t *testing.T) {
 }
 
 func TestRunbookUsesTheReadbackProgram(t *testing.T) {
-	rb := string(readFile(t, "docs", "Docs", "Maintainer Runbook — Control Plane and Telemetry.md"))
+	rb := string(readFile(t, "docs", "operations", "Maintainer Runbook — Control Plane and Telemetry.md"))
 	if !strings.Contains(rb, "infra/loggateway-readback.jq") {
 		t.Error("the runbook does not use infra/loggateway-readback.jq")
 	}
@@ -172,7 +172,7 @@ func TestRunbookUsesTheReadbackProgram(t *testing.T) {
 // The sender guidance for the SB-169 forwarder must not present the batch
 // processor as bounding bytes or pacing, and must mark itself as unverified here.
 func TestRunbookSenderGuidanceIsMarkedAsInputToSB169(t *testing.T) {
-	rb := string(readFile(t, "docs", "Docs", "Maintainer Runbook — Control Plane and Telemetry.md"))
+	rb := string(readFile(t, "docs", "operations", "Maintainer Runbook — Control Plane and Telemetry.md"))
 	for _, want := range []string{
 		"input to SB-169, not verified here",
 		"reduce `429`s and do not prevent them",

@@ -49,6 +49,10 @@ jobs:
       image-name: ghcr.io/stbulmer/sandtrap-controller
       context: "."
       dockerfile: Dockerfile
+      # The shared workflow tags the image with the full commit SHA, so the
+      # controller reports the tag it was published under.
+      build-args: |
+        VERSION=${{ github.sha }}
       # Pull requests and merges only build. A manual run (workflow_dispatch)
       # also pushes, tagged with the full commit SHA (plus latest on the
       # default branch). It never moves the release tag the chart pins, so

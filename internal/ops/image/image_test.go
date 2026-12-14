@@ -65,7 +65,7 @@ func TestPublishBuildPushBumpAndSync(t *testing.T) {
 		args []string
 	}{
 		{name: "docker", args: []string{"info"}},
-		{name: "docker", args: []string{"build", "-t", image, "."}},
+		{name: "docker", args: []string{"build", "--build-arg", "VERSION=0.2.0", "-t", image, "."}},
 		{name: "docker", args: []string{"image", "inspect", image}},
 		{name: "docker", args: []string{"login", "ghcr.io", "-u", "stbulmer", "--password-stdin"}},
 		{name: "docker", args: []string{"push", image}},
