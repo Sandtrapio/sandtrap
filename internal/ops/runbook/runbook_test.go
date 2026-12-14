@@ -2,6 +2,7 @@
 package runbook
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -66,7 +67,7 @@ exit "$code"
 	}
 	// Only the wait changes: the test must not sleep for real.
 	loop := strings.ReplaceAll(endpointLoop(t), "sleep 3", "sleep 0")
-	cmd := exec.Command(bash, "-c", loop)
+	cmd := exec.CommandContext(context.Background(), bash, "-c", loop)
 	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
 	out, err := cmd.CombinedOutput()
 	code := 0
