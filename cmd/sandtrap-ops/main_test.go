@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	opsbootstrap "github.com/sandtrap/platform/internal/ops/bootstrap"
-	opsimage "github.com/sandtrap/platform/internal/ops/image"
 )
 
 type dispatchState struct {
@@ -76,16 +75,6 @@ func fakeDependencies(state *dispatchState) dependencies {
 			state.options = opts
 			return nil
 		},
-		imageVerify: func(_ context.Context, opts imageVerifyOptions) error {
-			state.command = "image verify"
-			state.options = opts
-			return nil
-		},
-		collectorCheckEndpoints: func(_ context.Context, opts collectorCheckOptions) error {
-			state.command = "collector check-endpoints"
-			state.options = opts
-			return nil
-		},
 		telemetrySmoke: func(_ context.Context, opts telemetrySmokeOptions) error {
 			state.command = "telemetry smoke"
 			state.options = opts
@@ -113,8 +102,6 @@ func TestRunShowsHelp(t *testing.T) {
 				"secrets gen-password",
 				"image import",
 				"image publish",
-				"image verify",
-				"collector check-endpoints",
 				"fixture prepare",
 				"postgres migrate",
 				"postgres verify-privileges",
@@ -196,18 +183,6 @@ func TestRunDispatchesEverySubcommandAndPreservesFlags(t *testing.T) {
 			args:        []string{"postgres", "restore-drill", "--namespace", "other-system", "--timeout", "30m", "--evidence-dir", "/tmp/evidence"},
 			wantCommand: "postgres restore-drill",
 			wantOptions: postgresRestoreOptions{Namespace: "other-system", Timeout: "30m", EvidenceDir: "/tmp/evidence"},
-		},
-		{
-			name:        "image verify",
-			args:        []string{"image", "verify", "--tag", "0.1.1", "--digest", "sha256:" + strings.Repeat("a", 64), "--timeout", "90s"},
-			wantCommand: "image verify",
-			wantOptions: imageVerifyOptions{Repository: opsimage.DefaultRepository, Tag: "0.1.1", Digest: "sha256:" + strings.Repeat("a", 64), Namespace: "sandtrap-system", Timeout: "90s"},
-		},
-		{
-			name:        "collector check-endpoints",
-			args:        []string{"collector", "check-endpoints", "--budget", "45s"},
-			wantCommand: "collector check-endpoints",
-			wantOptions: collectorCheckOptions{Namespace: "sandtrap-system", Budget: "45s"},
 		},
 		{
 			name:        "telemetry smoke flags",
@@ -312,14 +287,6 @@ func TestInvalidArgumentsReturnUsageExitCode(t *testing.T) {
 		{"postgres", "backup", "--namespace", "Bad"},
 		{"postgres", "backup", "--timeout", "0m"},
 		{"postgres", "restore-drill", "--evidence-dir="},
-		{"image", "verify"},
-		{"image", "verify", "--tag", "0.1.1"},
-		{"image", "verify", "--tag", "0.1.1", "--digest", "sha256:abc"},
-		{"image", "verify", "--tag", "0.1.1", "--digest", "sha256:" + strings.Repeat("a", 64), "extra"},
-		{"collector"},
-		{"collector", "unknown"},
-		{"collector", "check-endpoints", "--budget", "soon"},
-		{"collector", "check-endpoints", "extra"},
 		{"telemetry"},
 		{"telemetry", "unknown"},
 		{"telemetry", "smoke", "extra"},
