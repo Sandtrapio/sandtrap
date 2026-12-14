@@ -1,6 +1,6 @@
 # Contributing
 
-How to work on Sandtrap and, in particular, how to see the pages and test results for a change. For agents, `AGENTS.md` applies as well.
+How to work on Sandtrap: branching and PR conventions, what CI runs and requires, and how to see the pages and test results for a change. For agents, `AGENTS.md` applies as well. Product/ops procedures (bring-up, backups, telemetry) stay in the [Maintainer Runbook](docs/operations/Maintainer%20Runbook%20%E2%80%94%20Control%20Plane%20and%20Telemetry.md); this file is everything about getting a change merged.
 
 ## Making a change
 
@@ -8,6 +8,118 @@ How to work on Sandtrap and, in particular, how to see the pages and test result
 * Open a pull request and fill in `.github/PULL_REQUEST_TEMPLATE.md`. The owner merges.
 * Go code: `go build ./... && go vet ./... && go test ./...` before you push.
 * Web code (`web/`): see below.
+
+## Branch and PR conventions
+
+Goals: keep `master` always green and linear enough to bisect, keep parallel PRs cheap to rebase and review, and prefer one concern per PR so agents and humans can serialize merges safely.
+
+| Kind | Pattern | Notes |
+| --- | --- | --- |
+| Cursor agents | `cursor/<short-topic>-xxxx` | One agent task → one branch → one PR |
+| Other agents | `codex/<short-topic>` (or similar) | Same rule: no multi-topic dumps |
+| Human features | `feature/<short-topic>` | Prefer small vertical slices |
+| Chores | `chore/<short-topic>` | Docs, skills, repo hygiene |
+
+* Open as **draft** until CI is green, then mark ready.
+* Prefer **squash merge** into `master` (repo setting once enabled).
+* After merge, delete the head branch (enable "Automatically delete head branches").
+* Do not force-push `master`. Rewrite agent feature branches only when updating against `master`.
+
+### Parallel PR rules
+
+1. **Non-overlapping paths first.** Docs/skills can land beside code PRs when they do not touch the same files.
+2. **After every merge to `master`,** update remaining open PRs (`Update branch` / rebase) before merging the next one.
+3. **Dependent work:** open PR B against PR A's branch (stacked). After A merges, retarget B to `master` and rebase.
+4. **One writer per hot path.** Do not start a second agent on `internal/`, `migrations/`, or `infra/` while another PR already owns those paths unless the second is explicitly stacked or narrowly scoped.
+5. **Conflict ownership.** Whoever merges first owns telling the other PR to rebase; do not merge a stale PR that failed the "up to date with master" check.
+
+### Labels
+
+Create these under **Issues → Labels** (once). Use them on every PR:
+
+| Label | Use |
+| --- | --- |
+| `area:docs` | Docs, README, skills |
+| `area:cli` | `cmd/`, CLI UX |
+| `area:controller` | Controller / lifecycle / Kubernetes glue |
+| `area:infra` | OpenTofu, Helm, deploy manifests |
+| `area:db` | Migrations, roles, Postgres contracts |
+| `area:ci` | Workflows, repo process |
+| `risk:migration` | Schema or privilege changes |
+| `risk:host` | Host bootstrap, K3s, backup/restore |
+| `blocked` | Waiting on another PR, decision, or environment |
+| `ready` | CI green, conflicts resolved, OK to squash-merge |
+
+### Maintainer checklist before merging
+
+1. PR template filled (scope, coordination, tests, risk).
+2. Labels set; `blocked` cleared.
+3. Required checks green (see [Continuous integration](#continuous-integration)).
+4. Branch up to date with `master`.
+5. No unresolved review threads.
+6. Squash-merge; confirm head branch deleted.
+
+### Stale branch cleanup
+
+Merged PR heads should disappear automatically once "delete head branches" is enabled. Periodically:
+
+```bash
+git fetch --prune origin
+git branch -r --merged origin/master
+```
+
+For squash-merged agent branches that linger, delete by name after confirming the PR is merged:
+
+```bash
+git push origin --delete <branch>
+```
+
+### GitHub Settings (manual, owner only)
+
+Agents cannot change repository Settings with the usual integration token. Apply these in the GitHub UI on `stbulmer/sandtrap`.
+
+**Settings → General → Pull Requests**
+
+| Setting | Value |
+| --- | --- |
+| Allow merge commits | Off (optional but preferred) |
+| Allow squash merging | On — default title: PR title |
+| Allow rebase merging | Off (optional but preferred) |
+| Always suggest updating pull request branches | On |
+| Allow auto-merge | On |
+| Automatically delete head branches | On |
+
+**Settings → Branches → Add branch protection rule**, branch name pattern `master`:
+
+* Require a pull request before merging: **On** (required approvals: 0 while solo)
+* Require status checks to pass before merging: **On**, require branches up to date, status checks `unit`, `catalog`, `controller`, `postgres-integration` (open any PR once so the checks appear in the search box, then add them here)
+* Require conversation resolution before merging: **On**
+* Allow force pushes: **Off**; Allow deletions: **Off**
+
+Private Free repositories use **classic branch protection**. Repository **rulesets** need GitHub Pro (or a public repo) — skip rulesets until upgrading.
+
+Optional later: GitHub Pro + rulesets (path-based rules, clearer bypass lists), CODEOWNERS (once a second human reviewer exists), Environments (real deploy workflows needing approval gates), signed commits / linear history.
+
+## Continuous integration
+
+Three workflows run on a pull request:
+
+* **`.github/workflows/pipeline.yml`** — a thin caller into the shared `stbulmer/platform-pipeline` reusable workflows, pinned to `@v1`:
+  * `ci` → lint (`golangci-lint`, on) and build, Go `1.27.x`. `enable-unit-test` stays off here — Sandtrap's own `unit` job below is the authoritative unit-test gate, not this shared one.
+  * `security` → Trivy dependency/secret scan and Checkov IaC scan against `infra/` (`enable-iac: true`, `fail-on-findings: false` until baselines exist); SAST (CodeQL) stays off — Advanced Security is paid on this private repo.
+  * `build-image` → builds the controller image via Buildx; only *pushes* to GHCR on a manual `workflow_dispatch` run (tagged with the commit SHA, plus `latest` on `master`). It never moves the release tag the Helm chart pins, so it runs additively beside the maintainer path, `go run ./cmd/sandtrap-ops image publish` (see the Runbook) — don't delete that path because this job exists.
+* **`.github/workflows/test.yml`** — Sandtrap's own domain jobs, run locally rather than through platform-pipeline because they need things the shared `ci.yml` doesn't have (a Postgres service container, multi-module fixture tests, an ops race/coverage gate):
+
+  | Job | Required? | Covers |
+  | --- | --- | --- |
+  | `unit` | Yes | `go test ./...`; ops race tests and coverage gate (ADR 0003); fixture module tests |
+  | `catalog` | Yes | `internal/catalog` package tests; catalog JSON entries present in both fixtures |
+  | `controller` | Yes | Controller / Kubernetes / CLI domain tests, plus race tests |
+  | `postgres-integration` | Yes | Migration/metadata integration tests against a real `postgres:17` service container |
+  | `log-gateway` | No | Runs the real collector image against the log ingest gateway's committed config (SB-164); not a required check |
+
+  Job names are the check names GitHub shows and what branch protection requires above — renaming one breaks the protection rule until Settings is updated too.
+* **`.github/workflows/web.yml`** — runs only when `web/**` changes; see [Seeing the test results](#seeing-the-test-results) below.
 
 ## Seeing the portal pages
 

@@ -2,7 +2,7 @@
 
 This roadmap supersedes the earlier single-stream implementation plan. It makes the database a prerequisite workstream, builds the platform foundation with Sandtrap-owned OpenTofu/Helm and fixtures, and records the maintainer-owned mock-app image discovery task. InfraBuilder remains a later, consumer-facing scaffolding option—not a dependency for bringing the platform itself up.
 
-**Engineering standard:** first-party maintainer operations are implemented in Go (`cmd/sandtrap-ops`, `internal/ops/...`) with injectable runners and coverage gates. Do not add Bash maintainer logic—see [ADR 0003](adr/0003-migrate-ops-scripts-to-go.md). Repository shim retirement is complete; **host contract verification** of bootstrap and Phase 0–3 gates remains open on each Ubuntu + K3s machine.
+**Engineering standard:** first-party maintainer operations are implemented in Go (`cmd/sandtrap-ops`, `internal/ops/...`) with injectable runners and coverage gates. Do not add Bash maintainer logic—see [ADR 0003](../architecture/adr/0003-migrate-ops-scripts-to-go.md). Repository shim retirement is complete; **host contract verification** of bootstrap and Phase 0–3 gates remains open on each Ubuntu + K3s machine.
 
 ## Progress Snapshot
 
@@ -12,8 +12,8 @@ This roadmap supersedes the earlier single-stream implementation plan. It makes 
 | --- | --- | --- |
 | Maintainer ops in Go (ADR 0003) | Phases 0–6 complete in repo; host contract verification open | `sandtrap-ops` is the only maintainer entrypoint (Bash shims deleted). Still prove bootstrap + checksum/privilege/backup contracts and Phase 2/3 gates on the Ubuntu host — see Ops host contract verification. |
 | Phase 0 — Database Foundation | Complete (operator image import in Go) | Roles, checksum migration, least privilege, scheduled backup, restore drill, and backup-freshness probe are in source. On the Ubuntu host run `go run ./cmd/sandtrap-ops image publish` (or `sandtrap-ops bootstrap`) so live `platform status` exposes `kubernetes.postgresql_backup`. |
-| Phase 1 — Host and Observability Foundation | Acceptance gate passed | K3s services are deployed and the bounded smoke test located correlated logs, metrics, and traces. Observability Helm releases are now declared through ArgoCD Applications ([ADR 0004](adr/0004-gitops-argocd-control-plane.md)). |
-| GitOps — ArgoCD control plane | In repository; host gate open | ArgoCD installs through OpenTofu; bootstrap applies the app-of-apps root; controller image publishes to GHCR ([ADR 0005](adr/0005-controller-image-ghcr.md)). Prove sync health and observability pods on the Ubuntu host. |
+| Phase 1 — Host and Observability Foundation | Acceptance gate passed | K3s services are deployed and the bounded smoke test located correlated logs, metrics, and traces. Observability Helm releases are now declared through ArgoCD Applications ([ADR 0004](../architecture/adr/0004-gitops-argocd-control-plane.md)). |
+| GitOps — ArgoCD control plane | In repository; host gate open | ArgoCD installs through OpenTofu; bootstrap applies the app-of-apps root; controller image publishes to GHCR ([ADR 0005](../architecture/adr/0005-controller-image-ghcr.md)). Prove sync health and observability pods on the Ubuntu host. |
 | Phase 2 — Control Plane and Sandbox Lifecycle | Complete in repository; host gate proof remains | Lifecycle API/CLI, scoped logs/traces/metrics, and five-minute idle expiry are wired. On the Ubuntu host, run `go run ./cmd/sandtrap-ops image publish`, then the gate procedure below. |
 | Phase 3 — Mock Infrastructure Fixtures | In progress; host gate open | Controller admit/provision is in repo for `http_api_fixture` and drafted `dependency_emulator`. On the Ubuntu host prove the first fixture gate; second fixture host validation follows. |
 | Maintainer mock-image discovery | Not started | Can proceed independently, but catalog admission remains gated by Phase 3 checks. |
@@ -180,7 +180,7 @@ Select only images that run without privileged mode, do not require production c
 
 ## Engineering standard — Go maintainer operations
 
-**Status:** Accepted practice ([ADR 0003](adr/0003-migrate-ops-scripts-to-go.md)). Migration Phases 0–6 are landed in the repository (Bash shims retired). **Host contract verification remains open.**
+**Status:** Accepted practice ([ADR 0003](../architecture/adr/0003-migrate-ops-scripts-to-go.md)). Migration Phases 0–6 are landed in the repository (Bash shims retired). **Host contract verification remains open.**
 
 **Why:** Bash maintainer scripts are historically hard to unit-test (heavy shell-outs, host/cluster mutation, inline checksum/templating contracts). Product surfaces were already Go with injectable runners. Ops now matches that model so CI can enforce coverage and race checks on bring-up logic.
 

@@ -46,7 +46,7 @@ deploy/health-gateway`) so the operator removes its proxy node.
 `log-sender-grant.json` is a proposed PATCH in the same style as
 `health-probe-grant.json`. It lets `tag:sandtrap-log-sender` reach
 `tag:sandtrap-log-gateway` on `tcp:9318` and nothing else. It belongs to the log
-ingest gateway of [ADR 0007](../../docs/Docs/adr/0007-central-log-store-and-apps-outside-the-cluster.md).
+ingest gateway of [ADR 0007](../../docs/architecture/adr/0007-central-log-store-and-apps-outside-the-cluster.md).
 Rollout and rollback steps are in section 10 of the Maintainer Runbook.
 
 Apply it with the same checks as above: read the live policy, look for wildcard

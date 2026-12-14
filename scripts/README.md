@@ -1,6 +1,6 @@
 # `scripts/`
 
-First-party maintainer Bash entrypoints were retired in [ADR 0003](../docs/Docs/adr/0003-migrate-ops-scripts-to-go.md) Phase 6.
+First-party maintainer Bash entrypoints were retired in [ADR 0003](../docs/architecture/adr/0003-migrate-ops-scripts-to-go.md) Phase 6.
 
 Use Go only:
 

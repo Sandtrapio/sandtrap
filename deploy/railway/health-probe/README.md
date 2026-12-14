@@ -1,6 +1,6 @@
 # Railway health probe (SB-145 / SB-143)
 
-A dedicated Railway service that runs a Tailscale userspace client. It reaches the private Sandtrap health gateway over the tailnet and nothing else. See [ADR 0006](../../../docs/Docs/adr/0006-private-railway-health-probes.md) and the [operator handoff](../../../docs/operations/sb-145-health-gateway-handoff.md).
+A dedicated Railway service that runs a Tailscale userspace client. It reaches the private Sandtrap health gateway over the tailnet and nothing else. See [ADR 0006](../../../docs/architecture/adr/0006-private-railway-health-probes.md) and the [operator handoff](../../../docs/operations/sb-145-health-gateway-handoff.md).
 
 Merging this directory changes nothing live. A person must create the Railway service.
 

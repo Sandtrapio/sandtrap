@@ -2,7 +2,7 @@
 
 This configuration targets only the dedicated Ubuntu 24.04 host described in ADR 0001. It relies on K3s local-path persistent volumes beneath `/var/lib/rancher/k3s/storage`; ensure that directory is covered by the existing host backup system.
 
-The chart versions are pinned. OpenTofu manages the platform namespace, CloudNativePG operator, PostgreSQL cluster, and ArgoCD install. Long-lived control-plane Helm releases (Loki, Tempo, Prometheus, OpenTelemetry Collector, controller) are reconciled by ArgoCD per [ADR 0004](../Docs/adr/0004-gitops-argocd-control-plane.md). Upgrade pinned versions through a reviewed change and test on a disposable host first.
+The chart versions are pinned. OpenTofu manages the platform namespace, CloudNativePG operator, PostgreSQL cluster, and ArgoCD install. Long-lived control-plane Helm releases (Loki, Tempo, Prometheus, OpenTelemetry Collector, controller) are reconciled by ArgoCD per [ADR 0004](../docs/architecture/adr/0004-gitops-argocd-control-plane.md). Upgrade pinned versions through a reviewed change and test on a disposable host first.
 
 ## One-time installation
 

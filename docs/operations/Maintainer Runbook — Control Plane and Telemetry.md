@@ -1,6 +1,6 @@
 # Maintainer Runbook — Control Plane and Telemetry
 
-This runbook operates the initial, single-node Sandbox Platform described in [ADR 0001](adr/0001-single-node-infrastructure-and-telemetry.md). [ADR 0002](adr/0002-postgresql-delivery-access-migrations-and-recovery.md) is Accepted for v1 single-node delivery. Phased status and remaining gates live in the [Implementation Roadmap](Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md). Install host prerequisites first using [Ubuntu Host Toolchain Installation Guide](Ubuntu%20Host%20Toolchain%20Installation%20Guide.md).
+This runbook operates the initial, single-node Sandbox Platform described in [ADR 0001](../architecture/adr/0001-single-node-infrastructure-and-telemetry.md). [ADR 0002](../architecture/adr/0002-postgresql-delivery-access-migrations-and-recovery.md) is Accepted for v1 single-node delivery. Phased status and remaining gates live in the [Implementation Roadmap](../product/Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md). Install host prerequisites first using [Ubuntu Host Toolchain Installation Guide](Ubuntu%20Host%20Toolchain%20Installation%20Guide.md).
 
 > The controller and `sandtrap` CLI expose maintainer-only create, inspect, list, destroy, and ownership-scoped telemetry queries for logs, traces, and metrics. The controller also runs idle expiry every five minutes (claim → delete namespace → retain `torn_down` metadata). Catalog provisioning of fixtures remains Phase 3 work gated by the Phase 2 host gate. Direct Tempo/Prometheus port-forwards below are for deep debugging only.
 
@@ -10,19 +10,9 @@ This runbook operates the initial, single-node Sandbox Platform described in [AD
 
 The host must have at least 4 vCPU, 16 GiB RAM, and 250 GiB available for K3s local-path storage below `/var/lib/rancher/k3s/storage`. Ensure the machine's existing backup system covers `/var/lib/rancher/k3s` before installing the platform.
 
-Copy this repository to the host, then run:
+Copy this repository to the host, install OpenTofu, Helm, Docker or Podman, and PostgreSQL client tools, then run `sandtrap-ops bootstrap` as described in [README § Bring up the platform](../../README.md#bring-up-the-platform). Use `go run ./cmd/sandtrap-ops …` only ([ADR 0003](../architecture/adr/0003-migrate-ops-scripts-to-go.md)); first-party `scripts/*.sh` shims were removed in Phase 6. Host contract verification (bootstrap and Phase 0–3 gates) is still required on this machine.
 
-```bash
-cd /path/to/sandtrap
-sudo go run ./cmd/sandtrap-ops host preflight
-sudo go run ./cmd/sandtrap-ops host install-k3s
-```
-
-Run the commands as a non-root Ubuntu user with `sudo`, or as root. Bootstrap supports both modes; a minimal Ubuntu image that has neither root access nor `sudo` cannot install K3s. Use `go run ./cmd/sandtrap-ops …` only ([ADR 0003](adr/0003-migrate-ops-scripts-to-go.md)); first-party `scripts/*.sh` shims were removed in Phase 6. Host contract verification (bootstrap and Phase 0–3 gates) is still required on this machine.
-
-Install OpenTofu, Helm, Docker or Podman, and PostgreSQL client tools on the host. Add platform maintainers to the `k3s` group, then start a new shell so they can read `/etc/rancher/k3s/k3s.yaml`.
-
-Verify the cluster:
+Verify the cluster once K3s is installed:
 
 ```bash
 kubectl get nodes
@@ -33,61 +23,23 @@ The default K3s `local-path` storage class is the v1 persistence mechanism. Do n
 
 ## 2. Create required secrets and apply the infrastructure
 
-
-
-### Automated bootstrap
-
-After OpenTofu, Helm, Docker, and K3s host access are available, run bootstrap from the repository root. It performs namespace/operator staging, secret creation, OpenTofu apply (PostgreSQL and ArgoCD), role hardening, GHCR image publish, checksum migration, controller privilege verification, an initial scheduled-backup proof, and ArgoCD app-of-apps sync in that order.
-
-Set `GITHUB_TOKEN` or `GHCR_TOKEN` on the host before bootstrap so the controller image can be pushed and pulled from GHCR.
+Run bootstrap from the repository root with [GHCR credentials](Manual%20Bring-Up%20Guide.md#2-ghcr-credentials) (`GITHUB_TOKEN` or `GHCR_TOKEN`) available on the host:
 
 ```bash
 go run ./cmd/sandtrap-ops bootstrap --backup-confirmed
 ```
 
-Bootstrap requires a host backup covering `/var/lib/rancher/k3s` and refuses to run without `--backup-confirmed`. It prompts before making changes; add `--yes` only for a reviewed, non-interactive run. Use `--skip-controller` when preparing only the database and observability foundation. It creates independent `sandtrap-postgresql-migrator`, `sandtrap-postgresql-controller`, and `sandtrap-postgresql-backup` basic-auth Secrets directly in Kubernetes, then reuses them on later runs. No database password is accepted through an argument, environment variable, OpenTofu variable, plan, or state.
+It performs namespace/operator staging, secret creation, OpenTofu apply (PostgreSQL and ArgoCD), role hardening, GHCR image publish, checksum migration, controller privilege verification, an initial scheduled-backup proof, and ArgoCD app-of-apps sync in that order. It requires a host backup covering `/var/lib/rancher/k3s` and refuses to run without `--backup-confirmed`. It prompts before making changes; add `--yes` only for a reviewed, non-interactive run. Use `--skip-controller` when preparing only the database and observability foundation. It creates independent `sandtrap-postgresql-migrator`, `sandtrap-postgresql-controller`, and `sandtrap-postgresql-backup` basic-auth Secrets directly in Kubernetes, then reuses them on later runs. No database password is accepted through an argument, environment variable, OpenTofu variable, plan, or state.
 
 CloudNativePG reconciles the corresponding login roles. The migrator owns the database and application objects, the controller receives DML only, and the backup identity receives read-only access. The operator-generated `sandtrap-postgresql-superuser` Secret is used during bootstrap only to transfer ownership from a legacy controller-owned database and is never injected into a workload.
 
-### Manual equivalent
-
-For a manual deployment, first apply only the namespace and CloudNativePG operator, then create all three role Secrets before applying the cluster. Generate each password without writing it to shell history; each Secret must use type `kubernetes.io/basic-auth`, contain `username` and `password`, and carry `cnpg.io/reload=true`. The automated bootstrap is the reference implementation. Do not commit a credential, generated `*.tfvars`, rendered Secret, or database URL.
-
-```bash
-cd infra
-tofu init
-tofu apply -target=kubernetes_namespace_v1.platform -target=helm_release.cloudnative_pg
-# Create the three role Secrets without exposing password values in arguments.
-# Then review and apply the complete plan as shown below.
-```
-
-Initialize and review OpenTofu from the `infra` directory:
-
-```bash
-cd infra
-tofu init
-tofu fmt -check
-tofu validate
-tofu plan
-tofu apply
-```
-
-Wait for the platform services to become ready:
-
-```bash
-kubectl -n sandtrap-system get pods --watch
-kubectl -n sandtrap-system get pvc
-kubectl -n sandtrap-system get svc
-```
-
-The expected releases are `postgresql`, `loki`, `tempo`, `prometheus`, and `otel-collector`. The collector Service is named `otel-collector`. The name is set explicitly with `fullnameOverride` in `infra/values/otel-collector.yaml`; the chart would otherwise generate `otel-collector-opentelemetry-collector`. If a chart version or generated Service name for another component differs, use `kubectl -n sandtrap-system get svc` as the source of truth rather than guessing endpoint names.
+For the manual OpenTofu/Secret equivalent of this step, and what each stage does under the hood, see the [Manual Bring-Up Guide § 3](Manual%20Bring-Up%20Guide.md#3-what-bootstrap-does-in-order). Expected releases once the cluster is ready: `postgresql`, `loki`, `tempo`, `prometheus`, and `otel-collector`.
 
 ## 3. Initialize platform metadata
 
-The bootstrap applies `deploy/postgres/role-contract.sql` with the emergency identity, builds and imports the local Sandtrap image, and then creates a checksum-addressed migration ConfigMap and bounded Job running as `sandtrap_migrator`. Use the bootstrap rather than an ad-hoc superuser or controller `psql` session:
+Bootstrap applies `deploy/postgres/role-contract.sql` with the emergency identity, builds and imports the local Sandtrap image, and then creates a checksum-addressed migration ConfigMap and bounded Job running as `sandtrap_migrator`. Use bootstrap rather than an ad-hoc superuser or controller `psql` session:
 
 ```bash
-cd /path/to/sandtrap
 go run ./cmd/sandtrap-ops bootstrap --backup-confirmed --skip-controller
 ```
 
@@ -100,62 +52,22 @@ kubectl -n sandtrap-system get secret \
   sandtrap-postgresql-backup sandtrap-postgresql-superuser
 ```
 
-Migrations are append-only and run as the migrator. Filenames must match `NNNN_lowercase_name.sql`; files must not contain `BEGIN`, `COMMIT`, or `ROLLBACK` because the runner owns the transaction containing both DDL and its ledger insertion. `deploy/postgres/role-contract.sql` is a separate idempotent, privileged ownership cutover and must not be included in the ordinary migration runner. Before adding a future migration, take a host backup and test it on a disposable copy of the host or database volume. Do not use the controller or backup credential for DDL.
+Migrations are append-only and run as the migrator. Filenames must match `NNNN_lowercase_name.sql`; files must not contain `BEGIN`, `COMMIT`, or `ROLLBACK` because the runner owns the transaction containing both DDL and its ledger insertion. `deploy/postgres/role-contract.sql` is a separate idempotent, privileged ownership cutover and must not be included in the ordinary migration runner. Before adding a future migration, take a host backup and test it on a disposable copy of the host or database volume. Do not use the controller or backup credential for DDL. Do not edit `schema_migrations` or an applied SQL file — correct a failure with a forward migration instead.
 
-To rerun the current immutable bundle without performing the full bootstrap:
-
-```bash
-runner_id=$(docker image inspect --format '{{.Id}}' sandtrap-controller:0.1.0)
-go run ./cmd/sandtrap-ops postgres migrate --runner-id "$runner_id"
-```
-
-The command exits successfully for an already completed matching Job. It retains and reports an incomplete or failed Job instead of replacing its evidence. Inspect failures with the printed `kubectl describe` and `kubectl logs` commands; correct them with a forward migration, producing a new checksum-addressed Job. Do not edit `schema_migrations` or an applied SQL file.
-After migrations, verify the deployed controller credential itself:
-
-```bash
-go run ./cmd/sandtrap-ops postgres verify-privileges
-```
-
-The command creates a fresh, non-mutating Job on every invocation. It exits
-nonzero if controller DML is missing or if database/schema creation, role
-administration, object ownership, migration-ledger writes, or dangerous table
-privileges are present. Bootstrap stops before controller rollout on failure.
-
-Apply the daily backup schedule and prove one artifact:
-
-```bash
-go run ./cmd/sandtrap-ops postgres backup
-```
-
-The 5 GiB `sandtrap-postgresql-backups` PVC is separate from the live database
-PVC. The daily CronJob retains seven days of custom-format dumps and SHA-256
-sidecars. The command exits only after both `pg_dump` and `pg_restore --list`
-succeed and prints no row data or credentials.
-
+Rerunning migrations, privilege verification, and backup without the full bootstrap are each one `sandtrap-ops postgres …` command — see [Manual Bring-Up Guide § 4](Manual%20Bring-Up%20Guide.md#4-phase-zero-database-verification-steps-56-run-directly).
 
 ## 4. Build and start the control-plane shell
 
 The controller image is published to GHCR and deployed through ArgoCD. After a controller or status-probe change:
 
 ```bash
-cd /path/to/sandtrap
 export GITHUB_TOKEN=...   # or GHCR_TOKEN
 go run ./cmd/sandtrap-ops image publish
 ```
 
-`image publish` builds `ghcr.io/stbulmer/sandtrap-controller:<tag>`, pushes to GHCR, updates `deploy/charts/sandtrap-controller/values.yaml`, and refreshes the ArgoCD Application. Commit and push the values change so git remains authoritative.
+`image publish` builds `ghcr.io/stbulmer/sandtrap-controller:<tag>`, pushes to GHCR, updates `deploy/charts/sandtrap-controller/values.yaml`, and refreshes the ArgoCD Application. Commit and push the values change so git remains authoritative. For ArgoCD dashboard access and the full `platform status` failure-response table, see [Manual Bring-Up Guide § 5](Manual%20Bring-Up%20Guide.md#5-publish-the-controller-image-to-ghcr-step-5-run-directly).
 
-### ArgoCD dashboard
-
-```bash
-# UI: http://<host-ip>:30080
-kubectl -n argocd get applications
-kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo
-```
-
-Bootstrap applies `deploy/argocd/root-application.yaml`, which syncs observability Helm releases, the controller chart, and the PostgreSQL backup CronJob. Use `--skip-argocd-apps` for database-only preparation.
-
-Check its liveness and dependency-aware platform status:
+Check liveness and dependency-aware platform status:
 
 ```bash
 kubectl -n sandtrap-system port-forward deployment/sandtrap-controller 8080:8080
@@ -167,14 +79,6 @@ go run ./cmd/sandtrap platform status --output json
 `/healthz` proves only that the controller process is alive. `platform status` checks the Kubernetes API, PostgreSQL connection and required migration, platform workloads, and observability backend endpoints. It exits nonzero when the platform is degraded or unhealthy. The detailed API is available at `/api/v1/platform/status`, `/readyz` returns `503` only for critical control-plane or database failures, and `/metrics` exposes the same state to Prometheus.
 
 The default controller URL is `http://127.0.0.1:8080`. Override it with `--controller-url` or `SANDTRAP_CONTROLLER_URL`. Keep the controller Service cluster-local and use a maintainer port-forward; do not expose these diagnostic endpoints publicly.
-
-### Status failure response
-
-- `postgres.connection`: verify the controller database Secret, PostgreSQL pod readiness, Service DNS, and controller-role credentials. Status output never includes the database URL or credentials.
-- `postgres.schema`: inspect `schema_migrations` and apply the checked-in migration through the documented migration procedure. Do not edit migration history by hand.
-- `kubernetes.api`: verify the controller service account token and RBAC. A permission failure is distinct from an unavailable API.
-- `kubernetes.*`: inspect pods for the named Helm release with `kubectl -n sandtrap-system get pods -l app.kubernetes.io/instance=<release>` and review events/PVC state.
-- `backend.*`: inspect the corresponding Service and pod logs. These failures degrade status but leave the controller ready so diagnostics remain reachable.
 
 Prometheus scrapes `/metrics` and evaluates the `sandtrap-platform` rules. Alertmanager is intentionally disabled, so inspect active alerts through the maintainer-only Prometheus UI/API until external routing is introduced.
 
@@ -327,7 +231,7 @@ The ServiceAccount `sandtrap-otel-collector` has a fixed name and is reused. Do 
 
 ## 6. Maintainer-only telemetry access
 
-Direct backend access remains temporary and restricted to host/platform maintainers for deep debugging. Do not expose these Services publicly through an ingress or NodePort, and do not hand out shared credentials for them. A narrow gateway published privately to the tailnet is allowed where an ADR defines it: the health gateway in [ADR 0006](adr/0006-private-railway-health-probes.md) and the push-only log ingest gateway in [ADR 0007](adr/0007-central-log-store-and-apps-outside-the-cluster.md). Owner-scoped log, trace, and metric queries should go through `sandtrap telemetry query`, which enforces PostgreSQL ownership checks and adds the sandbox filter before calling Loki, Tempo, or Prometheus.
+Direct backend access remains temporary and restricted to host/platform maintainers for deep debugging. Do not expose these Services publicly through an ingress or NodePort, and do not hand out shared credentials for them. A narrow gateway published privately to the tailnet is allowed where an ADR defines it: the health gateway in [ADR 0006](../architecture/adr/0006-private-railway-health-probes.md) and the push-only log ingest gateway in [ADR 0007](../architecture/adr/0007-central-log-store-and-apps-outside-the-cluster.md). Owner-scoped log, trace, and metric queries should go through `sandtrap telemetry query`, which enforces PostgreSQL ownership checks and adds the sandbox filter before calling Loki, Tempo, or Prometheus.
 
 First find the installed service names and ports:
 
@@ -435,7 +339,7 @@ CronJob-created Jobs carry that label, then roll the controller with
 
 ## 8. What must be completed before platform use
 
-Aligned with the [Implementation Roadmap](Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md). Phase 0–2 are complete in repository form. On each host: run `go run ./cmd/sandtrap-ops image publish` (or full bootstrap) so live `platform status` includes backup freshness and the expiry scheduler, then prove the Phase 2 gate before delegating sandbox access beyond a platform maintainer:
+Aligned with the [Implementation Roadmap](../product/Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md). Phase 0–2 are complete in repository form. On each host: run `go run ./cmd/sandtrap-ops image publish` (or full bootstrap) so live `platform status` includes backup freshness and the expiry scheduler, then prove the Phase 2 gate before delegating sandbox access beyond a platform maintainer:
 
 1. Pass the Phase 2 gate procedure (two owners, cross-owner telemetry denied, idle expiry retains `torn_down` metadata) documented in the Implementation Roadmap.
 2. Complete the Phase 3 fixture host gate (section 9) for `http_api_fixture`.
@@ -445,38 +349,11 @@ Until the Phase 2 host gate passes, this remains a maintainer-operated foundatio
 
 ## 9. Phase 3 fixture host gate (`http_api_fixture`)
 
-Requires the dedicated Ubuntu host with Docker and K3s (not a nested Cloud Agent VM).
-
-```bash
-go run ./cmd/sandtrap-ops image publish
-go run ./cmd/sandtrap-ops fixture prepare
-kubectl -n sandtrap-system port-forward deployment/sandtrap-controller 8080:8080
-go run ./cmd/sandtrap sandbox create --id sbx-fixture-gate --idempotency-key create-fixture-gate-1
-go run ./cmd/sandtrap resource create --sandbox sbx-fixture-gate --kind http_api_fixture --idempotency-key resource-fixture-gate-1
-go run ./cmd/sandtrap telemetry query --sandbox sbx-fixture-gate --signal traces --query 'name="fixture.work"'
-go run ./cmd/sandtrap sandbox destroy --id sbx-fixture-gate --idempotency-key destroy-fixture-gate-1
-```
-
-`fixture prepare` builds and imports `sandtrap/http-api-fixture:0.1.0`, records
-the OCI manifest digest from the docker-save archive (matching what K3s
-containerd indexes), prints
-`export SANDTRAP_CATALOG_DIGEST_http_api_fixture=sha256:…`, and can set that env on
-the controller Deployment. The checked-in `fixtures/http-api/catalog.json` already
-pins that digest so a republished controller admits
-`repository@sha256:…` without a mutable tag. Destroy / idle expiry tears down the namespace-owned
-Deployment and Service with the sandbox.
-
-After this gate passes, the drafted second fixture can be prepared the same way:
-
-```bash
-go run ./cmd/sandtrap-ops fixture prepare --kind dependency_emulator
-go run ./cmd/sandtrap resource create --sandbox sbx-fixture-gate --kind dependency_emulator --idempotency-key resource-dep-gate-1
-go run ./cmd/sandtrap telemetry query --sandbox sbx-fixture-gate --signal traces --query 'name="fixture.dependency.call"'
-```
+Requires the dedicated Ubuntu host with Docker and K3s (not a nested Cloud Agent VM). Full command sequence and what each step does: [Manual Bring-Up Guide § 6](Manual%20Bring-Up%20Guide.md#6-phase-3-fixture-host-gate).
 
 ## 10. Log ingest gateway (apps outside the cluster)
 
-[ADR 0007](adr/0007-central-log-store-and-apps-outside-the-cluster.md) decides this. Apps outside the cluster push OTLP logs to a gateway on the tailnet. Sandbox workloads keep using the shared collector.
+[ADR 0007](../architecture/adr/0007-central-log-store-and-apps-outside-the-cluster.md) decides this. Apps outside the cluster push OTLP logs to a gateway on the tailnet. Sandbox workloads keep using the shared collector.
 
 ### What it is
 

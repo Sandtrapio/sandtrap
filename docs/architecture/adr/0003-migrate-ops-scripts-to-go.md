@@ -2,7 +2,7 @@
 
 - Status: Accepted (Phases 0–6 complete in repository; host contract verification still open)
 - Date: 2026-08-23
-- Related: [Implementation Roadmap](../Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md) engineering standard
+- Related: [Implementation Roadmap](../../product/Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md) engineering standard
 
 ## Context
 
@@ -219,4 +219,4 @@ Phase 6 retires shims only. Until the following are proven on a dedicated Ubuntu
 | Phase 2 lifecycle gate | Two-owner isolation + idle expiry per Implementation Roadmap |
 | Phase 3 fixture gates | `fixture prepare` → provision → telemetry → teardown for `http_api_fixture`, then `dependency_emulator` |
 
-Unit tests and CI coverage are necessary but not sufficient for these contracts. Canonical tracking lives in the [Implementation Roadmap](../Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md#still-required-on-the-ubuntu--k3s-host).
+Unit tests and CI coverage are necessary but not sufficient for these contracts. Canonical tracking lives in the [Implementation Roadmap](../../product/Sandbox%20Platform%20%E2%80%94%20Implementation%20Roadmap.md#still-required-on-the-ubuntu--k3s-host).

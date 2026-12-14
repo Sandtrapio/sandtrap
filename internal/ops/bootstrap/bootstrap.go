@@ -427,7 +427,7 @@ func (w *workflow) run(ctx context.Context) error {
 	fmt.Fprintf(w.stdout, "Check services: kubectl -n %s get pods,pvc,svc\n", namespace)
 	fmt.Fprintf(w.stdout, "Inspect platform status: kubectl -n %s port-forward deployment/sandtrap-controller 8080:8080\n", namespace)
 	fmt.Fprintln(w.stdout, "Then run: go run ./cmd/sandtrap platform status")
-	fmt.Fprintln(w.stdout, "Read telemetry access: docs/Docs/Maintainer Runbook — Control Plane and Telemetry.md")
+	fmt.Fprintln(w.stdout, "Read telemetry access: docs/operations/Maintainer Runbook — Control Plane and Telemetry.md")
 	return nil
 }
 
@@ -488,7 +488,7 @@ func parseOSRelease(content string) map[string]string {
 func (w *workflow) requireCommand(name string) error {
 	if err := opexec.RequireCommand(w.runner, name); err != nil {
 		fmt.Fprintf(w.stderr, "Required command is missing: %s\n", name)
-		fmt.Fprintln(w.stderr, "Install Ubuntu host tools: docs/Docs/Ubuntu Host Toolchain Installation Guide.md")
+		fmt.Fprintln(w.stderr, "Install Ubuntu host tools: docs/operations/Ubuntu Host Toolchain Installation Guide.md")
 		return err
 	}
 	return nil
