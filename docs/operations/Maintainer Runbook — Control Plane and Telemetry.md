@@ -189,16 +189,49 @@ Two things still point at the old name until you act, so the cutover is ordered.
    kubectl -n sandtrap-system rollout status deployment/sandtrap-controller
    ```
 
-   Gate, with what you must see:
+   Gate. It must show that the running pods use the pushed image. An image that is only cached on the node proves nothing about the pods. **None of the commands below were run on a cluster when this was written.** Run them on the K3s node, where `crictl` can reach containerd; they need `jq`. Each check has its own stop condition. Stop at the first one that fails.
+
+   a. The Deployment and every running controller pod reference the expected tag:
 
    ```bash
    kubectl -n sandtrap-system get deployment sandtrap-controller -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'
-   kubectl -n sandtrap-system get pods -l app.kubernetes.io/name=sandtrap-controller -o jsonpath='{.items[*].status.containerStatuses[0].imageID}{"\n"}'
-   docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/stbulmer/sandtrap-controller:0.1.1
-   sudo k3s crictl inspecti ghcr.io/stbulmer/sandtrap-controller:0.1.1 | grep -A4 repoDigests
+   kubectl -n sandtrap-system get pods -l app.kubernetes.io/name=sandtrap-controller -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.containers[0].image}{" "}{.status.phase}{"\n"}{end}'
    ```
 
-   The first line must end in `:0.1.1`. The gate passes when the digest that the push reported (the `RepoDigests` line) appears among the node's `repoDigests` for the image (the `crictl` output). Do not require it to equal the pod's `imageID`: the `imageID` can show the platform manifest digest while the push reports the index digest, so the two strings can differ for the same image. The `imageID` of the controller pods should still name the new image, that is, a digest listed by `crictl`. To see the registry's digest from another machine, `docker buildx imagetools inspect ghcr.io/stbulmer/sandtrap-controller:0.1.1` works only after `docker login ghcr.io`, because the package is private. If the Deployment still shows the old tag, Argo CD has not seen the values change. If the pushed digest is not among the node's digests, the node holds older content. Stop in either case. The probe URL can be overridden with `OTEL_COLLECTOR_HEALTH_URL`, but the controller chart has no setting for it and a hand edit of the Deployment is reverted by Argo CD, so the new image is the supported path. The controller does not expose the probe target it uses, so the image digest is the proof of which code runs.
+   Every image field must end in `:0.1.1`. Stop if the Deployment shows the old tag (Argo CD has not seen the values change) or any pod references another tag (a pod of the old ReplicaSet is still running, for example while it terminates; wait for it to go away and run the check again).
+
+   b. Every running controller pod runs the same local image as the tag. The kubelet reports `imageID` from the container runtime's image ID when the runtime returns one, and containerd can return the image's config digest (`sha256:...`) there instead of a repo digest. So `imageID` is either a repo digest reference (`<repository>@sha256:...`) or a bare image ID, and it must not be compared as text with the pushed digest. Resolve it through the runtime instead, which accepts either form, and compare image IDs:
+
+   ```bash
+   (
+     tag_ref=ghcr.io/stbulmer/sandtrap-controller:0.1.1
+     want=$(sudo k3s crictl inspecti -o json "$tag_ref" | jq -r '.status.id')
+     [ -n "$want" ] || { echo "FAIL: tag $tag_ref is not on the node" >&2; exit 1; }
+     bad=0; seen=0
+     while read -r pod image_id; do
+       seen=1
+       got=$(sudo k3s crictl inspecti -o json "${image_id#docker-pullable://}" | jq -r '.status.id')
+       if [ "$got" = "$want" ]; then echo "$pod: same image as $tag_ref ($want)"; else echo "$pod: STALE or unknown (pod imageID $image_id resolves to '${got:-nothing}', tag is $want)" >&2; bad=1; fi
+     done < <(kubectl -n sandtrap-system get pods -l app.kubernetes.io/name=sandtrap-controller --field-selector=status.phase=Running -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.containerStatuses[0].imageID}{"\n"}{end}')
+     [ "$seen" = 1 ] || { echo "FAIL: no running controller pod found" >&2; exit 1; }
+     [ "$bad" = 0 ] || exit 1
+   )
+   ```
+
+   Stop if any pod prints `STALE or unknown`: that pod does not run the tagged image, or its image is no longer on the node. Also stop on `no running controller pod found`, because then nothing was proven.
+
+   c. The digest that the push reported is one of that image's repo digests on the node. The push reports the index digest, and the node can list it in `repoDigests` even when a pod shows the platform manifest digest or the config digest:
+
+   ```bash
+   pushed=$(docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/stbulmer/sandtrap-controller:0.1.1 | sed 's/.*@//')
+   sudo k3s crictl inspecti -o json ghcr.io/stbulmer/sandtrap-controller:0.1.1 | jq -r '.status.repoDigests[]' | grep -F "$pushed" || echo "FAIL: $pushed is not among the node's repoDigests" >&2
+   ```
+
+   Stop if the grep prints nothing: the node holds different content under the tag. To see the registry's digest from another machine, `docker buildx imagetools inspect ghcr.io/stbulmer/sandtrap-controller:0.1.1` works only after `docker login ghcr.io`, because the package is private. Passing a, b and c means the Deployment and the running pods use the tagged image, and that image's repo digests include the pushed digest. It does not prove anything about the image content beyond its digest.
+
+   The sources for the `imageID` behaviour are the kubelet's image ID selection (`pkg/kubelet/kuberuntime/kuberuntime_container.go` in kubernetes/kubernetes) and containerd's container and image status (`internal/cri/server/container_status.go` and `internal/cri/server/images/image_status.go`). If your node's versions differ, compare what `kubectl get pod ... -o jsonpath='{.status.containerStatuses[0].imageID}'` shows with `crictl inspecti` before you rely on the comparison.
+
+   The probe URL can be overridden with `OTEL_COLLECTOR_HEALTH_URL`, but the controller chart has no setting for it and a hand edit of the Deployment is reverted by Argo CD, so the new image is the supported path. The controller does not expose the probe target it uses, so the image digest is the proof of which code runs.
 
 2. **Gate: the new collector is ready.** Sync the `observability-otel-collector` application, then check the new Deployment and its endpoints:
 
