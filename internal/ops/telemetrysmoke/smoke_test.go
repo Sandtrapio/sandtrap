@@ -1171,10 +1171,10 @@ func TestIndependentRolloutErrorIsReportedWithPullVerdict(t *testing.T) {
 	}
 	h.runner.eventsJSON = pullEventsJSON
 	h.runner.podsFn = func(ctx context.Context, n int) (string, error) {
-		switch {
-		case n == 1:
+		switch n {
+		case 1:
 			return podsJSON("Pending", "ErrImagePull", pullMessage), nil
-		case n == 2: // the second poll is in flight when the rollout fails
+		case 2: // the second poll is in flight when the rollout fails
 			close(failRollout)
 			<-ctx.Done()
 			return "", ctx.Err()
