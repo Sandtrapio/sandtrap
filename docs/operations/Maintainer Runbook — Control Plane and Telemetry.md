@@ -65,7 +65,7 @@ export GITHUB_TOKEN=...   # or GHCR_TOKEN
 go run ./cmd/sandtrap-ops image publish
 ```
 
-`image publish` builds `ghcr.io/stbulmer/sandtrap-controller:<tag>`, pushes to GHCR, updates `deploy/charts/sandtrap-controller/values.yaml`, and refreshes the ArgoCD Application. Commit and push the values change so git remains authoritative. The build passes the tag as `--build-arg VERSION=<tag>`, so the controller reports that tag as its version in `platform status`. A plain `docker build` reports `dev`. For ArgoCD dashboard access and the full `platform status` failure-response table, see [Manual Bring-Up Guide § 5](Manual%20Bring-Up%20Guide.md#5-publish-the-controller-image-to-ghcr-step-5-run-directly).
+`image publish` builds `ghcr.io/stbulmer/sandtrap-controller:<tag>`, pushes to GHCR, updates `deploy/charts/sandtrap-controller/values.yaml`, and refreshes the ArgoCD Application. Commit and push the values change so git remains authoritative. The `Controller:` line of `platform status` shows the version embedded when the image was built, not the tag it carries now. `image publish --tag <tag>` builds with `--build-arg VERSION=<tag>`, so it reports `<tag>`. An image built by CI reports the full commit SHA, including when it is pulled as `latest`. A plain `docker build` reports `dev`. `image publish --skip-build` keeps whatever version the existing image was built with. For ArgoCD dashboard access and the full `platform status` failure-response table, see [Manual Bring-Up Guide § 5](Manual%20Bring-Up%20Guide.md#5-publish-the-controller-image-to-ghcr-step-5-run-directly).
 
 Check liveness and dependency-aware platform status:
 
@@ -76,7 +76,7 @@ go run ./cmd/sandtrap platform status
 go run ./cmd/sandtrap platform status --output json
 ```
 
-`/healthz` proves only that the controller process is alive. `platform status` checks the Kubernetes API, PostgreSQL connection and required migration, platform workloads, and observability backend endpoints. It exits nonzero when the platform is degraded or unhealthy. The `Controller:` line shows the controller's version, which is the tag the image was published under. The detailed API is available at `/api/v1/platform/status`, `/readyz` returns `503` only for critical control-plane or database failures, and `/metrics` exposes the same state to Prometheus.
+`/healthz` proves only that the controller process is alive. `platform status` checks the Kubernetes API, PostgreSQL connection and required migration, platform workloads, and observability backend endpoints. It exits nonzero when the platform is degraded or unhealthy. The `Controller:` line shows the version embedded when the image was built (see `image publish` above). The detailed API is available at `/api/v1/platform/status`, `/readyz` returns `503` only for critical control-plane or database failures, and `/metrics` exposes the same state to Prometheus.
 
 The default controller URL is `http://127.0.0.1:8080`. Override it with `--controller-url` or `SANDTRAP_CONTROLLER_URL`. Keep the controller Service cluster-local and use a maintainer port-forward; do not expose these diagnostic endpoints publicly.
 
