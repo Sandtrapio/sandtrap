@@ -985,7 +985,7 @@ func TestImagePullFailureFailsFastWithReasonAndHint(t *testing.T) {
 		"waiting reason=ImagePullBackOff",
 		"restarts=2",
 		"summary: image pull was denied or the image does not exist",
-		"Warning Failed Pod/sandtrap-http-fixture-abc x3",
+		"Warning Failed Pod/pod#1 x3",
 		"rollout status was cancelled by the smoke check",
 		"go run ./cmd/sandtrap-ops fixture prepare",
 	} {
@@ -1244,7 +1244,7 @@ func TestNoAPIStringReachesTheReportUnlessKnown(t *testing.T) {
 		if strings.Contains(out, secret) || strings.Contains(out, "opaque") || strings.Contains(out, "eyJ") {
 			t.Errorf("planted token %q reached the report:\n%s", secret, out)
 		}
-		for _, want := range []string{"<pod>", "<container>", "phase=other", "waiting reason=other", "<object>"} {
+		for _, want := range []string{"pod#1", "<container>", "phase=other", "waiting reason=other", "<object>"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("output lacks %q:\n%s", want, out)
 			}
@@ -1279,7 +1279,7 @@ func TestModernEventSeriesCountAndOrder(t *testing.T) {
 	_ = h.run()
 	out := h.out.String()
 	// The series event was observed last (10:20), although its eventTime is oldest.
-	if !strings.Contains(out, "Warning BackOff Pod/sandtrap-http-fixture-abc x17") {
+	if !strings.Contains(out, "Warning BackOff Pod/pod#1 x17") {
 		t.Errorf("series count or latest-event selection wrong:\n%s", out)
 	}
 	if strings.Contains(out, "Scheduled") {
@@ -1349,5 +1349,53 @@ esac
 	h.opts.Timeout = time.Minute
 	if err := h.run(); err != nil {
 		t.Fatalf("Run() = %v\n%s", err, h.out)
+	}
+}
+
+// A lowercase, DNS-valid value after the permitted prefix is still an
+// API-supplied string, so no part of a name may be printed.
+func TestNamesAreAliasedNotPrinted(t *testing.T) {
+	const suffix = "opaquebearervalue7f3e"
+	h := newHarness(t)
+	h.opts.Timeout = 100 * time.Millisecond
+	h.runner.rolloutBlock = true
+	pod := "sandtrap-http-fixture-" + suffix
+	h.runner.podsJSON = fmt.Sprintf(`{"items":[{"metadata":{"name":%[1]q},"status":{"phase":"Pending","containerStatuses":[{"name":"http-api-%[2]s","state":{"waiting":{"reason":"ErrImagePull"}}}]}}]}`, pod, suffix)
+	h.runner.eventsJSON = fmt.Sprintf(`{"items":[
+{"type":"Warning","reason":"Failed","lastTimestamp":"2026-12-12T10:15:01Z","involvedObject":{"kind":"Pod","name":%[1]q}},
+{"type":"Normal","reason":"SuccessfulCreate","lastTimestamp":"2026-12-12T10:15:02Z","involvedObject":{"kind":"ReplicaSet","name":"sandtrap-http-fixture-%[2]s-rs"}},
+{"type":"Normal","reason":"ScalingReplicaSet","lastTimestamp":"2026-12-12T10:15:03Z","involvedObject":{"kind":"Deployment","name":"sandtrap-http-fixture-%[2]s"}},
+{"type":"Normal","reason":"Created","lastTimestamp":"2026-12-12T10:15:04Z","involvedObject":{"kind":"Service","name":"sandtrap-http-fixture-%[2]s"}}]}`, pod, suffix)
+	_ = h.run()
+	out := h.out.String()
+	if strings.Contains(out, suffix) {
+		t.Errorf("part of an API-supplied name reached the report:\n%s", out)
+	}
+	for _, want := range []string{"pod#1", "replicaset#1", "<container>", "<object>"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// The namespace prints only when it equals the sandbox ID this check generated.
+// A well-formed name that differs is not printed.
+func TestNamespacePrintsOnlyWhenItIsTheGeneratedSandboxID(t *testing.T) {
+	h := newHarness(t)
+	h.opts.Timeout = 100 * time.Millisecond
+	h.ctrl.namespace = "valid-looking-but-other-ns"
+	h.runner.rolloutBlock = true
+	_ = h.run()
+	out := h.out.String()
+	if strings.Contains(out, "valid-looking-but-other-ns") || !strings.Contains(out, "kubectl -n <namespace> describe pods") {
+		t.Errorf("namespace handling wrong:\n%s", out)
+	}
+
+	h = newHarness(t)
+	h.opts.Timeout = 100 * time.Millisecond
+	h.runner.rolloutBlock = true
+	_ = h.run()
+	if !strings.Contains(h.out.String(), "kubectl -n "+wantMarker+" describe pods") {
+		t.Errorf("generated sandbox ID not shown:\n%s", h.out)
 	}
 }

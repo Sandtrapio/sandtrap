@@ -269,7 +269,7 @@ func setup(ctx context.Context, opts Options, sandboxID, marker string) (string,
 	if namespace == "" {
 		namespace = sandboxID
 	}
-	if err := waitRollout(ctx, opts, namespace); err != nil {
+	if err := waitRollout(ctx, opts, namespace, sandboxID); err != nil {
 		return "", err
 	}
 	return namespace, nil

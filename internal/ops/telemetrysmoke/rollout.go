@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -144,7 +143,7 @@ func pullObservations(p *podList) []observation {
 	var seen []observation
 	p.allContainers(func(pod, _ string, c containerStatus) {
 		if c.pullFailure() {
-			seen = append(seen, observation{Pod: podName(pod), Container: containerName(c.Name), Reason: c.State.Waiting.Reason})
+			seen = append(seen, observation{Pod: pod, Container: containerName(c.Name), Reason: c.State.Waiting.Reason})
 		}
 	})
 	return seen
@@ -171,9 +170,6 @@ var (
 	// knownContainers are the container names the fixtures run. See
 	// internal/kubernetes/fixture.go; they are copied, not imported.
 	knownContainers = setOf("http-api")
-
-	dnsSubdomain = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
-	dnsLabel     = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 )
 
 func setOf(values ...string) map[string]bool {
@@ -192,19 +188,8 @@ func oneOf(allowed map[string]bool, v string) string {
 	return "other"
 }
 
-// validName reports whether name is a DNS-1123 subdomain that starts with
-// prefix, so it has the shape of an object the fixture deployment created.
-func validName(name, prefix string) bool {
-	return len(name) <= 253 && strings.HasPrefix(name, prefix) && dnsSubdomain.MatchString(name)
-}
-
-func podName(name string) string {
-	if validName(name, fixtureName+"-") {
-		return name
-	}
-	return "<pod>"
-}
-
+// containerName prints the fixture's container name only when the API value
+// equals the constant this check knows, else a placeholder.
 func containerName(name string) string {
 	if knownContainers[name] {
 		return name
@@ -212,32 +197,44 @@ func containerName(name string) string {
 	return "<container>"
 }
 
-// objectName covers the fixture's Deployment, ReplicaSet and Pods.
-func objectName(kind, name string) string {
+// aliases gives each pod or ReplicaSet a per-report index such as pod#1. No
+// part of an API-supplied name is printed, not even a validated prefix: a
+// string from the API cannot be shown to be a generated identifier, so the
+// report uses its own labels and keeps the raw names in memory only.
+type aliases struct {
+	index map[string]int
+	next  map[string]int
+}
+
+func (a *aliases) label(kind, raw string) string {
+	if a.index == nil {
+		a.index = map[string]int{}
+		a.next = map[string]int{}
+	}
+	key := kind + "/" + raw
+	n, ok := a.index[key]
+	if !ok {
+		a.next[kind]++
+		n = a.next[kind]
+		a.index[key] = n
+	}
+	return fmt.Sprintf("%s#%d", kind, n)
+}
+
+// object labels an Event's involved object. A Deployment or Service is named
+// only when it equals the fixture's own constant name.
+func (a *aliases) object(kind, raw string) string {
 	switch kind {
 	case "Pod":
-		return podName(name)
-	case "Deployment":
-		if name == fixtureName {
-			return name
-		}
+		return a.label("pod", raw)
 	case "ReplicaSet":
-		if validName(name, fixtureName+"-") {
-			return name
-		}
-	case "Service":
-		if name == fixtureName {
-			return name
+		return a.label("replicaset", raw)
+	case "Deployment", "Service":
+		if raw == fixtureName {
+			return raw
 		}
 	}
 	return "<object>"
-}
-
-func namespaceName(ns string) string {
-	if len(ns) <= 63 && dnsLabel.MatchString(ns) {
-		return ns
-	}
-	return "<namespace>"
 }
 
 // classify names the kind of a kubectl failure without printing its text.
@@ -308,7 +305,11 @@ func getJSON(ctx context.Context, opts Options, timeout time.Duration, namespace
 // The decision is deterministic: the result of kubectl rollout status wins
 // whenever it finished before the deadline. After any wake-up the watcher is
 // checked first, and an in-flight pod poll is cancelled when it finishes.
-func waitRollout(ctx context.Context, opts Options, namespace string) error {
+func waitRollout(ctx context.Context, opts Options, namespace, sandboxID string) error {
+	nsLabel := "<namespace>"
+	if namespace == sandboxID {
+		nsLabel = namespace
+	}
 	seconds := int(opts.Timeout.Round(time.Second) / time.Second)
 	if seconds < 1 {
 		seconds = 1
@@ -361,6 +362,7 @@ func waitRollout(ctx context.Context, opts Options, namespace string) error {
 			}
 			class := classify(string(out), watchErr)
 			return failedRollout(ctx, opts, namespace, rolloutFacts{
+				nsLabel:   nsLabel,
 				timeout:   class == "timeout", // kubectl's own --timeout expired
 				pullEarly: consecutive >= pullFailureThreshold,
 				watcher:   "rollout status failed on its own (" + class + ")",
@@ -376,6 +378,7 @@ func waitRollout(ctx context.Context, opts Options, namespace string) error {
 				return nil
 			}
 			return failedRollout(ctx, opts, namespace, rolloutFacts{
+				nsLabel: nsLabel,
 				timeout: true,
 				watcher: "rollout status ended (" + classify(string(out), watchErr) + ")",
 				seen:    trigger,
@@ -428,14 +431,15 @@ func waitRollout(ctx context.Context, opts Options, namespace string) error {
 		if ranOnItsOwn(watchErr) {
 			watcher = "rollout status failed on its own (" + classify(string(out), watchErr) + ")"
 		}
-		return failedRollout(ctx, opts, namespace, rolloutFacts{pullEarly: true, watcher: watcher, seen: trigger})
+		return failedRollout(ctx, opts, namespace, rolloutFacts{nsLabel: nsLabel, pullEarly: true, watcher: watcher, seen: trigger})
 	}
 }
 
 // rolloutFacts is what is known when the wait fails.
 type rolloutFacts struct {
-	timeout   bool // our deadline expired
-	pullEarly bool // we stopped on persistent image pull failures
+	nsLabel   string // printable namespace: the generated sandbox ID, else "<namespace>"
+	timeout   bool   // our deadline expired
+	pullEarly bool   // we stopped on persistent image pull failures
 	watcher   string
 	// seen is the image pull failure observed on the polls before the failure.
 	// It is kept, because the later snapshot can be empty or unavailable.
@@ -443,6 +447,7 @@ type rolloutFacts struct {
 }
 
 func failedRollout(ctx context.Context, opts Options, namespace string, f rolloutFacts) error {
+	// f.nsLabel is the namespace only when it is the sandbox ID this check generated.
 	msg := "fixture deployment did not become ready"
 	switch {
 	case f.pullEarly:
@@ -454,14 +459,15 @@ func failedRollout(ctx context.Context, opts Options, namespace string, f rollou
 	}
 	e := &rolloutError{msg: msg}
 	e.Diagnostics = append(e.Diagnostics, f.watcher)
-	e.Diagnostics = append(e.Diagnostics, fixtureDiagnostics(ctx, opts, namespace, f.seen)...)
+	e.Diagnostics = append(e.Diagnostics, fixtureDiagnostics(ctx, opts, namespace, f.nsLabel, f.seen)...)
 	return e
 }
 
 // fixtureDiagnostics explains why the fixture is not ready, from structured
 // fields only. It never fails the caller: when it cannot gather something it
 // says so.
-func fixtureDiagnostics(ctx context.Context, opts Options, namespace string, seen []observation) []string {
+func fixtureDiagnostics(ctx context.Context, opts Options, namespace, nsLabel string, seen []observation) []string {
+	al := &aliases{}
 	ctx, cancel := context.WithTimeout(ctx, diagnosticsTimeout)
 	defer cancel()
 	var lines []string
@@ -471,7 +477,7 @@ func fixtureDiagnostics(ctx context.Context, opts Options, namespace string, see
 	if len(seen) > 0 {
 		lines = append(lines, "image pull failure observed while waiting (kept from the polls, not from the later snapshot):")
 		for _, o := range seen {
-			lines = append(lines, fmt.Sprintf("  pod %s container %s: waiting reason=%s", o.Pod, o.Container, o.Reason))
+			lines = append(lines, fmt.Sprintf("  %s container %s: waiting reason=%s", al.label("pod", o.Pod), o.Container, o.Reason))
 			reasons[o.Reason] = true
 		}
 	}
@@ -480,13 +486,13 @@ func fixtureDiagnostics(ctx context.Context, opts Options, namespace string, see
 	if err := getJSON(ctx, opts, diagnosticsTimeout, namespace, "pods", &pods); err != nil {
 		lines = append(lines, "later pod snapshot unavailable: "+err.Error())
 	} else if len(pods.Items) == 0 {
-		lines = append(lines, "later pod snapshot: no pods in namespace "+namespaceName(namespace))
+		lines = append(lines, "later pod snapshot: no pods in namespace "+nsLabel)
 	}
 	for _, pod := range pods.Items {
-		lines = append(lines, fmt.Sprintf("pod %s: phase=%s", podName(pod.Metadata.Name), oneOf(knownPhases, pod.Status.Phase)))
+		lines = append(lines, fmt.Sprintf("%s: phase=%s", al.label("pod", pod.Metadata.Name), oneOf(knownPhases, pod.Status.Phase)))
 	}
 	pods.allContainers(func(pod, _ string, c containerStatus) {
-		line := fmt.Sprintf("  pod %s container %s: restarts=%d", podName(pod), containerName(c.Name), c.RestartCount)
+		line := fmt.Sprintf("  %s container %s: restarts=%d", al.label("pod", pod), containerName(c.Name), c.RestartCount)
 		switch {
 		case c.State.Waiting != nil:
 			r := oneOf(knownWaitingReasons, c.State.Waiting.Reason)
@@ -512,14 +518,14 @@ func fixtureDiagnostics(ctx context.Context, opts Options, namespace string, see
 	if err := getJSON(ctx, opts, diagnosticsTimeout, namespace, "events", &events); err != nil {
 		lines = append(lines, "events unavailable: "+err.Error())
 	} else {
-		evLines, evReasons := recentEventLines(&events)
+		evLines, evReasons := recentEventLines(&events, al)
 		lines = append(lines, evLines...)
 		for r := range evReasons {
 			reasons[r] = true
 		}
 	}
 
-	lines = append(lines, summaryLines(reasons, namespace)...)
+	lines = append(lines, summaryLines(reasons, nsLabel)...)
 	if pullFailure {
 		lines = append(lines, "hint: the node cannot pull the fixture image; "+fixturePrepareHint)
 	}
@@ -528,7 +534,7 @@ func fixtureDiagnostics(ctx context.Context, opts Options, namespace string, see
 
 // summaryLines turns recognised reasons into fixed sentences. When none is
 // recognised it points at kubectl instead of guessing.
-func summaryLines(reasons map[string]bool, namespace string) []string {
+func summaryLines(reasons map[string]bool, nsLabel string) []string {
 	var found []string
 	seen := map[string]bool{}
 	var keys []string
@@ -543,14 +549,14 @@ func summaryLines(reasons map[string]bool, namespace string) []string {
 		}
 	}
 	if len(found) == 0 {
-		found = append(found, "summary: cause not recognised; see `kubectl -n "+namespaceName(namespace)+" describe pods`")
+		found = append(found, "summary: cause not recognised; see `kubectl -n "+nsLabel+" describe pods`")
 	}
 	return found
 }
 
 // recentEventLines prints the latest events by structured fields only. The
 // event message is never printed.
-func recentEventLines(events *eventList) ([]string, map[string]bool) {
+func recentEventLines(events *eventList, al *aliases) ([]string, map[string]bool) {
 	items := events.Items
 	reasons := map[string]bool{}
 	// Latest by series last-observed time, then lastTimestamp, then eventTime,
@@ -591,7 +597,7 @@ func recentEventLines(events *eventList) ([]string, map[string]bool) {
 		reason := oneOf(knownEventReasons, e.Reason)
 		kind := oneOf(knownKinds, e.InvolvedObject.Kind)
 		lines = append(lines, fmt.Sprintf("  %s %s %s/%s x%d", oneOf(knownEventTypes, e.Type), reason,
-			kind, objectName(kind, e.InvolvedObject.Name), count))
+			kind, al.object(kind, e.InvolvedObject.Name), count))
 		reasons[reason] = true
 	}
 	return lines, reasons
