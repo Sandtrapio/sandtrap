@@ -119,6 +119,7 @@ Stop at the first failure. Roll back that step.
    ```sh
    git rev-parse --short HEAD    # <SHORT_SHA>
    docker buildx build --push \
+     --build-arg VERSION=sb145-<SHORT_SHA> \
      -t ghcr.io/stbulmer/sandtrap-controller:sb145-<SHORT_SHA> .
    docker buildx imagetools inspect ghcr.io/stbulmer/sandtrap-controller:sb145-<SHORT_SHA>
    ```
