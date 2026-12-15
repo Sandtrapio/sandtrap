@@ -97,7 +97,7 @@ func runEndpoints(f *fake, budget time.Duration) (string, error) {
 // mustFail runs the check against a short budget and requires the state.
 func mustFail(t *testing.T, f *fake, state error) string {
 	t.Helper()
-	out, err := runEndpoints(f, 500*time.Millisecond)
+	out, err := runEndpoints(f, 200*time.Millisecond)
 	if !errors.Is(err, ErrBudgetExhausted) || !errors.Is(err, state) {
 		t.Errorf("err = %v, want budget exhausted and %v\n%s", err, state, out)
 	}
@@ -177,7 +177,7 @@ func TestCollectorEndpointsBudgetBoundsASlowCommand(t *testing.T) {
 	start := time.Now()
 	mustFail(t, f, ErrKubectlFailed)
 	if time.Since(start) > 3*time.Second {
-		t.Errorf("took %s, budget was 500ms", time.Since(start))
+		t.Errorf("took %s, budget was 200ms", time.Since(start))
 	}
 }
 

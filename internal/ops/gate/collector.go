@@ -33,7 +33,8 @@ const (
 type CollectorEndpointsOptions struct {
 	Runner    opexec.Runner
 	Namespace string
-	// Budget bounds the whole check, including every kubectl call. Zero means 30s.
+	// Budget is a wall-clock bound on the whole check, including every kubectl
+	// call and the draining of its pipes. Zero means 30s.
 	Budget time.Duration
 	// Interval is the wait between attempts. Zero means 3s.
 	Interval time.Duration
@@ -84,11 +85,9 @@ type object struct {
 
 // CollectorEndpoints retries until the otel-collector Service has ready
 // endpoints and every one of them is, by UID, a pod of the Deployment
-// otel-collector. The budget is a wall
-// clock for the whole loop, enforced with a context that every kubectl call
-// shares, so a slow call (a credential helper, discovery) cannot outlast it.
-// Failure returns one of ErrKubectlFailed, ErrNoEndpoints, ErrOldPodListed or
-// ErrForeignEndpoint (the last state seen) joined with ErrBudgetExhausted.
+// otel-collector. It returns within the budget, whatever its commands do.
+// Failure returns ErrBudgetExhausted joined with the last state seen:
+// ErrKubectlFailed, ErrNoEndpoints, ErrOldPodListed or ErrForeignEndpoint.
 func CollectorEndpoints(ctx context.Context, o CollectorEndpointsOptions) error {
 	out := o.Stdout
 	if out == nil {
@@ -100,12 +99,12 @@ func CollectorEndpoints(ctx context.Context, o CollectorEndpointsOptions) error 
 	if o.Interval <= 0 {
 		o.Interval = defaultInterval
 	}
-	ctx, cancel := context.WithTimeout(ctx, o.Budget)
+	ctx, cancel, drain := bound(ctx, o.Budget)
 	defer cancel()
 
 	var last error
 	for attempt := 1; ; attempt++ {
-		count, err := checkEndpoints(ctx, o)
+		count, err := checkEndpoints(ctx, o, drain)
 		if err == nil {
 			fmt.Fprintf(out, "PASS: %d ready endpoint(s) behind otel-collector, all pods of the new Deployment\n", count)
 			return nil
@@ -129,9 +128,9 @@ func exhausted(out io.Writer, budget time.Duration, last error) error {
 }
 
 // get runs `kubectl -n <ns> get <args...> -o json` and parses it.
-func get(ctx context.Context, o CollectorEndpointsOptions, into any, args ...string) error {
+func get(ctx context.Context, o CollectorEndpointsOptions, drain time.Duration, into any, args ...string) error {
 	full := append([]string{"-n", o.Namespace, "get"}, args...)
-	data, err := output(ctx, o.Runner, "kubectl", append(full, "-o", "json"))
+	data, err := output(ctx, o.Runner, drain, "kubectl", append(full, "-o", "json"))
 	if err != nil {
 		return fmt.Errorf("%w (get %s: %s)", ErrKubectlFailed, args[0], describe(err))
 	}
@@ -158,7 +157,7 @@ func isName(n string) bool { return len(n) <= 253 && dnsNameRE.MatchString(n) }
 
 // checkTarget follows endpoint -> Pod -> ReplicaSet -> Deployment by UID. A name
 // only says which object to fetch. It is never the comparison.
-func checkTarget(ctx context.Context, o CollectorEndpointsOptions, ref *objectRef, deploymentUID string) error {
+func checkTarget(ctx context.Context, o CollectorEndpointsOptions, drain time.Duration, ref *objectRef, deploymentUID string) error {
 	switch {
 	case ref == nil:
 		return fmt.Errorf("%w: it has no targetRef", ErrForeignEndpoint)
@@ -170,7 +169,7 @@ func checkTarget(ctx context.Context, o CollectorEndpointsOptions, ref *objectRe
 		return fmt.Errorf("%w: its targetRef has no usable name and uid", ErrForeignEndpoint)
 	}
 	var pod object
-	if err := get(ctx, o, &pod, "pod", ref.Name); err != nil {
+	if err := get(ctx, o, drain, &pod, "pod", ref.Name); err != nil {
 		return err
 	}
 	if pod.Metadata.UID != ref.UID {
@@ -181,7 +180,7 @@ func checkTarget(ctx context.Context, o CollectorEndpointsOptions, ref *objectRe
 		return fmt.Errorf("%w: its pod is not controlled by a ReplicaSet", ErrForeignEndpoint)
 	}
 	var rs object
-	if err := get(ctx, o, &rs, "replicaset", rsRef.Name); err != nil {
+	if err := get(ctx, o, drain, &rs, "replicaset", rsRef.Name); err != nil {
 		return err
 	}
 	if rs.Metadata.UID != rsRef.UID {
@@ -196,9 +195,9 @@ func checkTarget(ctx context.Context, o CollectorEndpointsOptions, ref *objectRe
 
 // readyTargets returns the targetRef of every ready address of the Endpoints
 // object and, separately, of every ready endpoint of its EndpointSlices.
-func readyTargets(ctx context.Context, o CollectorEndpointsOptions) (fromEndpoints, fromSlices []*objectRef, err error) {
+func readyTargets(ctx context.Context, o CollectorEndpointsOptions, drain time.Duration) (fromEndpoints, fromSlices []*objectRef, err error) {
 	var ep endpoints
-	if err := get(ctx, o, &ep, "endpoints", "otel-collector"); err != nil {
+	if err := get(ctx, o, drain, &ep, "endpoints", "otel-collector"); err != nil {
 		return nil, nil, err
 	}
 	for _, subset := range ep.Subsets {
@@ -207,7 +206,7 @@ func readyTargets(ctx context.Context, o CollectorEndpointsOptions) (fromEndpoin
 		}
 	}
 	var slices endpointSlices
-	if err := get(ctx, o, &slices, "endpointslices", "-l", "kubernetes.io/service-name=otel-collector"); err != nil {
+	if err := get(ctx, o, drain, &slices, "endpointslices", "-l", "kubernetes.io/service-name=otel-collector"); err != nil {
 		return nil, nil, err
 	}
 	for _, slice := range slices.Items {
@@ -221,8 +220,8 @@ func readyTargets(ctx context.Context, o CollectorEndpointsOptions) (fromEndpoin
 }
 
 // checkEndpoints makes one attempt and returns the number of ready addresses.
-func checkEndpoints(ctx context.Context, o CollectorEndpointsOptions) (int, error) {
-	fromEndpoints, fromSlices, err := readyTargets(ctx, o)
+func checkEndpoints(ctx context.Context, o CollectorEndpointsOptions, drain time.Duration) (int, error) {
+	fromEndpoints, fromSlices, err := readyTargets(ctx, o, drain)
 	if err != nil {
 		return 0, err
 	}
@@ -231,7 +230,7 @@ func checkEndpoints(ctx context.Context, o CollectorEndpointsOptions) (int, erro
 		return 0, ErrNoEndpoints
 	}
 	var deployment object
-	if err := get(ctx, o, &deployment, "deployment", "otel-collector"); err != nil {
+	if err := get(ctx, o, drain, &deployment, "deployment", "otel-collector"); err != nil {
 		return 0, err
 	}
 	if deployment.Metadata.UID == "" {
@@ -240,7 +239,7 @@ func checkEndpoints(ctx context.Context, o CollectorEndpointsOptions) (int, erro
 	// An old pod is the more useful thing to report, wherever it is listed.
 	var first error
 	for _, ref := range append(fromSlices, fromEndpoints...) {
-		err := checkTarget(ctx, o, ref, deployment.Metadata.UID)
+		err := checkTarget(ctx, o, drain, ref, deployment.Metadata.UID)
 		if errors.Is(err, ErrOldPodListed) {
 			return 0, err
 		}

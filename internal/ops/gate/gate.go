@@ -31,11 +31,31 @@ var (
 	tagValueRE   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
 )
 
+// bound splits a wall-clock budget so that the whole gate returns inside it.
+// Commands are killed at the returned context's deadline. drain is how long a
+// command's pipes may then stay open (a credential helper can hold them), and a
+// little is left over for process start-up and reaping.
+func bound(ctx context.Context, budget time.Duration) (run context.Context, cancel context.CancelFunc, drain time.Duration) {
+	drain = min(budget/4, maxDrain)
+	spare := min(budget/10, maxSpare)
+	run, cancel = context.WithTimeout(ctx, budget-drain-spare)
+	return run, cancel, drain
+}
+
+const (
+	maxDrain = 500 * time.Millisecond
+	maxSpare = 200 * time.Millisecond
+)
+
 // output runs a command and returns its stdout only: kubectl and crictl write
-// warnings to stderr beside good JSON. Stderr is discarded, never printed.
-func output(ctx context.Context, r opexec.Runner, name string, args []string) ([]byte, error) {
+// warnings to stderr beside good JSON. Stderr goes to the null device, so
+// nothing from it is held open or printed.
+func output(ctx context.Context, r opexec.Runner, drain time.Duration, name string, args []string) ([]byte, error) {
 	var stdout bytes.Buffer
-	err := r.Run(ctx, opexec.Spec{Name: name, Args: args, Stdout: &stdout})
+	err := r.Run(ctx, opexec.Spec{Name: name, Args: args, Stdout: &stdout, WaitDelay: drain})
+	if err != nil && ctx.Err() != nil {
+		err = fmt.Errorf("%w: %w", ctx.Err(), err)
+	}
 	return stdout.Bytes(), err
 }
 
@@ -64,7 +84,8 @@ type ControllerImageOptions struct {
 	Repository string
 	Tag        string
 	// Digest is the digest `image publish` reported for the push.
-	Digest  string
+	Digest string
+	// Timeout is a wall-clock bound on the whole gate. Zero means 1m.
 	Timeout time.Duration
 	Stdout  io.Writer
 }
@@ -170,7 +191,7 @@ func ControllerImage(ctx context.Context, o ControllerImageOptions) error {
 	if o.Timeout <= 0 {
 		o.Timeout = time.Minute
 	}
-	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
+	ctx, cancel, drain := bound(ctx, o.Timeout)
 	defer cancel()
 	ref := o.Repository + ":" + o.Tag
 
@@ -180,7 +201,7 @@ func ControllerImage(ctx context.Context, o ControllerImageOptions) error {
 	}
 	crictl := func(image string) (id string, digests []string, err error) {
 		cmd, args := opexec.Prefixed(prefix, "k3s", "crictl", "inspecti", "-o", "json", image)
-		data, runErr := output(ctx, o.Runner, cmd, args)
+		data, runErr := output(ctx, o.Runner, drain, cmd, args)
 		if runErr != nil {
 			return "", nil, fmt.Errorf("crictl inspecti %s", describe(runErr))
 		}
@@ -196,7 +217,7 @@ func ControllerImage(ctx context.Context, o ControllerImageOptions) error {
 
 	// a. The Deployment references the tag.
 	var dep deployment
-	if err := getJSON(ctx, o, &dep, "deployment", "sandtrap-controller"); err != nil {
+	if err := getJSON(ctx, o, drain, &dep, "deployment", "sandtrap-controller"); err != nil {
 		fail("deployment: %v", err)
 	} else if !usesImage(dep.Spec.Template.Spec.Containers, ref) {
 		fail("deployment sandtrap-controller does not reference the expected tag %s", o.Tag)
@@ -221,7 +242,7 @@ func ControllerImage(ctx context.Context, o ControllerImageOptions) error {
 
 	// b. Every controller pod uses the tag, and every running one resolves to the tag's image.
 	var pods podItems
-	if err := getJSON(ctx, o, &pods, "pods", "-l", "app.kubernetes.io/name=sandtrap-controller"); err != nil {
+	if err := getJSON(ctx, o, drain, &pods, "pods", "-l", "app.kubernetes.io/name=sandtrap-controller"); err != nil {
 		fail("pods: %v", err)
 	} else {
 		running := 0
@@ -293,10 +314,10 @@ func invalid(out io.Writer, msg string) error {
 
 // getJSON runs `kubectl -n <ns> get <resource...> -o json` and parses it. A
 // non-zero exit or incomplete output is an error, whatever was printed.
-func getJSON(ctx context.Context, o ControllerImageOptions, into any, resource ...string) error {
+func getJSON(ctx context.Context, o ControllerImageOptions, drain time.Duration, into any, resource ...string) error {
 	args := append([]string{"-n", o.Namespace, "get"}, resource...)
 	args = append(args, "-o", "json")
-	data, err := output(ctx, o.Runner, "kubectl", args)
+	data, err := output(ctx, o.Runner, drain, "kubectl", args)
 	if err != nil {
 		return fmt.Errorf("kubectl get %s %s", resource[0], describe(err))
 	}
