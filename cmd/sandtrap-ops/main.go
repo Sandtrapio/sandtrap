@@ -51,13 +51,15 @@ traces back through the controller's scoped queries. It needs kubectl access and
 port-forward. Logs and traces match the marker. Metrics match the sandbox ID.
 
 image verify is the runbook's controller image gate. It proves that the running controller pods use
-the pushed image: the Deployment and every pod reference the tag, each running pod's imageID resolves
-on the node (crictl) to the same image ID as the tag, and the pushed digest is an exact entry among
-the tag's repo digests. It fails closed and prints no free-form command output.
+the pushed image: the Deployment and every pod reference the tag, and each running pod's controller
+container reports a digest or image ID (never a tag) that resolves on the node (crictl) to the tag's
+image, whose repo digests include <repository>@<digest>. --timeout bounds the whole check.
 
-collector check-endpoints retries for --budget (default 30s, a wall clock for the whole check) until
-the otel-collector Service has endpoints and none belongs to the old collector Deployment. Each
-failure state (kubectl failed, no endpoints, old pod listed, budget exhausted) is reported on its own.
+collector check-endpoints retries for --budget (default 30s, a bound on the whole check) until every
+ready address of the otel-collector Endpoints and EndpointSlices is, by UID, a pod of a ReplicaSet of
+the Deployment otel-collector, and each of the two lists at least one.
+
+Both gates fail closed and print no API-supplied names and no command output.
 
 Exit codes: 0 success, 1 operation failure, 2 invalid arguments.`
 

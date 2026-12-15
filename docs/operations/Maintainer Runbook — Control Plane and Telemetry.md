@@ -189,13 +189,26 @@ Two things still point at the old name until you act, so the cutover is ordered.
    kubectl -n sandtrap-system rollout status deployment/sandtrap-controller
    ```
 
-   Gate: prove the running controller pods use the pushed image. An image that is only cached on the node proves nothing about the pods, so do not stop at a matching tag or a cached digest. This check has no tested command yet (tested commands for it are tracked in SB-212), so the runbook does not give a script for it. Before you go on and prune the old collector, all of the following must be true, as seen on the K3s node with `kubectl` and `k3s crictl`:
+   Gate: prove the running controller pods use the pushed image. Run this on the K3s node. It needs `kubectl` access as your user and `k3s crictl`, which it runs through `sudo` when you are not root. Run `sudo -v` first, so that a password prompt does not use up the time limit. Put the digest from the `digest: sha256:...` line that `docker push` printed during `image publish` into `DIGEST`:
 
-   - The Deployment `sandtrap-controller` and every controller pod reference `ghcr.io/stbulmer/sandtrap-controller:0.1.1`. Stop if a pod references another tag, or a pod of the old ReplicaSet is still running or terminating. Wait until it is gone and look again.
-   - At least one controller pod is running, and the `controller` container of every running pod runs the image that the tag `0.1.1` resolves to on the node. Compare the container's own status by name, not another container's. The pod's `imageID` can be a repository digest or a bare image ID (the config digest), and containerd can return either, so resolve the `imageID` through the runtime (`crictl inspecti`) and compare the resolved image ID with the tag's image ID. Do not compare the text of `imageID` with the pushed digest, and do not accept an `imageID` that is only a tag. Stop if an ID is missing, empty or `null`, if it does not resolve, or if it differs from the tag's image ID.
-   - The digest that `docker push` printed during `image publish` (the `digest:` line) is one of that same image's `repoDigests` on the node, as an exact match. Stop if it is not. To see the registry's digest from another machine, `docker buildx imagetools inspect ghcr.io/stbulmer/sandtrap-controller:0.1.1` needs a prior `docker login ghcr.io`, because the package is private.
+   ```bash
+   DIGEST='sha256:PASTE_THE_64_HEX_CHARACTERS'
+   sudo -v
+   go run ./cmd/sandtrap-ops image verify --tag 0.1.1 --digest "$DIGEST"
+   ```
 
-   The kubelet takes `imageID` from the container runtime's image ID when the runtime returns one (see `pkg/kubelet/kuberuntime/kuberuntime_container.go` in kubernetes/kubernetes and `internal/cri/server/container_status.go` and `internal/cri/server/images/image_status.go` in containerd). If a value is missing, or a command exits non-zero, treat the gate as failed. This gate has not been run on a cluster.
+   It exits `0` and ends with a `PASS:` line only when all of these hold. Otherwise it prints a `FAIL:` line for each thing it could not prove and exits non-zero. Then stop: do not go on to the collector gates.
+
+   - The Deployment `sandtrap-controller` and every controller pod reference `ghcr.io/stbulmer/sandtrap-controller:0.1.1` in their `controller` container, and no controller pod is terminating. If an old pod is still going away, wait and run it again.
+   - At least one controller pod is running.
+   - In every running pod, the `controller` container (never a sidecar) is running, and its `imageID` is a repository digest or a bare image ID. A tag is rejected.
+   - That `imageID` resolves on the node (`crictl inspecti`) to the same image as the tag `0.1.1`, and that image's `repoDigests` contains `ghcr.io/stbulmer/sandtrap-controller@<your digest>` exactly.
+
+   The pod's `imageID` does not have to equal the pushed digest. On the K3s node the pod has reported one digest while the pushed digest was another, and the node listed both against the same local image. Do not compare the two texts yourself.
+
+   A command that fails, times out or returns something unreadable is a failure, never a pass. `--timeout` (default `1m`) bounds the whole check. The output labels pods `pod#1`, `pod#2` and so on, in the order `kubectl -n sandtrap-system get pods -l app.kubernetes.io/name=sandtrap-controller` lists them, and prints no pod name or command output. To see the registry's digest from another machine, `docker buildx imagetools inspect ghcr.io/stbulmer/sandtrap-controller:0.1.1` needs a prior `docker login ghcr.io`, because the package is private.
+
+   The kubelet takes `imageID` from the container runtime's image ID when the runtime returns one (see `pkg/kubelet/kuberuntime/kuberuntime_container.go` in kubernetes/kubernetes and `internal/cri/server/container_status.go` and `internal/cri/server/images/image_status.go` in containerd).
 
    The probe URL can be overridden with `OTEL_COLLECTOR_HEALTH_URL`, but the controller chart has no setting for it and a hand edit of the Deployment is reverted by Argo CD, so the new image is the supported path. The controller does not expose the probe target it uses, so the image digest is the proof of which code runs.
 
@@ -224,32 +237,19 @@ Two things still point at the old name until you act, so the cutover is ordered.
    kubectl delete clusterrolebinding,clusterrole otel-collector-opentelemetry-collector
    ```
 
-   Then check that only new endpoints remain behind the Service `otel-collector`. The old pod can linger while it terminates, so look again for up to about 30 seconds before you treat a stale entry as a failure. The default table of `kubectl get endpoints` shows only IP addresses and ports. It cannot tell a missing, an old or an unrelated pod target from a good one, so do not use it as evidence. Read the structured objects instead, and make the comparison yourself. These commands only display data:
+   Then check that only new endpoints remain behind the Service `otel-collector`:
 
    ```bash
-   kubectl -n sandtrap-system get endpoints otel-collector -o yaml
-   kubectl -n sandtrap-system get endpointslices -l kubernetes.io/service-name=otel-collector -o yaml
+   go run ./cmd/sandtrap-ops collector check-endpoints
    ```
 
-   In the core/v1 `Endpoints` object, ready addresses are under `subsets[].addresses[]`. Addresses that are not ready are under `subsets[].notReadyAddresses[]` and do not count. In each `discovery.k8s.io/v1` `EndpointSlice`, the endpoints are under `endpoints[]`, and an endpoint counts as ready unless `conditions.ready` is explicitly `false`: the API treats an unset value as `true`, so an endpoint with no `conditions.ready` (for example `conditions: {}`) is ready and must pass every check below. For every ready address or endpoint, read its `targetRef` (the same `ObjectReference` fields in both objects): note its `kind`, `namespace`, `name` and `uid`. Then show each such pod's own `metadata.uid` and `metadata.ownerReferences`, the same two fields of the ReplicaSet named by the pod's `controller: true` owner reference, and the `metadata.uid` of the Deployment `otel-collector`:
+   The old pod can linger while it terminates, so the command tries again every 3 seconds until it passes or its budget is used up (`--budget`, default `30s`, a bound on the whole check). The default table of `kubectl get endpoints` shows only IP addresses and ports, so it is not evidence. It exits `0` with a `PASS:` line only when one attempt shows all of these:
 
-   ```bash
-   kubectl -n sandtrap-system get pod <pod-name> -o jsonpath='{.metadata.uid}{"\n"}{.metadata.ownerReferences}{"\n"}'
-   kubectl -n sandtrap-system get replicaset <replicaset-name> -o jsonpath='{.metadata.uid}{"\n"}{.metadata.ownerReferences}{"\n"}'
-   kubectl -n sandtrap-system get deployment otel-collector -o jsonpath='{.metadata.uid}{"\n"}'
-   ```
+   - Every `kubectl` call succeeded.
+   - The `Endpoints` object and the `EndpointSlice`s of the Service each have at least one ready address. In an `EndpointSlice`, an endpoint is ready unless `conditions.ready` is explicitly `false`. Addresses that are not ready do not count.
+   - Every ready address has a `targetRef` to a `Pod` in `sandtrap-system`, and the chain holds by UID: the `targetRef` is that pod, the pod's `controller: true` owner is a `ReplicaSet`, and that ReplicaSet's `controller: true` owner is the Deployment `otel-collector`. Names alone are never compared.
 
-   An object can list several owners and only one is its managing controller, so follow only the reference with `controller: true`, and compare UIDs, not names: a name can belong to an object that was deleted and recreated. The chain you verify is: endpoint `targetRef.uid` = the fetched Pod's `metadata.uid`; the Pod's `controller: true` owner `uid` = the ReplicaSet's `metadata.uid`; that ReplicaSet's `controller: true` owner `uid` = the Deployment's `metadata.uid`. A name only tells you which object to fetch. It is never the comparison.
-
-   The check passes only when all of these hold, and you have confirmed each one by reading the output:
-
-   - Every command succeeded. Do not read a result from a command that failed, even if it printed something.
-   - There is at least one ready address or endpoint.
-   - Every ready address or endpoint has a `targetRef` of kind `Pod` in namespace `sandtrap-system`. Stop if one has no `targetRef`, or a `targetRef` of another kind or namespace.
-   - Every one of those `targetRef.uid` values is present and equals the `metadata.uid` printed for the Pod of that `targetRef.name`. Stop if `targetRef.uid` is missing or differs, or if the Pod cannot be fetched: the endpoint may point at an older Pod that had the same name.
-   - Every one of those pods has an `ownerReferences` entry with `controller: true`, of kind `ReplicaSet`, whose `uid` equals the `metadata.uid` of the ReplicaSet you read. That ReplicaSet has an entry with `controller: true`, of kind `Deployment`, whose `uid` equals the `metadata.uid` of the Deployment `otel-collector` in `sandtrap-system`. A name prefix alone is not evidence, and an owner reference without `controller: true` does not count. Stop if a pod or ReplicaSet has no `controller: true` reference, if its managing controller is of another kind (a StatefulSet, say) or is the old `otel-collector-opentelemetry-collector` Deployment, or if any UID differs.
-
-   Stop if it does not pass within about 30 seconds. A tested command for this check is tracked in SB-212; until it exists the commands above only display data and the comparison is yours. They have not been run on a cluster. Then run `go run ./cmd/sandtrap platform status` again; `backend.otel_collector` must still be healthy.
+   On failure it prints `FAIL: budget of 30s exhausted; last state:` with one of `kubectl failed`, `no endpoints`, `an old pod is still listed` or `an address is not a new collector pod`, and it prints no name or command output. Stop there, and read the objects with `kubectl -n sandtrap-system get endpoints,endpointslices,pods -o wide`. Then run `go run ./cmd/sandtrap platform status` again; `backend.otel_collector` must still be healthy.
 
 `sandtrap-ops bootstrap` also removes objects that Argo CD reports as needing pruning for the observability applications. It now defers that removal until every other resource of the application is Synced and Healthy, which for the collector means the new Deployment has rolled out. That check does not look at the controller, so on an existing install do step 1 (and prove it) before you run bootstrap, or the controller probe fails after the old Service is pruned.
 
@@ -308,7 +308,8 @@ curl -s http://127.0.0.1:3200/api/status/buildinfo
 Retrieve a known trace by its trace ID:
 
 ```bash
-curl -s http://127.0.0.1:3200/api/traces/<trace-id>
+TRACE_ID='PASTE_THE_TRACE_ID'
+curl -s "http://127.0.0.1:3200/api/traces/$TRACE_ID"
 ```
 
 Use Tempo's search API only with a restrictive time range and trusted sandbox attribute filter when debugging outside the CLI. Prefer `sandtrap telemetry query --signal traces`, which injects `resource.sandbox.id` before calling `/api/search`.
