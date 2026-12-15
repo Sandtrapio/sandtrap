@@ -423,3 +423,32 @@ func TestControllerImageCountsEveryUnfinishedPod(t *testing.T) {
 		}
 	}
 }
+
+// An image ID from the runtime prints only when it is exactly sha256:<64 hex>.
+// Anything else is withheld, whether it is the tag's ID or a pod's.
+func TestControllerImagePrintsOnlyShapeCheckedImageIDs(t *testing.T) {
+	for _, id := range []string{
+		"opaquesentinel",
+		"sha256:opaquesentinel",
+		cfgOld + "opaquesentinel",
+		"opaquesentinel" + cfgOld,
+		cfgOld + "\nopaquesentinel",
+		cfgOld + "\n",
+		"sha256:" + strings.Repeat("F", 64),
+		"sha256:" + strings.Repeat("3", 63),
+	} {
+		for _, key := range []string{crictlKey(ref), crictlKey(repo + "@" + digest)} {
+			f := healthy()
+			f.on(key, reply{data: image(id, repo+"@"+digest)})
+			out, err := runImage(f, nil)
+			if !errors.Is(err, ErrGateFailed) || strings.Contains(out, "PASS") {
+				t.Errorf("id %q passed: err = %v\n%s", id, err, out)
+			}
+			for _, leak := range []string{"opaquesentinel", strings.Repeat("F", 64), strings.Repeat("3", 63)} {
+				if strings.Contains(out, leak) {
+					t.Errorf("malformed id %q printed:\n%s", id, out)
+				}
+			}
+		}
+	}
+}
