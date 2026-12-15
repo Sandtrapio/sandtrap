@@ -89,19 +89,18 @@ func image(id string, repoDigests ...string) string {
 }
 
 func pod(name, imageRef, phase, imageID string) string {
-	status := fmt.Sprintf(`"containerStatuses":[{"imageID":%q}]`, imageID)
-	if imageID == "<none>" {
-		status = `"containerStatuses":[{}]`
-	}
-	return fmt.Sprintf(`{"metadata":{"name":%q},"spec":{"containers":[{"image":%q}]},"status":{"phase":%q,%s}}`, name, imageRef, phase, status)
+	status := fmt.Sprintf(`"containerStatuses":[{"name":"controller","imageID":%q}]`, imageID)
+	return fmt.Sprintf(`{"metadata":{"name":%q},"spec":{"containers":[{"name":"controller","image":%q}]},"status":{"phase":%q,%s}}`, name, imageRef, phase, status)
 }
 
 func pods(items ...string) string { return `{"items":[` + strings.Join(items, ",") + `]}` }
 
-const deploymentOK = `{"spec":{"template":{"spec":{"containers":[{"image":"` + ref + `"}]}}}}`
+const deploymentOK = `{"spec":{"template":{"spec":{"containers":[{"name":"controller","image":"` + ref + `"}]}}}}`
 
 // healthy sets up a passing cluster: two pods, one reporting a repo digest and
 // one a config digest, both the tag's image.
+const podsKey = "kubectl -n sandtrap-system get pods -l app.kubernetes.io/name=sandtrap-controller -o json"
+
 func healthy() *fake {
 	f := newFake()
 	f.on("kubectl -n sandtrap-system get deployment sandtrap-controller -o json", reply{data: deploymentOK})
@@ -139,7 +138,6 @@ func TestControllerImagePassesForRepoDigestAndConfigDigestImageIDs(t *testing.T)
 }
 
 func TestControllerImageFailsClosed(t *testing.T) {
-	podsKey := "kubectl -n sandtrap-system get pods -l app.kubernetes.io/name=sandtrap-controller -o json"
 	cases := []struct {
 		name   string
 		setup  func(t *testing.T, f *fake)
@@ -167,8 +165,8 @@ func TestControllerImageFailsClosed(t *testing.T) {
 			f.on(podsKey, reply{data: pods(pod("sandtrap-controller-aaa", ref, "Running", "null"))})
 		}, nil, "reports no image ID"},
 		{"pod has no container status", func(t *testing.T, f *fake) {
-			f.on(podsKey, reply{data: pods(strings.Replace(pod("sandtrap-controller-aaa", ref, "Running", "x"), `"containerStatuses":[{"imageID":"x"}]`, `"containerStatuses":[]`, 1))})
-		}, nil, "no container status"},
+			f.on(podsKey, reply{data: pods(strings.Replace(pod("sandtrap-controller-aaa", ref, "Running", "x"), `"containerStatuses":[{"name":"controller","imageID":"x"}]`, `"containerStatuses":[]`, 1))})
+		}, nil, "no single controller container status"},
 		{"both IDs missing", func(t *testing.T, f *fake) {
 			f.on(podsKey, reply{data: pods(pod("sandtrap-controller-aaa", ref, "Running", repo+"@"+digest))})
 			f.on(crictlKey(ref), reply{data: image("", repo+"@"+digest)})
@@ -229,6 +227,23 @@ func TestControllerImageSampleFailureOutput(t *testing.T) {
 		t.Fatal("expected failure")
 	}
 	t.Logf("sample fail output (fake runner):\n%s", out)
+}
+
+// SB-212 defect 1: a sidecar listed first reports the fresh image while the
+// controller container still runs the stale one.
+func TestControllerImageReadsTheControllerContainerByName(t *testing.T) {
+	p := `{"metadata":{"name":"sandtrap-controller-aaa"},` +
+		`"spec":{"containers":[{"name":"controller","image":"` + ref + `"},{"name":"a-sidecar","image":"example.com/sidecar:1"}]},` +
+		`"status":{"phase":"Running","containerStatuses":[` +
+		`{"name":"a-sidecar","imageID":"` + cfgNew + `"},` +
+		`{"name":"controller","imageID":"` + cfgOld + `"}]}}`
+	f := healthy()
+	f.on(podsKey, reply{data: pods(p)})
+	f.on(crictlKey(cfgOld), reply{data: image(cfgOld)})
+	out, err := runImage(f, nil)
+	if !errors.Is(err, ErrGateFailed) || strings.Contains(out, "PASS") {
+		t.Fatalf("a stale controller passed: err = %v\n%s", err, out)
+	}
 }
 
 // Names and IDs from the API are printed only when they have a known shape.

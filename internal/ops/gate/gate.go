@@ -78,13 +78,25 @@ type ControllerImageOptions struct {
 // printed on its own line.
 var ErrGateFailed = errors.New("gate failed")
 
+// controllerContainer is the name of the controller's container in its chart.
+// Sidecars are never read, whatever order the API lists them in.
+const controllerContainer = "controller"
+
+type container struct {
+	Name  string `json:"name"`
+	Image string `json:"image"`
+}
+
+type containerStatus struct {
+	Name    string `json:"name"`
+	ImageID string `json:"imageID"`
+}
+
 type deployment struct {
 	Spec struct {
 		Template struct {
 			Spec struct {
-				Containers []struct {
-					Image string `json:"image"`
-				} `json:"containers"`
+				Containers []container `json:"containers"`
 			} `json:"spec"`
 		} `json:"template"`
 	} `json:"spec"`
@@ -97,17 +109,34 @@ type podItems struct {
 			DeletionTimestamp string `json:"deletionTimestamp"`
 		} `json:"metadata"`
 		Spec struct {
-			Containers []struct {
-				Image string `json:"image"`
-			} `json:"containers"`
+			Containers []container `json:"containers"`
 		} `json:"spec"`
 		Status struct {
-			Phase             string `json:"phase"`
-			ContainerStatuses []struct {
-				ImageID string `json:"imageID"`
-			} `json:"containerStatuses"`
+			Phase             string            `json:"phase"`
+			ContainerStatuses []containerStatus `json:"containerStatuses"`
 		} `json:"status"`
 	} `json:"items"`
+}
+
+// only returns the one item called controllerContainer. None, or more than one,
+// is not an answer.
+func only[T any](items []T, name func(T) string) (T, bool) {
+	var found T
+	n := 0
+	for _, item := range items {
+		if name(item) == controllerContainer {
+			found, n = item, n+1
+		}
+	}
+	return found, n == 1
+}
+
+func containerName(c container) string    { return c.Name }
+func statusName(s containerStatus) string { return s.Name }
+
+func usesImage(containers []container, ref string) bool {
+	c, ok := only(containers, containerName)
+	return ok && c.Image == ref
 }
 
 type crictlImage struct {
@@ -170,7 +199,7 @@ func ControllerImage(ctx context.Context, o ControllerImageOptions) error {
 	var dep deployment
 	if err := getJSON(ctx, o, &dep, "deployment", "sandtrap-controller"); err != nil {
 		fail("deployment: %v", err)
-	} else if len(dep.Spec.Template.Spec.Containers) == 0 || dep.Spec.Template.Spec.Containers[0].Image != ref {
+	} else if !usesImage(dep.Spec.Template.Spec.Containers, ref) {
 		fail("deployment sandtrap-controller does not reference the expected tag %s", o.Tag)
 	} else {
 		fmt.Fprintf(out, "deployment references %s\n", ref)
@@ -203,7 +232,7 @@ func ControllerImage(ctx context.Context, o ControllerImageOptions) error {
 		running := 0
 		for _, pod := range pods.Items {
 			pn := name(pod.Metadata.Name, "sandtrap-controller-")
-			if len(pod.Spec.Containers) == 0 || pod.Spec.Containers[0].Image != ref {
+			if !usesImage(pod.Spec.Containers, ref) {
 				fail("pod %s does not reference the expected tag %s", pn, o.Tag)
 				continue
 			}
@@ -215,11 +244,12 @@ func ControllerImage(ctx context.Context, o ControllerImageOptions) error {
 				continue
 			}
 			running++
-			if len(pod.Status.ContainerStatuses) == 0 {
-				fail("pod %s has no container status, so its image ID is unknown", pn)
+			status, ok := only(pod.Status.ContainerStatuses, statusName)
+			if !ok {
+				fail("pod %s has no single controller container status, so its image ID is unknown", pn)
 				continue
 			}
-			imageID := strings.TrimPrefix(pod.Status.ContainerStatuses[0].ImageID, "docker-pullable://")
+			imageID := strings.TrimPrefix(status.ImageID, "docker-pullable://")
 			if imageID == "" || imageID == "null" {
 				fail("pod %s reports no image ID", pn)
 				continue
