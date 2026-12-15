@@ -107,7 +107,7 @@ func image(id string, repoDigests ...string) string {
 }
 
 func pod(name, imageRef, phase, imageID string) string {
-	status := fmt.Sprintf(`"containerStatuses":[{"name":"controller","imageID":%q}]`, imageID)
+	status := fmt.Sprintf(`"containerStatuses":[{"name":"controller","state":{"running":{}},"imageID":%q}]`, imageID)
 	return fmt.Sprintf(`{"metadata":{"name":%q},"spec":{"containers":[{"name":"controller","image":%q}]},"status":{"phase":%q,%s}}`, name, imageRef, phase, status)
 }
 
@@ -183,7 +183,7 @@ func TestControllerImageFailsClosed(t *testing.T) {
 			f.on(podsKey, reply{data: pods(pod("sandtrap-controller-aaa", ref, "Running", "null"))})
 		}, nil, "reports no image ID"},
 		{"pod has no container status", func(t *testing.T, f *fake) {
-			f.on(podsKey, reply{data: pods(strings.Replace(pod("sandtrap-controller-aaa", ref, "Running", "x"), `"containerStatuses":[{"name":"controller","imageID":"x"}]`, `"containerStatuses":[]`, 1))})
+			f.on(podsKey, reply{data: pods(strings.Replace(pod("sandtrap-controller-aaa", ref, "Running", "x"), `"containerStatuses":[{"name":"controller","state":{"running":{}},"imageID":"x"}]`, `"containerStatuses":[]`, 1))})
 		}, nil, "no single controller container status"},
 		{"both IDs missing", func(t *testing.T, f *fake) {
 			f.on(podsKey, reply{data: pods(pod("sandtrap-controller-aaa", ref, "Running", repo+"@"+digest))})
@@ -253,8 +253,8 @@ func TestControllerImageReadsTheControllerContainerByName(t *testing.T) {
 	p := `{"metadata":{"name":"sandtrap-controller-aaa"},` +
 		`"spec":{"containers":[{"name":"controller","image":"` + ref + `"},{"name":"a-sidecar","image":"example.com/sidecar:1"}]},` +
 		`"status":{"phase":"Running","containerStatuses":[` +
-		`{"name":"a-sidecar","imageID":"` + cfgNew + `"},` +
-		`{"name":"controller","imageID":"` + cfgOld + `"}]}}`
+		`{"name":"a-sidecar","state":{"running":{}},"imageID":"` + cfgNew + `"},` +
+		`{"name":"controller","state":{"running":{}},"imageID":"` + cfgOld + `"}]}}`
 	f := healthy()
 	f.on(podsKey, reply{data: pods(p)})
 	f.on(crictlKey(cfgOld), reply{data: image(cfgOld)})
@@ -372,6 +372,19 @@ func TestControllerImageFailsWithoutThePushedDigestForTheRepository(t *testing.T
 		out, err := runImage(twoDigestNode(others...), nil)
 		if !errors.Is(err, ErrGateFailed) || strings.Contains(out, "PASS") {
 			t.Errorf("%s: err = %v\n%s", name, err, out)
+		}
+	}
+}
+
+// A crash-looping container keeps its imageID but runs nothing.
+func TestControllerImageRequiresARunningControllerContainer(t *testing.T) {
+	for _, state := range []string{`{"waiting":{"reason":"CrashLoopBackOff"}}`, `{"terminated":{"exitCode":1}}`, `{}`} {
+		f := healthy()
+		p := strings.Replace(pod("sandtrap-controller-aaa", ref, "Running", cfgNew), `"state":{"running":{}}`, `"state":`+state, 1)
+		f.on(podsKey, reply{data: pods(p)})
+		out, err := runImage(f, nil)
+		if !errors.Is(err, ErrGateFailed) || strings.Contains(out, "PASS") {
+			t.Errorf("state %s passed: err = %v\n%s", state, err, out)
 		}
 	}
 }

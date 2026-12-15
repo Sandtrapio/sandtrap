@@ -85,6 +85,9 @@ type container struct {
 type containerStatus struct {
 	Name    string `json:"name"`
 	ImageID string `json:"imageID"`
+	State   struct {
+		Running *struct{} `json:"running"`
+	} `json:"state"`
 }
 
 type deployment struct {
@@ -240,6 +243,10 @@ func ControllerImage(ctx context.Context, o ControllerImageOptions) error {
 			status, ok := only(pod.Status.ContainerStatuses, statusName)
 			if !ok {
 				fail("%s has no single controller container status, so its image ID is unknown", pn)
+				continue
+			}
+			if status.State.Running == nil {
+				fail("%s has a controller container that is not running", pn)
 				continue
 			}
 			imageID := strings.TrimPrefix(status.ImageID, "docker-pullable://")
