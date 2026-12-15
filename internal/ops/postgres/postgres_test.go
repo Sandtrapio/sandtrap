@@ -182,8 +182,8 @@ func TestMigrateExistingJobRules(t *testing.T) {
 				key("-n", defaultNamespace, "get", "job", jobName): {Data: []byte{}},
 				key("-n", defaultNamespace, "get", "job", jobName, "-o", `jsonpath={.metadata.annotations.sandtrap\.dev/migration-bundle-sha256}`): {Data: []byte(tc.annotation)},
 				key("-n", defaultNamespace, "get", "job", jobName, "-o", `jsonpath={.status.conditions[?(@.type=="Complete")].status}`):            {Data: []byte(tc.complete)},
-				key("-n", defaultNamespace, "get", "job", jobName, "-o", `jsonpath={.status.active}`):                                                  {Data: []byte(tc.active)},
-				key("-n", defaultNamespace, "get", "job", jobName, "-o", `jsonpath={.status.failed}`):                                                  {Data: []byte(tc.failed)},
+				key("-n", defaultNamespace, "get", "job", jobName, "-o", `jsonpath={.status.active}`):                                              {Data: []byte(tc.active)},
+				key("-n", defaultNamespace, "get", "job", jobName, "-o", `jsonpath={.status.failed}`):                                              {Data: []byte(tc.failed)},
 			}}
 			err := Migrate(context.Background(), MigrateOptions{
 				Runner: r, Root: root, RunnerID: testRunnerID,

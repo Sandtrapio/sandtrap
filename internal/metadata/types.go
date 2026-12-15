@@ -79,11 +79,11 @@ const (
 type MemoryDomain string
 
 const (
-	MemoryDomainImplementation  MemoryDomain = "implementation"
-	MemoryDomainTriage          MemoryDomain = "triage"
-	MemoryDomainTelemetry       MemoryDomain = "telemetry"
-	MemoryDomainCLI             MemoryDomain = "cli"
-	MemoryDomainInfrastructure  MemoryDomain = "infrastructure"
+	MemoryDomainImplementation MemoryDomain = "implementation"
+	MemoryDomainTriage         MemoryDomain = "triage"
+	MemoryDomainTelemetry      MemoryDomain = "telemetry"
+	MemoryDomainCLI            MemoryDomain = "cli"
+	MemoryDomainInfrastructure MemoryDomain = "infrastructure"
 )
 
 // MemoryType is the cognitive classification of a memory.

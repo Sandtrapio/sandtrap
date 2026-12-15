@@ -22,4 +22,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/sandtra
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/sandtrap-portal /sandtrap-portal
 USER nonroot:nonroot
+# Fail closed (SB-59, ADR 0008): without PORTAL_SHARED_SECRET the container refuses to start
+# instead of serving an open page. Local `go run` does not read this file and stays open.
+# Do not override this to 0 on a deployed service.
+ENV PORTAL_REQUIRE_SHARED_SECRET=1
 ENTRYPOINT ["/sandtrap-portal"]

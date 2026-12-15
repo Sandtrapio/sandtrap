@@ -4,6 +4,8 @@ package portal
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,11 +42,25 @@ type Config struct {
 	HTTPClient      *http.Client  // optional; defaults to one with UpstreamTimeout
 	UpstreamTimeout time.Duration // default DefaultUpstreamTimeout
 	CacheTTL        time.Duration // default DefaultCacheTTL; negative disables the cache
-	Now             func() time.Time
+
+	// SharedSecret, when non-empty, puts HTTP Basic authentication in front of every path
+	// except /healthz: any username, this value as the password. A placeholder until real
+	// authentication (Slice 2); see ADR 0008.
+	SharedSecret string
+	// RequireSharedSecret makes an empty SharedSecret a configuration error, so a deployed
+	// container cannot come up open by mistake.
+	RequireSharedSecret bool
+	Now                 func() time.Time
 }
 
 // Validate reports a configuration that cannot serve.
 func (c Config) Validate() error {
+	if c.RequireSharedSecret && c.SharedSecret == "" {
+		return errors.New("PORTAL_SHARED_SECRET is required when PORTAL_REQUIRE_SHARED_SECRET is on")
+	}
+	if c.SharedSecret != "" && strings.TrimSpace(c.SharedSecret) == "" {
+		return errors.New("PORTAL_SHARED_SECRET is only whitespace")
+	}
 	if c.Mock {
 		return nil
 	}
@@ -94,7 +110,35 @@ func New(cfg Config) (http.Handler, error) {
 		writeError(w, http.StatusNotFound, "not_found", "unknown API path")
 	})
 	mux.HandleFunc("/", s.ui)
-	return headers(mux), nil
+	var h http.Handler = mux
+	if cfg.SharedSecret != "" {
+		h = gate(cfg.SharedSecret, h)
+	}
+	return headers(h), nil
+}
+
+// gate answers 401 to any request that lacks HTTP Basic credentials whose password is the
+// secret, before the request reaches a handler. /healthz alone is exempt: it returns "ok"
+// and nothing else, and Railway's deploy health check cannot send credentials.
+func gate(secret string, next http.Handler) http.Handler {
+	want := sha256.Sum256([]byte(secret))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		// Hash both sides so the comparison time does not depend on the guess's length.
+		if _, pass, ok := r.BasicAuth(); ok {
+			got := sha256.Sum256([]byte(pass))
+			if subtle.ConstantTimeCompare(got[:], want[:]) == 1 {
+				next.ServeHTTP(w, r)
+				return
+			}
+		}
+		w.Header().Set("WWW-Authenticate", `Basic realm="sandtrap-portal", charset="UTF-8"`)
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, "authentication required", http.StatusUnauthorized)
+	})
 }
 
 func headers(next http.Handler) http.Handler {
@@ -224,7 +268,12 @@ func (s *server) ui(w http.ResponseWriter, r *http.Request) {
 			defer func() { _ = f.Close() }()
 			if st, err := f.Stat(); err == nil && !st.IsDir() {
 				if rs, ok := f.(io.ReadSeeker); ok {
-					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+					// "public" would let a shared cache store a response to an authenticated request.
+					cacheScope := "public"
+					if s.cfg.SharedSecret != "" {
+						cacheScope = "private"
+					}
+					w.Header().Set("Cache-Control", cacheScope+", max-age=31536000, immutable")
 					http.ServeContent(w, r, st.Name(), st.ModTime(), rs)
 					return
 				}

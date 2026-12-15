@@ -124,7 +124,7 @@ Four workflows run on a pull request:
 
 ## Seeing the portal pages
 
-There is no hosted preview yet. A pull request does not get its own deployed site until the portal service (SB-56) and its Railway deploy exist. Until then, use one of these:
+There is no hosted preview per pull request. The portal has a Railway deploy in preparation (SB-59, [runbook](deploy/railway/portal/README.md)); it is one shared mock-mode service behind a shared secret, not a preview of your branch. To see a change, use one of these:
 
 ### 0. The portal binary, in mock mode (SB-56)
 
@@ -137,7 +137,18 @@ PORTAL_MOCK=1 PORT=8080 go run ./cmd/sandtrap-portal
 
 Open <http://localhost:8080>. Mock data is fake: every `/api/status` answer carries `X-Sandtrap-Mock: 1` and the startup log says so. Pick a state per request with `?scenario=healthy|degraded|unhealthy|unreachable`.
 
-To point it at a controller instead: `CONTROLLER_URL=http://<controller> PORTAL_ACTOR_ID=<actor> go run ./cmd/sandtrap-portal`. There is no production network path from Railway to the controller yet (SB-60). Container image: `docker build -f Dockerfile.portal .`.
+To point it at a controller instead: `CONTROLLER_URL=http://<controller> PORTAL_ACTOR_ID=<actor> go run ./cmd/sandtrap-portal`. There is no production network path from Railway to the controller yet (SB-60).
+
+**The shared secret (SB-59).** Locally the portal is open, and the startup log says `shared-secret gate OFF`. Set `PORTAL_SHARED_SECRET=<any value>` and every path except `/healthz` needs HTTP Basic credentials (any username, that value as the password). The container image, `docker build -f Dockerfile.portal -t sandtrap-portal .`, sets `PORTAL_REQUIRE_SHARED_SECRET=1` and refuses to start without the secret. To try the image locally:
+
+```bash
+export PORTAL_SHARED_SECRET="$(openssl rand -hex 12)"   # a throwaway; the real secret is only ever on the deployed service
+docker run -d --rm --name portal-try -p 8080:8080 -e PORTAL_MOCK=1 -e PORTAL_SHARED_SECRET sandtrap-portal
+deploy/railway/portal/smoke.sh http://127.0.0.1:8080
+docker stop portal-try
+```
+
+Never put a real secret in a command line, a commit, an issue or a pull request. The web e2e suite does not use the portal binary and is unaffected.
 
 ### 1. The development server, with mock data
 

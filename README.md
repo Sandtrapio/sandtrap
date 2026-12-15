@@ -39,7 +39,7 @@ Day-to-day maintainers: after the host is installed, use the [Maintainer Runbook
 | `internal` | Lifecycle, metadata, Kubernetes, migration, identity, and agent memory logic |
 | `migrations` | Append-only PostgreSQL schema for `sandtrap_control` |
 | `infra` | OpenTofu + Helm platform deployment |
-| `deploy` | Controller, PostgreSQL role-contract, and OTel Collector manifests |
+| `deploy` | Controller, PostgreSQL role-contract, and OTel Collector manifests; `deploy/railway/` holds the Railway services (health probe, portal) |
 | `fixtures` | Bounded mock workloads for lifecycle and telemetry checks |
 | `docs/product` | PRD, implementation roadmap, deferred plans |
 | `docs/architecture/adr` | Architecture decision records |

@@ -240,11 +240,11 @@ func (c *Client) QueryMemories(ctx context.Context, sandboxID string, input Quer
 
 // SearchSimilarInput defines input for similarity search.
 type SearchSimilarInput struct {
-	Query           string `json:"query"`
-	Domain          string `json:"domain,omitempty"`
+	Query           string  `json:"query"`
+	Domain          string  `json:"domain,omitempty"`
 	MinSimilarity   float64 `json:"min_similarity,omitempty"`
-	IncludePlatform bool   `json:"include_platform,omitempty"`
-	Limit           int    `json:"limit,omitempty"`
+	IncludePlatform bool    `json:"include_platform,omitempty"`
+	Limit           int     `json:"limit,omitempty"`
 }
 
 // SearchSimilar searches for similar memories.

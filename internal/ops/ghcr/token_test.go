@@ -37,7 +37,7 @@ func TestResolveTokenFromFile(t *testing.T) {
 func TestResolveTokenRejectsWorldReadableFile(t *testing.T) {
 	_, err := ResolveToken(TokenResolveOptions{
 		TokenFile: "/secrets/ghcr.token",
-		ReadFile: func(string) ([]byte, error) { return []byte("secret"), nil },
+		ReadFile:  func(string) ([]byte, error) { return []byte("secret"), nil },
 		Stat: func(string) (os.FileInfo, error) {
 			return fileInfoStub{mode: 0o644}, nil
 		},

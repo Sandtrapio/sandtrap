@@ -14,16 +14,16 @@ import (
 )
 
 const (
-	requiredCPU           = 4
-	requiredMemGiB        = 16
-	reservedMemAllowance  = 1 * 1024 * 1024 // KiB
-	requiredMemKiB        = requiredMemGiB*1024*1024 - reservedMemAllowance
-	requiredDiskKiB       = 250 * 1024 * 1024
-	defaultDataPath       = "/var/lib/rancher/k3s/storage"
-	wslDropInDir          = "/etc/systemd/system/k3s.service.d"
-	wslDropInPath         = wslDropInDir + "/hide-docker-desktop-mount.conf"
-	k3sInstallURL         = "https://get.k3s.io"
-	k3sInstallExec        = "server --write-kubeconfig-mode 640 --write-kubeconfig-group k3s --disable traefik"
+	requiredCPU          = 4
+	requiredMemGiB       = 16
+	reservedMemAllowance = 1 * 1024 * 1024 // KiB
+	requiredMemKiB       = requiredMemGiB*1024*1024 - reservedMemAllowance
+	requiredDiskKiB      = 250 * 1024 * 1024
+	defaultDataPath      = "/var/lib/rancher/k3s/storage"
+	wslDropInDir         = "/etc/systemd/system/k3s.service.d"
+	wslDropInPath        = wslDropInDir + "/hide-docker-desktop-mount.conf"
+	k3sInstallURL        = "https://get.k3s.io"
+	k3sInstallExec       = "server --write-kubeconfig-mode 640 --write-kubeconfig-group k3s --disable traefik"
 )
 
 // WSLDropIn is the systemd drop-in that hides Docker Desktop's /Docker/host mount.
@@ -276,16 +276,16 @@ func NeedsWSLMountFix(ctx context.Context, r opexec.Runner, mounts string) bool 
 
 // InstallK3sOptions configures K3s installation.
 type InstallK3sOptions struct {
-	Runner     opexec.Runner
-	FS         FS
-	Facts      FactReader
-	EUID       int
-	SudoUser   string
+	Runner      opexec.Runner
+	FS          FS
+	Facts       FactReader
+	EUID        int
+	SudoUser    string
 	CurrentUser string
-	Stdout     io.Writer
-	Stderr     io.Writer
-	Installer  io.Reader // optional override for get.k3s.io body in tests
-	Mounts     string    // optional /proc/mounts content; empty reads live file via FS
+	Stdout      io.Writer
+	Stderr      io.Writer
+	Installer   io.Reader // optional override for get.k3s.io body in tests
+	Mounts      string    // optional /proc/mounts content; empty reads live file via FS
 }
 
 // InstallK3s runs preflight, installs K3s, and optionally applies the WSL mount fix.

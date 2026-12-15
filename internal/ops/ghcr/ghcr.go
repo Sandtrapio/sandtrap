@@ -14,10 +14,10 @@ import (
 )
 
 const (
-	registryName       = "ghcr.io"
-	secretName         = "ghcr-pull"
-	defaultUser        = "stbulmer"
-	platformNamespace  = "sandtrap-system"
+	registryName      = "ghcr.io"
+	secretName        = "ghcr-pull"
+	defaultUser       = "stbulmer"
+	platformNamespace = "sandtrap-system"
 )
 
 // EnsurePullSecretOptions configures EnsurePullSecret.

@@ -33,8 +33,8 @@ type PublishOptions struct {
 	// DockerConfigDir overrides the temp directory used for an isolated Docker
 	// config during build/login/push. Tests may set this to a fixed path.
 	DockerConfigDir string
-	Stdout            io.Writer
-	Stderr            io.Writer
+	Stdout          io.Writer
+	Stderr          io.Writer
 }
 
 // Publish builds the controller image, pushes it to GHCR, updates Helm values, and syncs ArgoCD.
@@ -220,6 +220,6 @@ func Import(ctx context.Context, opts ImportOptions) error {
 		Namespace: opts.Namespace, Timeout: opts.Timeout, SkipBuild: opts.SkipBuild,
 		SkipPush: opts.SkipDeploy, SkipBump: opts.SkipDeploy, SkipSync: opts.SkipDeploy,
 		DockerDesktopPath: opts.DockerDesktopPath,
-		Stdout: opts.Stdout, Stderr: opts.Stderr,
+		Stdout:            opts.Stdout, Stderr: opts.Stderr,
 	})
 }
