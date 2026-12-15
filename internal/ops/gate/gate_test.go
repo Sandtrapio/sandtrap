@@ -403,3 +403,23 @@ func TestControllerImageIgnoresFinishedPods(t *testing.T) {
 		}
 	}
 }
+
+// Only a finished pod may be ignored. Any other phase, known or not, could hide
+// a stale controller beside a good one.
+func TestControllerImageCountsEveryUnfinishedPod(t *testing.T) {
+	for _, phase := range []string{"Unknown", "", "Pending", "failed", "SomethingNew"} {
+		f := healthy()
+		f.on(podsKey, reply{data: pods(
+			pod("sandtrap-controller-aaa", ref, "Running", cfgNew),
+			pod("sandtrap-controller-bbb", ref, phase, cfgOld),
+		)})
+		f.on(crictlKey(cfgOld), reply{data: image(cfgOld)})
+		out, err := runImage(f, nil)
+		if !errors.Is(err, ErrGateFailed) || strings.Contains(out, "PASS") {
+			t.Errorf("phase %q passed: err = %v\n%s", phase, err, out)
+		}
+		if phase == "SomethingNew" && strings.Contains(out, phase) {
+			t.Errorf("phase string printed:\n%s", out)
+		}
+	}
+}

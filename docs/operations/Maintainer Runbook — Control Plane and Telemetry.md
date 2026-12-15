@@ -199,7 +199,7 @@ Two things still point at the old name until you act, so the cutover is ordered.
 
    It exits `0` and ends with a `PASS:` line only when all of these hold. Otherwise it prints a `FAIL:` line for each thing it could not prove and exits non-zero. Then stop: do not go on to the collector gates.
 
-   - The Deployment `sandtrap-controller` and every controller pod reference `ghcr.io/stbulmer/sandtrap-controller:0.1.1` in their `controller` container, and no controller pod is terminating. Finished pods (`Failed`, for example evicted, or `Succeeded`) are ignored. If an old pod is still going away, wait and run it again.
+   - The Deployment `sandtrap-controller` and every controller pod reference `ghcr.io/stbulmer/sandtrap-controller:0.1.1` in their `controller` container, and no controller pod is terminating. Only finished pods (phase `Failed`, for example evicted, or `Succeeded`) are ignored. A pod in any other phase than `Running`, such as `Pending` or `Unknown`, fails the gate. If an old pod is still going away, wait and run it again.
    - At least one controller pod is running.
    - In every running pod, the `controller` container (never a sidecar) is running, and its `imageID` is a repository digest or a bare image ID. A tag is rejected.
    - That `imageID` resolves on the node (`crictl inspecti`) to the same image as the tag `0.1.1`, and that image's `repoDigests` contains `ghcr.io/stbulmer/sandtrap-controller@<your digest>` exactly.

@@ -261,7 +261,10 @@ func ControllerImage(ctx context.Context, o ControllerImageOptions) error {
 				fail("%s is still terminating", pn)
 				continue
 			}
+			// Fail closed: a phase that is neither finished nor Running
+			// (Pending, Unknown, missing, new) does not say what is running.
 			if pod.Status.Phase != "Running" {
+				fail("%s is neither Running nor finished, so what it runs is not proven", pn)
 				continue
 			}
 			running++
