@@ -12,11 +12,12 @@ import (
 	"github.com/sandtrap/platform/internal/ops/opexec"
 )
 
-// The four distinct ways the collector endpoint check can fail.
+// The distinct ways the collector endpoint check can fail.
 var (
 	ErrKubectlFailed   = errors.New("kubectl failed")
 	ErrNoEndpoints     = errors.New("no endpoints")
 	ErrOldPodListed    = errors.New("an old pod is still listed")
+	ErrForeignEndpoint = errors.New("an address is not a new collector pod")
 	ErrBudgetExhausted = errors.New("budget exhausted")
 )
 
@@ -24,8 +25,8 @@ const (
 	defaultBudget   = 30 * time.Second
 	defaultInterval = 3 * time.Second
 	// oldCollectorPrefix is the pod name prefix of the pre-SB-160 Deployment.
+	// It only chooses the failure message: the UID chain rejects these pods anyway.
 	oldCollectorPrefix = "otel-collector-opentelemetry-collector-"
-	newCollectorPrefix = "otel-collector-"
 )
 
 // CollectorEndpointsOptions configures CollectorEndpoints.
@@ -39,22 +40,55 @@ type CollectorEndpointsOptions struct {
 	Stdout   io.Writer
 }
 
+type objectRef struct {
+	Kind      string `json:"kind"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	UID       string `json:"uid"`
+}
+
 type endpoints struct {
 	Subsets []struct {
 		Addresses []struct {
-			TargetRef struct {
-				Name string `json:"name"`
-			} `json:"targetRef"`
+			TargetRef *objectRef `json:"targetRef"`
 		} `json:"addresses"`
 	} `json:"subsets"`
 }
 
-// CollectorEndpoints retries until the otel-collector Service has endpoints and
-// none of them is a pod of the old collector Deployment. The budget is a wall
+type ownerRef struct {
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+	UID        string `json:"uid"`
+	Controller bool   `json:"controller"`
+}
+
+type endpointSlices struct {
+	Items []struct {
+		Endpoints []struct {
+			// Ready is nil when unset, which the API treats as ready.
+			Conditions struct {
+				Ready *bool `json:"ready"`
+			} `json:"conditions"`
+			TargetRef *objectRef `json:"targetRef"`
+		} `json:"endpoints"`
+	} `json:"items"`
+}
+
+// object is the part of a Pod, ReplicaSet or Deployment that the chain reads.
+type object struct {
+	Metadata struct {
+		UID             string     `json:"uid"`
+		OwnerReferences []ownerRef `json:"ownerReferences"`
+	} `json:"metadata"`
+}
+
+// CollectorEndpoints retries until the otel-collector Service has ready
+// endpoints and every one of them is, by UID, a pod of the Deployment
+// otel-collector. The budget is a wall
 // clock for the whole loop, enforced with a context that every kubectl call
 // shares, so a slow call (a credential helper, discovery) cannot outlast it.
-// Failure returns one of ErrKubectlFailed, ErrNoEndpoints, ErrOldPodListed
-// (the last state seen) joined with ErrBudgetExhausted.
+// Failure returns one of ErrKubectlFailed, ErrNoEndpoints, ErrOldPodListed or
+// ErrForeignEndpoint (the last state seen) joined with ErrBudgetExhausted.
 func CollectorEndpoints(ctx context.Context, o CollectorEndpointsOptions) error {
 	out := o.Stdout
 	if out == nil {
@@ -71,9 +105,9 @@ func CollectorEndpoints(ctx context.Context, o CollectorEndpointsOptions) error 
 
 	var last error
 	for attempt := 1; ; attempt++ {
-		names, err := listEndpoints(ctx, o)
+		count, err := checkEndpoints(ctx, o)
 		if err == nil {
-			fmt.Fprintf(out, "PASS: %d endpoint(s) behind otel-collector, none from the old Deployment: %s\n", len(names), strings.Join(names, ", "))
+			fmt.Fprintf(out, "PASS: %d ready endpoint(s) behind otel-collector, all pods of the new Deployment\n", count)
 			return nil
 		}
 		last = err
@@ -94,35 +128,125 @@ func exhausted(out io.Writer, budget time.Duration, last error) error {
 	return errors.Join(ErrBudgetExhausted, last)
 }
 
-// listEndpoints returns the validated pod names behind the Service, or the
-// state that stops the check from passing.
-func listEndpoints(ctx context.Context, o CollectorEndpointsOptions) ([]string, error) {
-	data, err := output(ctx, o.Runner, "kubectl", []string{
-		"-n", o.Namespace, "get", "endpoints", "otel-collector", "-o", "json",
-	})
+// get runs `kubectl -n <ns> get <args...> -o json` and parses it.
+func get(ctx context.Context, o CollectorEndpointsOptions, into any, args ...string) error {
+	full := append([]string{"-n", o.Namespace, "get"}, args...)
+	data, err := output(ctx, o.Runner, "kubectl", append(full, "-o", "json"))
 	if err != nil {
-		return nil, fmt.Errorf("%w (%s)", ErrKubectlFailed, describe(err))
+		return fmt.Errorf("%w (get %s: %s)", ErrKubectlFailed, args[0], describe(err))
 	}
-	var ep endpoints
-	if json.Unmarshal(data, &ep) != nil {
-		return nil, fmt.Errorf("%w (unreadable JSON)", ErrKubectlFailed)
+	if json.Unmarshal(data, into) != nil {
+		return fmt.Errorf("%w (get %s: unreadable JSON)", ErrKubectlFailed, args[0])
 	}
-	var names []string
-	old := false
-	for _, subset := range ep.Subsets {
-		for _, addr := range subset.Addresses {
-			n := addr.TargetRef.Name
-			if strings.HasPrefix(n, oldCollectorPrefix) {
-				old = true
-			}
-			names = append(names, name(n, newCollectorPrefix))
+	return nil
+}
+
+// controllerOwner returns the one managing controller of an object, if it is of
+// the wanted kind and has a UID.
+func controllerOwner(refs []ownerRef, kind string) (ownerRef, bool) {
+	var found ownerRef
+	n := 0
+	for _, ref := range refs {
+		if ref.Controller {
+			found, n = ref, n+1
 		}
 	}
+	return found, n == 1 && found.Kind == kind && found.UID != ""
+}
+
+func isName(n string) bool { return len(n) <= 253 && dnsNameRE.MatchString(n) }
+
+// checkTarget follows endpoint -> Pod -> ReplicaSet -> Deployment by UID. A name
+// only says which object to fetch. It is never the comparison.
+func checkTarget(ctx context.Context, o CollectorEndpointsOptions, ref *objectRef, deploymentUID string) error {
 	switch {
-	case len(names) == 0:
-		return nil, ErrNoEndpoints
-	case old:
-		return nil, ErrOldPodListed
+	case ref == nil:
+		return fmt.Errorf("%w: it has no targetRef", ErrForeignEndpoint)
+	case strings.HasPrefix(ref.Name, oldCollectorPrefix):
+		return ErrOldPodListed
+	case ref.Kind != "Pod" || ref.Namespace != o.Namespace:
+		return fmt.Errorf("%w: its targetRef is not a Pod in the namespace", ErrForeignEndpoint)
+	case ref.UID == "" || !isName(ref.Name):
+		return fmt.Errorf("%w: its targetRef has no usable name and uid", ErrForeignEndpoint)
 	}
-	return names, nil
+	var pod object
+	if err := get(ctx, o, &pod, "pod", ref.Name); err != nil {
+		return err
+	}
+	if pod.Metadata.UID != ref.UID {
+		return fmt.Errorf("%w: its targetRef uid is not the uid of the pod of that name", ErrForeignEndpoint)
+	}
+	rsRef, ok := controllerOwner(pod.Metadata.OwnerReferences, "ReplicaSet")
+	if !ok || !isName(rsRef.Name) {
+		return fmt.Errorf("%w: its pod is not controlled by a ReplicaSet", ErrForeignEndpoint)
+	}
+	var rs object
+	if err := get(ctx, o, &rs, "replicaset", rsRef.Name); err != nil {
+		return err
+	}
+	if rs.Metadata.UID != rsRef.UID {
+		return fmt.Errorf("%w: its pod's owner uid is not the uid of the ReplicaSet of that name", ErrForeignEndpoint)
+	}
+	depRef, ok := controllerOwner(rs.Metadata.OwnerReferences, "Deployment")
+	if !ok || depRef.UID != deploymentUID {
+		return fmt.Errorf("%w: its ReplicaSet is not controlled by the otel-collector Deployment", ErrForeignEndpoint)
+	}
+	return nil
+}
+
+// readyTargets returns the targetRef of every ready address of the Endpoints
+// object and, separately, of every ready endpoint of its EndpointSlices.
+func readyTargets(ctx context.Context, o CollectorEndpointsOptions) (fromEndpoints, fromSlices []*objectRef, err error) {
+	var ep endpoints
+	if err := get(ctx, o, &ep, "endpoints", "otel-collector"); err != nil {
+		return nil, nil, err
+	}
+	for _, subset := range ep.Subsets {
+		for _, addr := range subset.Addresses {
+			fromEndpoints = append(fromEndpoints, addr.TargetRef)
+		}
+	}
+	var slices endpointSlices
+	if err := get(ctx, o, &slices, "endpointslices", "-l", "kubernetes.io/service-name=otel-collector"); err != nil {
+		return nil, nil, err
+	}
+	for _, slice := range slices.Items {
+		for _, e := range slice.Endpoints {
+			if e.Conditions.Ready == nil || *e.Conditions.Ready {
+				fromSlices = append(fromSlices, e.TargetRef)
+			}
+		}
+	}
+	return fromEndpoints, fromSlices, nil
+}
+
+// checkEndpoints makes one attempt and returns the number of ready addresses.
+func checkEndpoints(ctx context.Context, o CollectorEndpointsOptions) (int, error) {
+	fromEndpoints, fromSlices, err := readyTargets(ctx, o)
+	if err != nil {
+		return 0, err
+	}
+	// Both views must show a ready endpoint: one without the other is ambiguous.
+	if len(fromEndpoints) == 0 || len(fromSlices) == 0 {
+		return 0, ErrNoEndpoints
+	}
+	var deployment object
+	if err := get(ctx, o, &deployment, "deployment", "otel-collector"); err != nil {
+		return 0, err
+	}
+	if deployment.Metadata.UID == "" {
+		return 0, fmt.Errorf("%w: the otel-collector Deployment has no uid", ErrForeignEndpoint)
+	}
+	// An old pod is the more useful thing to report, wherever it is listed.
+	var first error
+	for _, ref := range append(fromSlices, fromEndpoints...) {
+		err := checkTarget(ctx, o, ref, deployment.Metadata.UID)
+		if errors.Is(err, ErrOldPodListed) {
+			return 0, err
+		}
+		if first == nil {
+			first = err
+		}
+	}
+	return len(fromEndpoints), first
 }
