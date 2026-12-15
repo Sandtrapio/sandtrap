@@ -5,6 +5,7 @@
 package gate
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,12 +30,12 @@ var (
 	tagValueRE   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
 )
 
-// output runs a command with the pipe-drain bound when the runner has one.
+// output runs a command and returns its stdout only: kubectl and crictl write
+// warnings to stderr beside good JSON. Stderr is discarded, never printed.
 func output(ctx context.Context, r opexec.Runner, name string, args []string) ([]byte, error) {
-	if br, ok := r.(opexec.BoundedRunner); ok {
-		return br.BoundedOutput(ctx, name, args)
-	}
-	return r.Output(ctx, name, args)
+	var stdout bytes.Buffer
+	err := r.Run(ctx, opexec.Spec{Name: name, Args: args, Stdout: &stdout})
+	return stdout.Bytes(), err
 }
 
 // describe says what kind of failure err is, without printing command text.

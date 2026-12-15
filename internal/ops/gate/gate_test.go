@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"strings"
 	"sync"
@@ -18,6 +19,8 @@ type reply struct {
 	data  string
 	err   error
 	block bool // wait for the context, like a slow credential helper
+	// stderr is what the command also wrote to stderr.
+	stderr string
 }
 
 // fake answers by the command line. Unknown commands fail.
@@ -31,7 +34,7 @@ func newFake() *fake { return &fake{replies: map[string][]reply{}, calls: map[st
 
 func (f *fake) on(key string, r ...reply) { f.replies[key] = r }
 
-func (f *fake) Output(ctx context.Context, name string, args []string) ([]byte, error) {
+func (f *fake) reply(ctx context.Context, name string, args []string) (reply, error) {
 	key := name + " " + strings.Join(args, " ")
 	f.mu.Lock()
 	rs, ok := f.replies[key]
@@ -39,7 +42,7 @@ func (f *fake) Output(ctx context.Context, name string, args []string) ([]byte, 
 	f.calls[key]++
 	f.mu.Unlock()
 	if !ok {
-		return nil, fmt.Errorf("unexpected command %s", key)
+		return reply{}, fmt.Errorf("unexpected command %s", key)
 	}
 	if n >= len(rs) {
 		n = len(rs) - 1
@@ -47,12 +50,27 @@ func (f *fake) Output(ctx context.Context, name string, args []string) ([]byte, 
 	r := rs[n]
 	if r.block {
 		<-ctx.Done()
-		return nil, ctx.Err()
+		return reply{}, ctx.Err()
 	}
-	return []byte(r.data), r.err
+	return r, r.err
 }
-func (f *fake) Run(context.Context, opexec.Spec) error { return errors.New("unused") }
-func (f *fake) LookPath(file string) (string, error)   { return "/usr/bin/" + file, nil }
+
+func (f *fake) Output(ctx context.Context, name string, args []string) ([]byte, error) {
+	r, err := f.reply(ctx, name, args)
+	return []byte(r.stderr + r.data), err
+}
+
+func (f *fake) Run(ctx context.Context, spec opexec.Spec) error {
+	r, err := f.reply(ctx, spec.Name, spec.Args)
+	if spec.Stderr != nil {
+		_, _ = io.WriteString(spec.Stderr, r.stderr)
+	}
+	if spec.Stdout != nil {
+		_, _ = io.WriteString(spec.Stdout, r.data)
+	}
+	return err
+}
+func (f *fake) LookPath(file string) (string, error) { return "/usr/bin/" + file, nil }
 
 func exit1(t *testing.T) error {
 	t.Helper()
@@ -257,6 +275,27 @@ func TestControllerImageRejectsAMutableImageID(t *testing.T) {
 		if !errors.Is(err, ErrGateFailed) || strings.Contains(out, "PASS") {
 			t.Errorf("image ID %q passed: err = %v\n%s", id, err, out)
 		}
+	}
+}
+
+// SB-212 defect 3: crictl warns on stderr about its config and still exits 0
+// with good JSON on stdout.
+func TestControllerImageIgnoresAStderrWarning(t *testing.T) {
+	const warning = `time="2026-12-13T10:00:00Z" level=warning msg="Config \"/etc/crictl.yaml\" does not exist, secretwarningtext"` + "\n"
+	f := healthy()
+	for key, rs := range f.replies {
+		if strings.HasPrefix(key, "k3s crictl") {
+			r := rs[0]
+			r.stderr = warning
+			f.on(key, r)
+		}
+	}
+	out, err := runImage(f, nil)
+	if err != nil {
+		t.Fatalf("err = %v\n%s", err, out)
+	}
+	if strings.Contains(out, "secretwarningtext") {
+		t.Errorf("stderr printed:\n%s", out)
 	}
 }
 
