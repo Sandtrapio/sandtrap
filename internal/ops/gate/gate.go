@@ -54,15 +54,6 @@ func describe(err error) string {
 	return "failed"
 }
 
-// name returns n when it is a DNS-1123 name that starts with prefix, else
-// "<name>", so an API-supplied string cannot print.
-func name(n, prefix string) string {
-	if len(n) <= 253 && strings.HasPrefix(n, prefix) && dnsNameRE.MatchString(n) {
-		return n
-	}
-	return "<name>"
-}
-
 // ControllerImageOptions configures ControllerImage.
 type ControllerImageOptions struct {
 	Runner opexec.Runner
@@ -233,14 +224,15 @@ func ControllerImage(ctx context.Context, o ControllerImageOptions) error {
 		fail("pods: %v", err)
 	} else {
 		running := 0
-		for _, pod := range pods.Items {
-			pn := name(pod.Metadata.Name, "sandtrap-controller-")
+		for i, pod := range pods.Items {
+			// Pods are never named: no part of an API-supplied name prints.
+			pn := fmt.Sprintf("pod#%d", i+1)
 			if !usesImage(pod.Spec.Containers, ref) {
-				fail("pod %s does not reference the expected tag %s", pn, o.Tag)
+				fail("%s does not reference the expected tag %s", pn, o.Tag)
 				continue
 			}
 			if pod.Metadata.DeletionTimestamp != "" {
-				fail("pod %s is still terminating", pn)
+				fail("%s is still terminating", pn)
 				continue
 			}
 			if pod.Status.Phase != "Running" {
@@ -249,28 +241,28 @@ func ControllerImage(ctx context.Context, o ControllerImageOptions) error {
 			running++
 			status, ok := only(pod.Status.ContainerStatuses, statusName)
 			if !ok {
-				fail("pod %s has no single controller container status, so its image ID is unknown", pn)
+				fail("%s has no single controller container status, so its image ID is unknown", pn)
 				continue
 			}
 			imageID := strings.TrimPrefix(status.ImageID, "docker-pullable://")
 			if imageID == "" || imageID == "null" {
-				fail("pod %s reports no image ID", pn)
+				fail("%s reports no image ID", pn)
 				continue
 			}
 			if !podImageIDRE.MatchString(imageID) {
-				fail("pod %s reports an image ID that is not a digest or an image ID (a tag is mutable and proves nothing)", pn)
+				fail("%s reports an image ID that is not a digest or an image ID (a tag is mutable and proves nothing)", pn)
 				continue
 			}
 			gotID, _, err := crictl(imageID)
 			switch {
 			case err != nil:
-				fail("pod %s image ID does not resolve on the node: %v", pn, err)
+				fail("%s image ID does not resolve on the node: %v", pn, err)
 			case tagErr != nil:
 				// The tag's ID is unknown, so nothing can be compared.
 			case gotID != wantID:
-				fail("pod %s runs image %s, not the tag's image %s", pn, gotID, wantID)
+				fail("%s runs image %s, not the tag's image %s", pn, gotID, wantID)
 			default:
-				fmt.Fprintf(out, "pod %s runs image %s, the same as %s\n", pn, gotID, ref)
+				fmt.Fprintf(out, "%s runs image %s, the same as %s\n", pn, gotID, ref)
 			}
 		}
 		if running == 0 {
