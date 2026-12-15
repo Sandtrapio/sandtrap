@@ -206,12 +206,6 @@ func ControllerImage(ctx context.Context, o ControllerImageOptions) error {
 	if out == nil {
 		out = io.Discard
 	}
-	var failures []string
-	fail := func(format string, args ...any) {
-		msg := fmt.Sprintf(format, args...)
-		failures = append(failures, msg)
-		fmt.Fprintf(out, "FAIL: %s\n", msg)
-	}
 	if !digestRE.MatchString(o.Digest) {
 		return invalid(out, "the expected digest must be sha256:<64 lowercase hex characters>")
 	}
@@ -223,6 +217,21 @@ func ControllerImage(ctx context.Context, o ControllerImageOptions) error {
 	}
 	ctx, cancel, drain := bound(ctx, o.Timeout)
 	defer cancel()
+	r := &report{w: out}
+	return within(o.Timeout, r, func() error { return controllerImage(ctx, o, drain, r) },
+		func(out io.Writer, _ error) error {
+			return invalid(out, "the time limit passed before the check finished")
+		})
+}
+
+// controllerImage is the work of ControllerImage, on options it has validated.
+func controllerImage(ctx context.Context, o ControllerImageOptions, drain time.Duration, out *report) error {
+	var failures []string
+	fail := func(format string, args ...any) {
+		msg := fmt.Sprintf(format, args...)
+		failures = append(failures, msg)
+		fmt.Fprintf(out, "FAIL: %s\n", msg)
+	}
 	ref := o.Repository + ":" + o.Tag
 
 	prefix, err := opexec.PrivilegedPrefix(o.Runner, o.EUID)
@@ -342,14 +351,13 @@ func ControllerImage(ctx context.Context, o ControllerImageOptions) error {
 	}
 
 	// Reading and parsing count against the limit too.
-	if len(failures) == 0 && ctx.Err() != nil {
+	if len(failures) == 0 {
+		if out.pass(ctx, "PASS: the running controller pods use %s (image %s, digest %s)\n", ref, wantID, o.Digest) {
+			return nil
+		}
 		fail("the time limit passed before the check finished")
 	}
-	if len(failures) > 0 {
-		return fmt.Errorf("%w: %d check(s) failed", ErrGateFailed, len(failures))
-	}
-	fmt.Fprintf(out, "PASS: the running controller pods use %s (image %s, digest %s)\n", ref, wantID, o.Digest)
-	return nil
+	return fmt.Errorf("%w: %d check(s) failed", ErrGateFailed, len(failures))
 }
 
 func invalid(out io.Writer, msg string) error {

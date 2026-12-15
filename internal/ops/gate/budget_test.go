@@ -165,3 +165,103 @@ func TestASuccessAfterTheDeadlineIsNotAPass(t *testing.T) {
 		t.Errorf("image verify: err = %v\n%s", err, out.String())
 	}
 }
+
+// tolerance is how far past its budget a gate may be observed to return. A gate
+// gives up spare (100ms on a 1s budget) before the budget ends. Decoding a reply
+// near the cap makes the garbage collector delay the timer by up to about 60ms
+// on a 16-core machine; the tolerance covers that on a slower, loaded CI runner,
+// where timer and goroutine scheduling are also late.
+const tolerance = 100 * time.Millisecond
+
+// The review's reproduction: a reply just under the cap arrives shortly before
+// the deadline, and decoding it takes longer than what is left.
+func TestBudgetIsAHardBoundForALargeReplyUnderTheCap(t *testing.T) {
+	const budget = time.Second
+	list := `{"items":[` + strings.Repeat("{},", 1389999) + `{}]}`
+	if len(list) >= maxOutput {
+		t.Fatalf("the reply is %d bytes, not under the cap", len(list))
+	}
+	dir := t.TempDir()
+	files := map[string]string{
+		"list":       list,
+		"deployment": deploymentOK,
+		"image":      image(cfgNew, repo+"@"+digest),
+		"endpoints":  eps(podRef(newPod, "pod-uid")),
+	}
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The list is the pods reply for one gate and the slices reply for the other.
+	fakeBinaries(t, `cd '`+dir+`'
+case "$*" in
+  crictl*) exec cat image;;
+  *"get deployment"*) exec cat deployment;;
+  *"get endpoints "*) exec cat endpoints;;
+  *) sleep 0.59; exec cat list;;
+esac`)
+	gates := map[string]func(io.Writer) error{
+		"image verify": func(out io.Writer) error {
+			return ControllerImage(context.Background(), ControllerImageOptions{
+				Runner: opexec.RealRunner{}, Namespace: "sandtrap-system", Repository: repo, Tag: tag, Digest: digest, Timeout: budget, Stdout: out,
+			})
+		},
+		"check-endpoints": func(out io.Writer) error {
+			return CollectorEndpoints(context.Background(), CollectorEndpointsOptions{
+				Runner: opexec.RealRunner{}, Namespace: "sandtrap-system", Budget: budget, Stdout: out,
+			})
+		},
+	}
+	for name, run := range gates {
+		t.Run(name, func(t *testing.T) {
+			var out bytes.Buffer
+			start := time.Now()
+			err := run(&out)
+			took := time.Since(start)
+			t.Logf("returned after %s", took)
+			if took > budget+tolerance {
+				t.Errorf("returned after %s, budget %s", took, budget)
+			}
+			if err == nil || strings.Contains(out.String(), "PASS") {
+				t.Errorf("err = %v\n%s", err, out.String())
+			}
+		})
+	}
+}
+
+// deaf is a runner that ignores cancellation: the bound does not depend on the
+// work noticing that its time is up.
+type deaf struct{ *fake }
+
+func (d deaf) Run(ctx context.Context, spec opexec.Spec) error {
+	time.Sleep(3 * time.Second)
+	return d.fake.Run(context.WithoutCancel(ctx), spec)
+}
+
+func TestBudgetIsAHardBoundWhenTheWorkDoesNotStop(t *testing.T) {
+	const budget = time.Second
+	var out bytes.Buffer
+	start := time.Now()
+	err := ControllerImage(context.Background(), ControllerImageOptions{
+		Runner: deaf{healthy()}, Namespace: "sandtrap-system", Repository: repo, Tag: tag, Digest: digest, Timeout: budget, Stdout: &out,
+	})
+	if took := time.Since(start); took > budget+tolerance {
+		t.Errorf("image verify returned after %s", took)
+	}
+	if !errors.Is(err, ErrGateFailed) || !strings.Contains(out.String(), "FAIL: the time limit passed") || strings.Contains(out.String(), "PASS") {
+		t.Errorf("image verify: err = %v\n%s", err, out.String())
+	}
+
+	out.Reset()
+	start = time.Now()
+	err = CollectorEndpoints(context.Background(), CollectorEndpointsOptions{
+		Runner: deaf{cluster()}, Namespace: "sandtrap-system", Budget: budget, Stdout: &out,
+	})
+	if took := time.Since(start); took > budget+tolerance {
+		t.Errorf("check-endpoints returned after %s", took)
+	}
+	if !errors.Is(err, ErrBudgetExhausted) || !errors.Is(err, ErrKubectlFailed) || !strings.Contains(out.String(), "FAIL: budget of 1s exhausted") {
+		t.Errorf("check-endpoints: err = %v\n%s", err, out.String())
+	}
+}

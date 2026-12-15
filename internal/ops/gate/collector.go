@@ -135,18 +135,32 @@ func CollectorEndpoints(ctx context.Context, o CollectorEndpointsOptions) error 
 	}
 	ctx, cancel, drain := bound(ctx, o.Budget)
 	defer cancel()
+	r := &report{w: out}
+	return within(o.Budget, r, func() error { return retryEndpoints(ctx, o, drain, r) },
+		func(out io.Writer, last error) error {
+			if last == nil {
+				last = fmt.Errorf("%w (timed out before a check finished)", ErrKubectlFailed)
+			}
+			return exhausted(out, o.Budget, last)
+		})
+}
 
+// retryEndpoints is the work of CollectorEndpoints, on options with defaults.
+func retryEndpoints(ctx context.Context, o CollectorEndpointsOptions, drain time.Duration, out *report) error {
 	var last error
 	for attempt := 1; ; attempt++ {
 		count, err := checkEndpoints(ctx, o, drain)
 		if err == nil {
-			fmt.Fprintf(out, "PASS: %d ready endpoint(s) behind otel-collector, all pods of the new Deployment\n", count)
-			return nil
+			if out.pass(ctx, "PASS: %d ready endpoint(s) behind otel-collector, all pods of the new Deployment\n", count) {
+				return nil
+			}
+			err = fmt.Errorf("%w (timed out before the check finished)", ErrKubectlFailed)
 		}
 		fmt.Fprintf(out, "attempt %d: %v\n", attempt, err)
 		// An attempt the budget cut off does not replace what a complete one saw.
 		if last == nil || ctx.Err() == nil {
 			last = err
+			out.saw(last)
 		}
 		select {
 		case <-ctx.Done():
