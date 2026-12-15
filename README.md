@@ -410,6 +410,8 @@ go run ./cmd/sandtrap-ops host install-k3s
 go run ./cmd/sandtrap-ops host ensure-wsl-docker-mount
 go run ./cmd/sandtrap-ops secrets gen-password 32
 go run ./cmd/sandtrap-ops image publish
+go run ./cmd/sandtrap-ops image verify --tag 0.1.1 --digest "$DIGEST"   # DIGEST=sha256:... from the image push
+go run ./cmd/sandtrap-ops collector check-endpoints
 go run ./cmd/sandtrap-ops fixture prepare
 go run ./cmd/sandtrap-ops postgres migrate --runner-id sha256:<64-hex-digits>
 go run ./cmd/sandtrap-ops postgres verify-privileges
@@ -420,7 +422,10 @@ go run ./cmd/sandtrap-ops bootstrap --backup-confirmed
 
 Image, migration, privilege, backup, and restore commands preserve
 `--namespace` and `--timeout`; image and relevant PostgreSQL commands accept
-`--image`. Migration requires `--runner-id`. Image import also accepts
+`--image`. `image verify` and `collector check-endpoints` are read-only cutover
+gates; see the
+[Maintainer Runbook](docs/operations/Maintainer%20Runbook%20%E2%80%94%20Control%20Plane%20and%20Telemetry.md#collector-rename-sb-160).
+`collector check-endpoints` takes `--namespace` and `--budget`. Migration requires `--runner-id`. Image import also accepts
 `--skip-build` and `--skip-sync`; restore accepts `--evidence-dir`; bootstrap
 accepts `--backup-confirmed`, `--yes`, `--skip-controller`, `--skip-argocd-apps`, and
 `--ghcr-token-file`. Image publish also accepts `--ghcr-token-file`. Prefer
