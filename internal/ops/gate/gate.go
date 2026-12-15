@@ -47,16 +47,44 @@ const (
 	maxSpare = 200 * time.Millisecond
 )
 
+// maxOutput bounds one command's reply, and with it the time spent parsing. The
+// gates' objects are a few kilobytes on this single-node platform.
+const maxOutput = 4 << 20
+
+var errTooLarge = errors.New("output too large")
+
+// capped keeps at most maxOutput bytes. It has no ReadFrom, so every byte goes
+// through Write.
+type capped struct {
+	buf  bytes.Buffer
+	over bool
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	if c.buf.Len()+len(p) > maxOutput {
+		c.over = true
+		return 0, errTooLarge
+	}
+	return c.buf.Write(p)
+}
+
 // output runs a command and returns its stdout only: kubectl and crictl write
 // warnings to stderr beside good JSON. Stderr goes to the null device, so
-// nothing from it is held open or printed.
+// nothing from it is held open or printed. Nothing starts after the deadline,
+// and an answer that arrives after it is not accepted.
 func output(ctx context.Context, r opexec.Runner, drain time.Duration, name string, args []string) ([]byte, error) {
-	var stdout bytes.Buffer
-	err := r.Run(ctx, opexec.Spec{Name: name, Args: args, Stdout: &stdout, WaitDelay: drain})
-	if err != nil && ctx.Err() != nil {
-		err = fmt.Errorf("%w: %w", ctx.Err(), err)
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	return stdout.Bytes(), err
+	var stdout capped
+	err := r.Run(ctx, opexec.Spec{Name: name, Args: args, Stdout: &stdout, WaitDelay: drain})
+	switch {
+	case stdout.over:
+		return nil, errTooLarge
+	case ctx.Err() != nil:
+		return nil, ctx.Err()
+	}
+	return stdout.buf.Bytes(), err
 }
 
 // describe says what kind of failure err is, without printing command text.
@@ -65,6 +93,8 @@ func describe(err error) string {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timed out"
+	case errors.Is(err, errTooLarge):
+		return "output too large"
 	case errors.Is(err, context.Canceled):
 		return "cancelled"
 	case errors.Is(err, exec.ErrWaitDelay):
@@ -247,6 +277,10 @@ func ControllerImage(ctx context.Context, o ControllerImageOptions) error {
 	} else {
 		running := 0
 		for i, pod := range pods.Items {
+			if ctx.Err() != nil {
+				fail("the time limit passed before every pod was checked")
+				break
+			}
 			// Pods are never named: no part of an API-supplied name prints.
 			pn := fmt.Sprintf("pod#%d", i+1)
 			// A finished pod runs nothing, whatever it referenced.
@@ -307,6 +341,10 @@ func ControllerImage(ctx context.Context, o ControllerImageOptions) error {
 		}
 	}
 
+	// Reading and parsing count against the limit too.
+	if len(failures) == 0 && ctx.Err() != nil {
+		fail("the time limit passed before the check finished")
+	}
 	if len(failures) > 0 {
 		return fmt.Errorf("%w: %d check(s) failed", ErrGateFailed, len(failures))
 	}

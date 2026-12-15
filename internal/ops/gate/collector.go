@@ -280,6 +280,9 @@ func checkEndpoints(ctx context.Context, o CollectorEndpointsOptions, drain time
 	// An old pod is the more useful thing to report, wherever it is listed.
 	var first error
 	for _, t := range append(fromSlices, fromEndpoints...) {
+		if ctx.Err() != nil {
+			break
+		}
 		err := checkTarget(ctx, o, drain, t, deployment.Metadata.UID)
 		if errors.Is(err, ErrOldPodListed) {
 			return 0, err
@@ -287,6 +290,11 @@ func checkEndpoints(ctx context.Context, o CollectorEndpointsOptions, drain time
 		if first == nil {
 			first = err
 		}
+	}
+	// Reading and parsing count against the budget too: a check that did not
+	// finish inside it did not pass.
+	if first == nil && ctx.Err() != nil {
+		first = fmt.Errorf("%w (timed out before every address was checked)", ErrKubectlFailed)
 	}
 	return len(fromEndpoints), first
 }

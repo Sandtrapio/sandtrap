@@ -206,7 +206,7 @@ Two things still point at the old name until you act, so the cutover is ordered.
 
    The pod's `imageID` does not have to equal the pushed digest. On the K3s node the pod has reported one digest while the pushed digest was another, and the node listed both against the same local image. Do not compare the two texts yourself.
 
-   A command that fails, times out or returns something unreadable is a failure, never a pass. `--timeout` (default `1m`) bounds the whole check. The output labels pods `pod#1`, `pod#2` and so on, in the order `kubectl -n sandtrap-system get pods -l app.kubernetes.io/name=sandtrap-controller` lists them, and prints no pod name or command output. To see the registry's digest from another machine, `docker buildx imagetools inspect ghcr.io/stbulmer/sandtrap-controller:0.1.1` needs a prior `docker login ghcr.io`, because the package is private.
+   A command that fails, times out or returns something unreadable or larger than 4 MiB is a failure, never a pass. `--timeout` (default `1m`) bounds the whole check. The output labels pods `pod#1`, `pod#2` and so on, in the order `kubectl -n sandtrap-system get pods -l app.kubernetes.io/name=sandtrap-controller` lists them, and prints no pod name or command output. To see the registry's digest from another machine, `docker buildx imagetools inspect ghcr.io/stbulmer/sandtrap-controller:0.1.1` needs a prior `docker login ghcr.io`, because the package is private.
 
    The kubelet takes `imageID` from the container runtime's image ID when the runtime returns one (see `pkg/kubelet/kuberuntime/kuberuntime_container.go` in kubernetes/kubernetes and `internal/cri/server/container_status.go` and `internal/cri/server/images/image_status.go` in containerd). This gate has not been run on a cluster.
 
@@ -245,7 +245,7 @@ Two things still point at the old name until you act, so the cutover is ordered.
 
    The old pod can linger while it terminates, so the command tries again every 3 seconds until it passes or its budget is used up (`--budget`, default `30s`, a bound on the whole check). The default table of `kubectl get endpoints` shows only IP addresses and ports, so it is not evidence. It exits `0` with a `PASS:` line only when one attempt shows all of these:
 
-   - Every `kubectl` call succeeded.
+   - Every `kubectl` call succeeded, with a reply of at most 4 MiB.
    - The `Endpoints` object and the `EndpointSlice`s of the Service each have at least one ready address. In an `EndpointSlice`, an endpoint is ready unless `conditions.ready` is explicitly `false`. Addresses that are not ready do not count.
    - Every ready address has a `targetRef` to a `Pod` in `sandtrap-system`, and the chain holds by UID: the `targetRef` is that pod, the pod's `controller: true` owner is a `ReplicaSet`, and that ReplicaSet's `controller: true` owner is the Deployment `otel-collector`. Names alone are never compared.
    - Every ready entry lists at least one address, and each address is one of that pod's own IPs (`status.podIP` or `status.podIPs`). A correct `targetRef` on a wrong address fails.
