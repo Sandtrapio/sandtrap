@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	opsbootstrap "github.com/sandtrap/platform/internal/ops/bootstrap"
+	"github.com/sandtrap/platform/internal/ops/gate"
 	opsimage "github.com/sandtrap/platform/internal/ops/image"
 )
 
@@ -433,5 +434,36 @@ func TestTelemetrySmokeFailureReturnsOne(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "telemetry smoke failed") {
 		t.Fatalf("stderr = %q", stderr.String())
+	}
+}
+
+// A gate that does not pass exits 1. A bad argument exits 2 and runs nothing.
+func TestGateCommandsExitCodes(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	for _, args := range [][]string{
+		{"image", "verify", "--tag", "0.1.1", "--digest", digest},
+		{"collector", "check-endpoints"},
+	} {
+		deps := fakeDependencies(&dispatchState{})
+		deps.imageVerify = func(context.Context, imageVerifyOptions) error { return gate.ErrGateFailed }
+		deps.collectorCheckEndpoints = func(context.Context, collectorCheckOptions) error { return gate.ErrBudgetExhausted }
+		if code := run(args, deps); code != 1 {
+			t.Errorf("run(%v) with a failing gate = %d, want 1", args, code)
+		}
+		state := &dispatchState{}
+		if code := run(append(args, "--help"), fakeDependencies(state)); code != 0 || state.command != "" {
+			t.Errorf("run(%v --help) = %d, dispatched %q", args, code, state.command)
+		}
+	}
+	for _, args := range [][]string{
+		{"image", "verify", "--tag", "0.1.1", "--digest", "sha256:PASTE_THE_64_HEX_CHARACTERS"},
+		{"image", "verify", "--tag", "0.1.1", "--digest", digest, "--timeout", "0s"},
+		{"collector", "check-endpoints", "--budget", "0s"},
+		{"collector", "check-endpoints", "--namespace", "Bad"},
+	} {
+		state := &dispatchState{}
+		if code := run(args, fakeDependencies(state)); code != 2 || state.command != "" {
+			t.Errorf("run(%v) = %d, dispatched %q; want 2 and nothing", args, code, state.command)
+		}
 	}
 }
