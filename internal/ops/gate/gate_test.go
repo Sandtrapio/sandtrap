@@ -246,6 +246,20 @@ func TestControllerImageReadsTheControllerContainerByName(t *testing.T) {
 	}
 }
 
+// SB-212 defect 2: a tag says nothing about which content is running, even when
+// the node resolves it to the right image.
+func TestControllerImageRejectsAMutableImageID(t *testing.T) {
+	for _, id := range []string{ref, repo + ":latest", "docker-pullable://" + ref, repo, "sha256:2222", "2222222222222222222222222222222222222222222222222222222222222222", ref + "@" + digest} {
+		f := healthy()
+		f.on(podsKey, reply{data: pods(pod("sandtrap-controller-aaa", ref, "Running", id))})
+		f.on(crictlKey(strings.TrimPrefix(id, "docker-pullable://")), reply{data: image(cfgNew, repo+"@"+digest)})
+		out, err := runImage(f, nil)
+		if !errors.Is(err, ErrGateFailed) || strings.Contains(out, "PASS") {
+			t.Errorf("image ID %q passed: err = %v\n%s", id, err, out)
+		}
+	}
+}
+
 // Names and IDs from the API are printed only when they have a known shape.
 func TestControllerImageDoesNotPrintFreeFormValues(t *testing.T) {
 	f := healthy()

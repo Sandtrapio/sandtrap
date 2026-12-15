@@ -19,12 +19,14 @@ import (
 )
 
 var (
-	imageIDRE  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	digestRE   = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	dnsNameRE  = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
-	imageRefRE = regexp.MustCompile(`^[A-Za-z0-9./_:@-]+$`)
-	repoRefRE  = regexp.MustCompile(`^[A-Za-z0-9./_-]+$`)
-	tagValueRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
+	imageIDRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	digestRE  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	dnsNameRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
+	// podImageIDRE is what a pod may report as the running image: a bare image
+	// ID or a repository digest. A tag is mutable and proves nothing.
+	podImageIDRE = regexp.MustCompile(`^([a-z0-9][a-z0-9._/-]*@)?sha256:[0-9a-f]{64}$`)
+	repoRefRE    = regexp.MustCompile(`^[A-Za-z0-9./_-]+$`)
+	tagValueRE   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
 )
 
 // output runs a command with the pipe-drain bound when the runner has one.
@@ -254,8 +256,8 @@ func ControllerImage(ctx context.Context, o ControllerImageOptions) error {
 				fail("pod %s reports no image ID", pn)
 				continue
 			}
-			if !imageRefRE.MatchString(imageID) {
-				fail("pod %s reports an image ID in an unexpected form", pn)
+			if !podImageIDRE.MatchString(imageID) {
+				fail("pod %s reports an image ID that is not a digest or an image ID (a tag is mutable and proves nothing)", pn)
 				continue
 			}
 			gotID, _, err := crictl(imageID)
