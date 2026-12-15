@@ -135,14 +135,18 @@ func CollectorEndpoints(ctx context.Context, o CollectorEndpointsOptions) error 
 	}
 	ctx, cancel, drain := bound(ctx, o.Budget)
 	defer cancel()
-	r := &report{w: out}
-	return within(o.Budget, r, func() error { return retryEndpoints(ctx, o, drain, r) },
+	r := newReport(out)
+	err := within(o.Budget, r, func() error { return retryEndpoints(ctx, o, drain, r) },
 		func(out io.Writer, last error) error {
 			if last == nil {
 				last = fmt.Errorf("%w (timed out before a check finished)", ErrKubectlFailed)
 			}
 			return exhausted(out, o.Budget, last)
 		})
+	if errors.Is(err, ErrNotWritten) {
+		return errors.Join(ErrBudgetExhausted, err)
+	}
+	return err
 }
 
 // retryEndpoints is the work of CollectorEndpoints, on options with defaults.

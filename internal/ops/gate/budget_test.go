@@ -166,13 +166,6 @@ func TestASuccessAfterTheDeadlineIsNotAPass(t *testing.T) {
 	}
 }
 
-// tolerance is how far past its budget a gate may be observed to return. A gate
-// gives up spare (100ms on a 1s budget) before the budget ends. Decoding a reply
-// near the cap makes the garbage collector delay the timer by up to about 60ms
-// on a 16-core machine; the tolerance covers that on a slower, loaded CI runner,
-// where timer and goroutine scheduling are also late.
-const tolerance = 100 * time.Millisecond
-
 // The review's reproduction: a reply just under the cap arrives shortly before
 // the deadline, and decoding it takes longer than what is left.
 func TestBudgetIsAHardBoundForALargeReplyUnderTheCap(t *testing.T) {
@@ -220,7 +213,7 @@ esac`)
 			err := run(&out)
 			took := time.Since(start)
 			t.Logf("returned after %s", took)
-			if took > budget+tolerance {
+			if took > budget+SchedulingAllowance {
 				t.Errorf("returned after %s, budget %s", took, budget)
 			}
 			if err == nil || strings.Contains(out.String(), "PASS") {
@@ -246,7 +239,7 @@ func TestBudgetIsAHardBoundWhenTheWorkDoesNotStop(t *testing.T) {
 	err := ControllerImage(context.Background(), ControllerImageOptions{
 		Runner: deaf{healthy()}, Namespace: "sandtrap-system", Repository: repo, Tag: tag, Digest: digest, Timeout: budget, Stdout: &out,
 	})
-	if took := time.Since(start); took > budget+tolerance {
+	if took := time.Since(start); took > budget+SchedulingAllowance {
 		t.Errorf("image verify returned after %s", took)
 	}
 	if !errors.Is(err, ErrGateFailed) || !strings.Contains(out.String(), "FAIL: the time limit passed") || strings.Contains(out.String(), "PASS") {
@@ -258,10 +251,30 @@ func TestBudgetIsAHardBoundWhenTheWorkDoesNotStop(t *testing.T) {
 	err = CollectorEndpoints(context.Background(), CollectorEndpointsOptions{
 		Runner: deaf{cluster()}, Namespace: "sandtrap-system", Budget: budget, Stdout: &out,
 	})
-	if took := time.Since(start); took > budget+tolerance {
+	if took := time.Since(start); took > budget+SchedulingAllowance {
 		t.Errorf("check-endpoints returned after %s", took)
 	}
 	if !errors.Is(err, ErrBudgetExhausted) || !errors.Is(err, ErrKubectlFailed) || !strings.Contains(out.String(), "FAIL: budget of 1s exhausted") {
 		t.Errorf("check-endpoints: err = %v\n%s", err, out.String())
+	}
+}
+
+type brokenWriter struct{}
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("no space left on device") }
+
+// A PASS that could not be written was not reported.
+func TestAPassThatCannotBeWrittenIsNotAPass(t *testing.T) {
+	err := ControllerImage(context.Background(), ControllerImageOptions{
+		Runner: healthy(), Namespace: "sandtrap-system", Repository: repo, Tag: tag, Digest: digest, Timeout: time.Second, Stdout: brokenWriter{},
+	})
+	if !errors.Is(err, ErrGateFailed) {
+		t.Errorf("image verify: err = %v", err)
+	}
+	err = CollectorEndpoints(context.Background(), CollectorEndpointsOptions{
+		Runner: cluster(), Namespace: "sandtrap-system", Budget: time.Second, Stdout: brokenWriter{},
+	})
+	if !errors.Is(err, ErrBudgetExhausted) {
+		t.Errorf("check-endpoints: err = %v", err)
 	}
 }

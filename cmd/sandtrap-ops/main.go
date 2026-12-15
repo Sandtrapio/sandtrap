@@ -515,9 +515,10 @@ func runImageVerify(args []string, deps dependencies) int {
 	if code := validateNamespaceTimeout(deps, *namespace, *timeout); code != 0 {
 		return code
 	}
-	return operationResult("image verify", deps.imageVerify(deps.ctx, imageVerifyOptions{
+	by := gateDeadline(*timeout)
+	return gateResult("image verify", deps.imageVerify(deps.ctx, imageVerifyOptions{
 		Repository: *repository, Tag: *tag, Digest: *digest, Namespace: *namespace, Timeout: *timeout,
-	}), deps)
+	}), deps, by)
 }
 
 func runCollector(args []string, deps dependencies) int {
@@ -542,9 +543,10 @@ func runCollector(args []string, deps dependencies) int {
 	if code := validateNamespaceTimeout(deps, *namespace, *budget); code != 0 {
 		return code
 	}
-	return operationResult("collector check-endpoints", deps.collectorCheckEndpoints(deps.ctx, collectorCheckOptions{
+	by := gateDeadline(*budget)
+	return gateResult("collector check-endpoints", deps.collectorCheckEndpoints(deps.ctx, collectorCheckOptions{
 		Namespace: *namespace, Budget: *budget,
-	}), deps)
+	}), deps, by)
 }
 
 func runFixture(args []string, deps dependencies) int {
@@ -808,6 +810,35 @@ func commandError(deps dependencies, message string) int {
 	fmt.Fprintln(deps.stderr, message)
 	return 2
 }
+
+// gateDeadline is when a gate command stops waiting for its diagnostic, counted
+// from now.
+func gateDeadline(budget string) time.Time {
+	d, _ := time.ParseDuration(budget) // validated; an overflow counts as no time
+	return gate.ReportBy(time.Now(), d)
+}
+
+// gateResult is operationResult for a gate command. Its diagnostic must not hold
+// the process past its budget when nothing is reading stderr.
+func gateResult(name string, err error, deps dependencies, by time.Time) int {
+	if err == nil {
+		return 0
+	}
+	written := make(chan struct{})
+	go func() {
+		defer close(written)
+		operationResult(name, err, deps)
+	}()
+	select {
+	case <-written:
+	case <-time.After(max(time.Until(by), minDiagnosticWait)):
+	}
+	return 1
+}
+
+// minDiagnosticWait lets a writable stderr take the diagnostic when the gate
+// used all of its time. It is well inside gate.SchedulingAllowance.
+const minDiagnosticWait = 20 * time.Millisecond
 
 func operationResult(name string, err error, deps dependencies) int {
 	if err == nil {

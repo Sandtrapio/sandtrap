@@ -206,31 +206,35 @@ func ControllerImage(ctx context.Context, o ControllerImageOptions) error {
 	if out == nil {
 		out = io.Discard
 	}
-	if !digestRE.MatchString(o.Digest) {
-		return invalid(out, "the expected digest must be sha256:<64 lowercase hex characters>")
-	}
-	if !tagValueRE.MatchString(o.Tag) || !repoRefRE.MatchString(o.Repository) {
-		return invalid(out, "the repository or tag is not valid")
-	}
 	if o.Timeout <= 0 {
 		o.Timeout = time.Minute
 	}
 	ctx, cancel, drain := bound(ctx, o.Timeout)
 	defer cancel()
-	r := &report{w: out}
-	return within(o.Timeout, r, func() error { return controllerImage(ctx, o, drain, r) },
+	r := newReport(out)
+	err := within(o.Timeout, r, func() error { return controllerImage(ctx, o, drain, r) },
 		func(out io.Writer, _ error) error {
 			return invalid(out, "the time limit passed before the check finished")
 		})
+	if errors.Is(err, ErrNotWritten) {
+		return fmt.Errorf("%w: %w", ErrGateFailed, err)
+	}
+	return err
 }
 
-// controllerImage is the work of ControllerImage, on options it has validated.
+// controllerImage is the work of ControllerImage.
 func controllerImage(ctx context.Context, o ControllerImageOptions, drain time.Duration, out *report) error {
 	var failures []string
 	fail := func(format string, args ...any) {
 		msg := fmt.Sprintf(format, args...)
 		failures = append(failures, msg)
 		fmt.Fprintf(out, "FAIL: %s\n", msg)
+	}
+	if !digestRE.MatchString(o.Digest) {
+		return invalid(out, "the expected digest must be sha256:<64 lowercase hex characters>")
+	}
+	if !tagValueRE.MatchString(o.Tag) || !repoRefRE.MatchString(o.Repository) {
+		return invalid(out, "the repository or tag is not valid")
 	}
 	ref := o.Repository + ":" + o.Tag
 
