@@ -102,7 +102,7 @@ Optional later: GitHub Pro + rulesets (path-based rules, clearer bypass lists), 
 
 ## Continuous integration
 
-Three workflows run on a pull request:
+Four workflows run on a pull request:
 
 * **`.github/workflows/pipeline.yml`** — a thin caller into the shared `stbulmer/platform-pipeline` reusable workflows, pinned to `@v1`:
   * `ci` → lint (`golangci-lint`, on) and build, Go `1.27.x`. `enable-unit-test` stays off here — Sandtrap's own `unit` job below is the authoritative unit-test gate, not this shared one.
@@ -119,7 +119,8 @@ Three workflows run on a pull request:
   | `log-gateway` | No | Runs the real collector image against the log ingest gateway's committed config (SB-164); not a required check |
 
   Job names are the check names GitHub shows and what branch protection requires above — renaming one breaks the protection rule until Settings is updated too.
-* **`.github/workflows/web.yml`** — runs only when `web/**` changes; see [Seeing the test results](#seeing-the-test-results) below.
+* **`.github/workflows/web-ci.yml`** — a thin caller into `ci.yml@v1` with `language: node` for `web/`, run only when `web/**` or `web-ci.yml` itself changes (a change to the workflow runs it). Its job id is `web`, so the checks read `web / lint` (`npm run lint`, the TypeScript check), `web / build` (`npm run build`) and `web / unit-test` (`npm test`, Node's test runner). They are not required checks yet. The commands are passed explicitly because the shared workflow's script detection does not work (SB-226).
+* **`.github/workflows/web.yml`** — the Playwright `e2e` job. It runs when `web/**` or the Go code the portal serves changes; see [Seeing the test results](#seeing-the-test-results) below.
 
 ## Seeing the portal pages
 

@@ -36,6 +36,7 @@ The Playwright suite relies on this DOM, so keep it when changing the markup:
 | Path | What it is |
 | --- | --- |
 | `src/` | The app: `App.tsx` (one fetch per load), `api.ts` (request, timeout, failure causes), `model.ts` (contract, grouping, labels), `StatusPage.tsx`, `ChecksTable.tsx` |
+| `test/` | Unit tests (`npm test`) |
 | `src/fixtures.check.ts` | Not bundled. `tsc` checks that the e2e fixtures still satisfy the `Report` type |
 | `e2e/` | Playwright suite (`tests/`), the Go mock API (`mockapi/`) and its fixtures, and `run.sh` |
 | `design/` | The approved design: screenshots of each state, the prototype source (reference only), tokens, notes |
@@ -49,6 +50,12 @@ npm ci
 npm run dev        # http://localhost:5173, /api proxied to STATUS_API_URL (default http://127.0.0.1:8090)
 ```
 
+## Lint
+
+```bash
+npm run lint       # tsc --noEmit
+```
+
 ## Build
 
 ```bash
@@ -59,6 +66,16 @@ npm run build      # tsc --noEmit && vite build, output in dist/
 Go embed still compiles on a fresh checkout.
 
 ## Test
+
+Unit tests of the status rules in `src/model.ts` run with Node's own test runner, with no extra dependency:
+
+```bash
+cd web && npm test        # node --test "test/**/*.test.ts"
+```
+
+They need Node 22.18 or newer (CI uses 24). They live in `test/`. `tsc` does not check that folder (it has no Node types); Node strips the types when it runs them.
+
+The browser suite:
 
 ```bash
 cd web/e2e && npm ci && npx playwright install chromium && cd ..   # prerequisite: once per checkout

@@ -1,0 +1,38 @@
+# Thin caller: platform-pipeline ci @v1 for the portal UI (SB-58). Checks: web / lint, web / build, web / unit-test.
+# Separate from web.yml so these run only when web/** changes, or when this file changes (so a change
+# to the workflow runs it). web.yml also runs e2e for Go paths.
+name: Web CI
+
+on:
+  pull_request:
+    paths:
+      - 'web/**'
+      - '.github/workflows/web-ci.yml'
+  push:
+    branches: [master, main]
+    paths:
+      - 'web/**'
+      - '.github/workflows/web-ci.yml'
+
+permissions: {}
+
+# One run per ref: a new push cancels the run still going for the same branch.
+concurrency:
+  group: web-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    uses: stbulmer/platform-pipeline/.github/workflows/ci.yml@v1
+    permissions:
+      contents: read
+    with:
+      language: node
+      working-directory: web
+      node-version: "24"
+      # Explicit because ci.yml@v1 cannot find the scripts on its own (SB-226): its
+      # `npm run | grep` detection never matches, so lint and test would fail and
+      # build would pass without building. Drop these three lines once SB-226 is fixed.
+      lint-command: npm run lint
+      build-command: npm run build
+      test-command: npm test

@@ -5,7 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "lint": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
+    "pretest": "node -e \"if (process.getBuiltinModule('fs').globSync('test/**/*.test.ts').length === 0) { console.error('No unit tests found under web/test'); process.exit(1); }\"",
+    "test": "node --test \"test/**/*.test.ts\"",
     "preview": "vite preview"
   },
   "dependencies": {
