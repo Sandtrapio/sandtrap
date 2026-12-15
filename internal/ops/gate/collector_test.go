@@ -56,7 +56,7 @@ func endpoint(ref, conditions string) string {
 	return "{" + strings.Join(fields, ",") + "}"
 }
 
-func slices(endpoints ...string) string {
+func sliceList(endpoints ...string) string {
 	return `{"items":[{"endpoints":[` + strings.Join(endpoints, ",") + `]}]}`
 }
 
@@ -79,7 +79,7 @@ const (
 func cluster() *fake {
 	f := newFake()
 	f.on(epKey, reply{data: eps(podRef(newPod, "pod-uid"))})
-	f.on(slicesKey, reply{data: slices(endpoint(podRef(newPod, "pod-uid"), `"ready":true`))})
+	f.on(slicesKey, reply{data: sliceList(endpoint(podRef(newPod, "pod-uid"), `"ready":true`))})
 	f.on(podKey(newPod), reply{data: objectJSON("pod-uid", owner("ReplicaSet", newRS, "rs-uid", true))})
 	f.on(rsKey(newRS), reply{data: objectJSON("rs-uid", owner("Deployment", "otel-collector", "dep-uid", true))})
 	f.on(depKey, reply{data: objectJSON("dep-uid")})
@@ -189,11 +189,11 @@ func TestCollectorEndpointsChecksEndpointSlices(t *testing.T) {
 		name, slices string
 		state        error
 	}{
-		{"unset readiness without a pod", slices(endpoint("", "")), ErrForeignEndpoint},
-		{"unset readiness on an unrelated pod", slices(endpoint(podRef(newPod, "pod-uid"), `"ready":true`), endpoint(unrelated, "")), ErrForeignEndpoint},
-		{"null readiness on an old pod", slices(endpoint(podRef(oldPod, "old"), `"ready":null`)), ErrOldPodListed},
+		{"unset readiness without a pod", sliceList(endpoint("", "")), ErrForeignEndpoint},
+		{"unset readiness on an unrelated pod", sliceList(endpoint(podRef(newPod, "pod-uid"), `"ready":true`), endpoint(unrelated, "")), ErrForeignEndpoint},
+		{"null readiness on an old pod", sliceList(endpoint(podRef(oldPod, "old"), `"ready":null`)), ErrOldPodListed},
 		{"no slices", `{"items":[]}`, ErrNoEndpoints},
-		{"nothing ready in the slices", slices(endpoint(podRef(newPod, "pod-uid"), `"ready":false`)), ErrNoEndpoints},
+		{"nothing ready in the slices", sliceList(endpoint(podRef(newPod, "pod-uid"), `"ready":false`)), ErrNoEndpoints},
 		{"unreadable", "{", ErrKubectlFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -209,7 +209,7 @@ func TestCollectorEndpointsIgnoresNotReady(t *testing.T) {
 	f := cluster()
 	f.on(epKey, reply{data: `{"subsets":[{"addresses":[` + addresses([]string{podRef(newPod, "pod-uid")})[0] +
 		`],"notReadyAddresses":[` + addresses([]string{podRef(oldPod, "old")})[0] + `]}]}`})
-	f.on(slicesKey, reply{data: slices(
+	f.on(slicesKey, reply{data: sliceList(
 		endpoint(podRef(oldPod, "old"), `"ready":false`),
 		endpoint(podRef(newPod, "pod-uid"), ""),
 	)})
@@ -282,7 +282,7 @@ func TestCollectorEndpointsPrintsNoAPIStrings(t *testing.T) {
 	} {
 		f := cluster()
 		f.on(epKey, reply{data: eps(ref)})
-		f.on(slicesKey, reply{data: slices(endpoint(ref, ""))})
+		f.on(slicesKey, reply{data: sliceList(endpoint(ref, ""))})
 		f.on(podKey(secret), reply{data: objectJSON("pod-uid", owner("ReplicaSet", newRS, "rs-uid", true))})
 		out, _ := runEndpoints(f, 100*time.Millisecond)
 		if strings.Contains(out, "opaquevalue") {

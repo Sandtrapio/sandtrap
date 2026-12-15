@@ -13,6 +13,7 @@ import (
 	"io"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -141,10 +142,11 @@ type crictlImage struct {
 }
 
 // ControllerImage proves that the running controller pods use the pushed
-// image. It checks that the Deployment and every pod reference the tag, that
-// each running pod's imageID (a repo digest or a config digest) resolves in the
-// node's runtime to the same image ID as the tag, and that the pushed digest
-// is an exact entry among the tag's repo digests.
+// image. It passes when the Deployment and every pod reference the tag, and the
+// controller container's imageID (a repo digest or an image ID) of every running
+// pod resolves in the node's runtime to the tag's image, whose repo digests
+// include <repository>@<pushed digest>. The imageID itself need not be the
+// pushed digest.
 func ControllerImage(ctx context.Context, o ControllerImageOptions) error {
 	out := o.Stdout
 	if out == nil {
@@ -204,14 +206,10 @@ func ControllerImage(ctx context.Context, o ControllerImageOptions) error {
 	if tagErr != nil {
 		fail("tag %s on the node: %v", o.Tag, tagErr)
 	}
+	// The pushed content, named for the expected repository.
+	pushed := o.Repository + "@" + o.Digest
 	if tagErr == nil {
-		found := false
-		for _, d := range repoDigests {
-			if i := strings.LastIndex(d, "@"); i >= 0 && d[i+1:] == o.Digest {
-				found = true
-			}
-		}
-		if found {
+		if slices.Contains(repoDigests, pushed) {
 			fmt.Fprintf(out, "pushed digest %s is among the repo digests of %s\n", o.Digest, ref)
 		} else {
 			fail("pushed digest %s is not among the repo digests of the tag on the node", o.Digest)
@@ -253,7 +251,7 @@ func ControllerImage(ctx context.Context, o ControllerImageOptions) error {
 				fail("%s reports an image ID that is not a digest or an image ID (a tag is mutable and proves nothing)", pn)
 				continue
 			}
-			gotID, _, err := crictl(imageID)
+			gotID, gotDigests, err := crictl(imageID)
 			switch {
 			case err != nil:
 				fail("%s image ID does not resolve on the node: %v", pn, err)
@@ -261,6 +259,10 @@ func ControllerImage(ctx context.Context, o ControllerImageOptions) error {
 				// The tag's ID is unknown, so nothing can be compared.
 			case gotID != wantID:
 				fail("%s runs image %s, not the tag's image %s", pn, gotID, wantID)
+			case !slices.Contains(gotDigests, pushed):
+				// The pass condition. imageID need not be the pushed digest: a
+				// node can list several repo digests for one image.
+				fail("%s runs an image whose repo digests do not include the pushed digest", pn)
 			default:
 				fmt.Fprintf(out, "%s runs image %s, the same as %s\n", pn, gotID, ref)
 			}

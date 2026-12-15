@@ -343,3 +343,35 @@ func TestControllerImagePrintsNoPodNames(t *testing.T) {
 		}
 	}
 }
+
+// Seen on the K3s node on 2026-12-13: the pod reports one repository digest, a
+// different one was pushed, and the node lists both against one local image.
+func twoDigestNode(repoDigests ...string) *fake {
+	reported := repo + "@sha256:" + strings.Repeat("7", 64)
+	f := healthy()
+	f.on(podsKey, reply{data: pods(pod("sandtrap-controller-aaa", ref, "Running", reported))})
+	node := reply{data: image(cfgNew, append([]string{reported}, repoDigests...)...)}
+	f.on(crictlKey(ref), node)
+	f.on(crictlKey(reported), node)
+	return f
+}
+
+func TestControllerImagePassesWhenTheNodeListsBothDigests(t *testing.T) {
+	out, err := runImage(twoDigestNode(repo+"@"+digest), nil)
+	if err != nil {
+		t.Fatalf("err = %v\n%s", err, out)
+	}
+}
+
+func TestControllerImageFailsWithoutThePushedDigestForTheRepository(t *testing.T) {
+	for name, others := range map[string][]string{
+		"absent":                   nil,
+		"under another repository": {"ghcr.io/stbulmer/something-else@" + digest},
+		"repository is a suffix":   {"mirror.example/" + repo + "@" + digest},
+	} {
+		out, err := runImage(twoDigestNode(others...), nil)
+		if !errors.Is(err, ErrGateFailed) || strings.Contains(out, "PASS") {
+			t.Errorf("%s: err = %v\n%s", name, err, out)
+		}
+	}
+}
