@@ -248,6 +248,7 @@ Two things still point at the old name until you act, so the cutover is ordered.
    - Every `kubectl` call succeeded.
    - The `Endpoints` object and the `EndpointSlice`s of the Service each have at least one ready address. In an `EndpointSlice`, an endpoint is ready unless `conditions.ready` is explicitly `false`. Addresses that are not ready do not count.
    - Every ready address has a `targetRef` to a `Pod` in `sandtrap-system`, and the chain holds by UID: the `targetRef` is that pod, the pod's `controller: true` owner is a `ReplicaSet`, and that ReplicaSet's `controller: true` owner is the Deployment `otel-collector`. Names alone are never compared.
+   - Every ready entry lists at least one address, and each address is one of that pod's own IPs (`status.podIP` or `status.podIPs`). A correct `targetRef` on a wrong address fails.
 
    On failure it prints `FAIL: budget of 30s exhausted; last state:` with one of `kubectl failed`, `no endpoints`, `an old pod is still listed` or `an address is not a new collector pod`, and it prints no name or command output. Stop there, and read the objects with `kubectl -n sandtrap-system get endpoints,endpointslices,pods -o wide`. Then run `go run ./cmd/sandtrap platform status` again; `backend.otel_collector` must still be healthy. This gate has not been run on a cluster.
 

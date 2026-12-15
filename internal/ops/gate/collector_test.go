@@ -61,8 +61,9 @@ func sliceList(endpoints ...string) string {
 }
 
 // objectJSON is a Pod, ReplicaSet or Deployment with its UID and owner references.
+// The pod IPs matter only for a Pod.
 func objectJSON(uid string, owners ...string) string {
-	return fmt.Sprintf(`{"metadata":{"uid":%q,"ownerReferences":[%s]}}`, uid, strings.Join(owners, ","))
+	return fmt.Sprintf(`{"metadata":{"uid":%q,"ownerReferences":[%s]},"status":{"podIP":"10.42.0.9","podIPs":[{"ip":"10.42.0.9"}]}}`, uid, strings.Join(owners, ","))
 }
 
 func owner(kind, name, uid string, controller bool) string {
@@ -297,4 +298,42 @@ func TestCollectorEndpointsKeepsTheStateWhenTheBudgetCutsAnAttemptOff(t *testing
 	f := cluster()
 	f.on(epKey, reply{data: eps(podRef(oldPod, "old-uid"))}, reply{block: true})
 	mustFail(t, f, ErrOldPodListed)
+}
+
+// A correct targetRef does not say where traffic goes: every address must be an
+// IP of the referenced pod.
+func TestCollectorEndpointsChecksTheAddressesAgainstThePod(t *testing.T) {
+	ref := podRef(newPod, "pod-uid")
+	good := endpoint(ref, `"ready":true`)
+	withAddresses := func(list string) string {
+		return strings.Replace(good, `"addresses":["10.42.0.9"]`, `"addresses":`+list, 1)
+	}
+	for _, tc := range []struct{ name, key, data string }{
+		{"Endpoints ip is another address", epKey, strings.Replace(eps(ref), "10.42.0.9", "10.42.0.77", 1)},
+		{"Endpoints address has no ip", epKey, strings.Replace(eps(ref), `"ip":"10.42.0.9",`, "", 1)},
+		{"slice address is another address", slicesKey, sliceList(withAddresses(`["10.42.0.77"]`))},
+		{"slice has no address", slicesKey, sliceList(withAddresses(`[]`))},
+		{"one slice address of two is foreign", slicesKey, sliceList(withAddresses(`["10.42.0.9","10.42.0.77"]`))},
+		{"slice address is not an IP", slicesKey, sliceList(withAddresses(`["collector.example"]`))},
+		{"pod reports no IP", podKey(newPod), strings.Split(objectJSON("pod-uid", owner("ReplicaSet", newRS, "rs-uid", true)), `,"status"`)[0] + "}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := cluster()
+			f.on(tc.key, reply{data: tc.data})
+			mustFail(t, f, ErrForeignEndpoint)
+		})
+	}
+}
+
+// A dual-stack pod has two IPs, and one address can be written in two ways.
+func TestCollectorEndpointsAcceptsEveryIPOfThePod(t *testing.T) {
+	f := cluster()
+	ref := podRef(newPod, "pod-uid")
+	f.on(podKey(newPod), reply{data: strings.Replace(objectJSON("pod-uid", owner("ReplicaSet", newRS, "rs-uid", true)),
+		`[{"ip":"10.42.0.9"}]`, `[{"ip":"10.42.0.9"},{"ip":"fd00::9"}]`, 1)})
+	f.on(slicesKey, reply{data: sliceList(endpoint(ref, ""),
+		strings.Replace(endpoint(ref, ""), "10.42.0.9", "fd00:0:0:0:0:0:0:9", 1))})
+	if out, err := runEndpoints(f, time.Second); err != nil {
+		t.Fatalf("err = %v\n%s", err, out)
+	}
 }

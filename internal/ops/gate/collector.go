@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -51,6 +52,7 @@ type objectRef struct {
 type endpoints struct {
 	Subsets []struct {
 		Addresses []struct {
+			IP        string     `json:"ip"`
 			TargetRef *objectRef `json:"targetRef"`
 		} `json:"addresses"`
 	} `json:"subsets"`
@@ -70,6 +72,7 @@ type endpointSlices struct {
 			Conditions struct {
 				Ready *bool `json:"ready"`
 			} `json:"conditions"`
+			Addresses []string   `json:"addresses"`
 			TargetRef *objectRef `json:"targetRef"`
 		} `json:"endpoints"`
 	} `json:"items"`
@@ -81,6 +84,37 @@ type object struct {
 		UID             string     `json:"uid"`
 		OwnerReferences []ownerRef `json:"ownerReferences"`
 	} `json:"metadata"`
+	// Status is read for a Pod only.
+	Status struct {
+		PodIP  string `json:"podIP"`
+		PodIPs []struct {
+			IP string `json:"ip"`
+		} `json:"podIPs"`
+	} `json:"status"`
+}
+
+// target is one ready entry: where traffic goes and the object it is said to be.
+type target struct {
+	ips []string
+	ref *objectRef
+}
+
+// hasIPs reports whether there is at least one address and each is an IP of the pod.
+func (pod object) hasIPs(ips []string) bool {
+	own := map[netip.Addr]bool{}
+	for _, v := range append([]struct {
+		IP string `json:"ip"`
+	}{{pod.Status.PodIP}}, pod.Status.PodIPs...) {
+		if a, err := netip.ParseAddr(v.IP); err == nil {
+			own[a] = true
+		}
+	}
+	for _, v := range ips {
+		if a, err := netip.ParseAddr(v); err != nil || !own[a] {
+			return false
+		}
+	}
+	return len(ips) > 0
 }
 
 // CollectorEndpoints retries until the otel-collector Service has ready
@@ -160,7 +194,8 @@ func isName(n string) bool { return len(n) <= 253 && dnsNameRE.MatchString(n) }
 
 // checkTarget follows endpoint -> Pod -> ReplicaSet -> Deployment by UID. A name
 // only says which object to fetch. It is never the comparison.
-func checkTarget(ctx context.Context, o CollectorEndpointsOptions, drain time.Duration, ref *objectRef, deploymentUID string) error {
+func checkTarget(ctx context.Context, o CollectorEndpointsOptions, drain time.Duration, t target, deploymentUID string) error {
+	ref := t.ref
 	switch {
 	case ref == nil:
 		return fmt.Errorf("%w: it has no targetRef", ErrForeignEndpoint)
@@ -177,6 +212,9 @@ func checkTarget(ctx context.Context, o CollectorEndpointsOptions, drain time.Du
 	}
 	if pod.Metadata.UID != ref.UID {
 		return fmt.Errorf("%w: its targetRef uid is not the uid of the pod of that name", ErrForeignEndpoint)
+	}
+	if !pod.hasIPs(t.ips) {
+		return fmt.Errorf("%w: its address is not an IP of its pod", ErrForeignEndpoint)
 	}
 	rsRef, ok := controllerOwner(pod.Metadata.OwnerReferences, "ReplicaSet")
 	if !ok || !isName(rsRef.Name) {
@@ -196,16 +234,16 @@ func checkTarget(ctx context.Context, o CollectorEndpointsOptions, drain time.Du
 	return nil
 }
 
-// readyTargets returns the targetRef of every ready address of the Endpoints
+// readyTargets returns every ready address of the Endpoints
 // object and, separately, of every ready endpoint of its EndpointSlices.
-func readyTargets(ctx context.Context, o CollectorEndpointsOptions, drain time.Duration) (fromEndpoints, fromSlices []*objectRef, err error) {
+func readyTargets(ctx context.Context, o CollectorEndpointsOptions, drain time.Duration) (fromEndpoints, fromSlices []target, err error) {
 	var ep endpoints
 	if err := get(ctx, o, drain, &ep, "endpoints", "otel-collector"); err != nil {
 		return nil, nil, err
 	}
 	for _, subset := range ep.Subsets {
 		for _, addr := range subset.Addresses {
-			fromEndpoints = append(fromEndpoints, addr.TargetRef)
+			fromEndpoints = append(fromEndpoints, target{[]string{addr.IP}, addr.TargetRef})
 		}
 	}
 	var list endpointSlices
@@ -215,7 +253,7 @@ func readyTargets(ctx context.Context, o CollectorEndpointsOptions, drain time.D
 	for _, slice := range list.Items {
 		for _, e := range slice.Endpoints {
 			if e.Conditions.Ready == nil || *e.Conditions.Ready {
-				fromSlices = append(fromSlices, e.TargetRef)
+				fromSlices = append(fromSlices, target{e.Addresses, e.TargetRef})
 			}
 		}
 	}
@@ -241,8 +279,8 @@ func checkEndpoints(ctx context.Context, o CollectorEndpointsOptions, drain time
 	}
 	// An old pod is the more useful thing to report, wherever it is listed.
 	var first error
-	for _, ref := range append(fromSlices, fromEndpoints...) {
-		err := checkTarget(ctx, o, drain, ref, deployment.Metadata.UID)
+	for _, t := range append(fromSlices, fromEndpoints...) {
+		err := checkTarget(ctx, o, drain, t, deployment.Metadata.UID)
 		if errors.Is(err, ErrOldPodListed) {
 			return 0, err
 		}
