@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	opsbootstrap "github.com/sandtrap/platform/internal/ops/bootstrap"
+	"github.com/sandtrap/platform/internal/ops/gate"
+	opsimage "github.com/sandtrap/platform/internal/ops/image"
 )
 
 type dispatchState struct {
@@ -75,6 +77,16 @@ func fakeDependencies(state *dispatchState) dependencies {
 			state.options = opts
 			return nil
 		},
+		imageVerify: func(_ context.Context, opts imageVerifyOptions) error {
+			state.command = "image verify"
+			state.options = opts
+			return nil
+		},
+		collectorCheckEndpoints: func(_ context.Context, opts collectorCheckOptions) error {
+			state.command = "collector check-endpoints"
+			state.options = opts
+			return nil
+		},
 		telemetrySmoke: func(_ context.Context, opts telemetrySmokeOptions) error {
 			state.command = "telemetry smoke"
 			state.options = opts
@@ -102,6 +114,8 @@ func TestRunShowsHelp(t *testing.T) {
 				"secrets gen-password",
 				"image import",
 				"image publish",
+				"image verify",
+				"collector check-endpoints",
 				"fixture prepare",
 				"postgres migrate",
 				"postgres verify-privileges",
@@ -183,6 +197,18 @@ func TestRunDispatchesEverySubcommandAndPreservesFlags(t *testing.T) {
 			args:        []string{"postgres", "restore-drill", "--namespace", "other-system", "--timeout", "30m", "--evidence-dir", "/tmp/evidence"},
 			wantCommand: "postgres restore-drill",
 			wantOptions: postgresRestoreOptions{Namespace: "other-system", Timeout: "30m", EvidenceDir: "/tmp/evidence"},
+		},
+		{
+			name:        "image verify",
+			args:        []string{"image", "verify", "--tag", "0.1.1", "--digest", "sha256:" + strings.Repeat("a", 64), "--timeout", "90s"},
+			wantCommand: "image verify",
+			wantOptions: imageVerifyOptions{Repository: opsimage.DefaultRepository, Tag: "0.1.1", Digest: "sha256:" + strings.Repeat("a", 64), Namespace: "sandtrap-system", Timeout: "90s"},
+		},
+		{
+			name:        "collector check-endpoints",
+			args:        []string{"collector", "check-endpoints", "--budget", "45s"},
+			wantCommand: "collector check-endpoints",
+			wantOptions: collectorCheckOptions{Namespace: "sandtrap-system", Budget: "45s"},
 		},
 		{
 			name:        "telemetry smoke flags",
@@ -287,6 +313,14 @@ func TestInvalidArgumentsReturnUsageExitCode(t *testing.T) {
 		{"postgres", "backup", "--namespace", "Bad"},
 		{"postgres", "backup", "--timeout", "0m"},
 		{"postgres", "restore-drill", "--evidence-dir="},
+		{"image", "verify"},
+		{"image", "verify", "--tag", "0.1.1"},
+		{"image", "verify", "--tag", "0.1.1", "--digest", "sha256:abc"},
+		{"image", "verify", "--tag", "0.1.1", "--digest", "sha256:" + strings.Repeat("a", 64), "extra"},
+		{"collector"},
+		{"collector", "unknown"},
+		{"collector", "check-endpoints", "--budget", "soon"},
+		{"collector", "check-endpoints", "extra"},
 		{"telemetry"},
 		{"telemetry", "unknown"},
 		{"telemetry", "smoke", "extra"},
@@ -400,5 +434,36 @@ func TestTelemetrySmokeFailureReturnsOne(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "telemetry smoke failed") {
 		t.Fatalf("stderr = %q", stderr.String())
+	}
+}
+
+// A gate that does not pass exits 1. A bad argument exits 2 and runs nothing.
+func TestGateCommandsExitCodes(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	for _, args := range [][]string{
+		{"image", "verify", "--tag", "0.1.1", "--digest", digest},
+		{"collector", "check-endpoints"},
+	} {
+		deps := fakeDependencies(&dispatchState{})
+		deps.imageVerify = func(context.Context, imageVerifyOptions) error { return gate.ErrGateFailed }
+		deps.collectorCheckEndpoints = func(context.Context, collectorCheckOptions) error { return gate.ErrBudgetExhausted }
+		if code := run(args, deps); code != 1 {
+			t.Errorf("run(%v) with a failing gate = %d, want 1", args, code)
+		}
+		state := &dispatchState{}
+		if code := run(append(args, "--help"), fakeDependencies(state)); code != 0 || state.command != "" {
+			t.Errorf("run(%v --help) = %d, dispatched %q", args, code, state.command)
+		}
+	}
+	for _, args := range [][]string{
+		{"image", "verify", "--tag", "0.1.1", "--digest", "sha256:PASTE_THE_64_HEX_CHARACTERS"},
+		{"image", "verify", "--tag", "0.1.1", "--digest", digest, "--timeout", "0s"},
+		{"collector", "check-endpoints", "--budget", "0s"},
+		{"collector", "check-endpoints", "--namespace", "Bad"},
+	} {
+		state := &dispatchState{}
+		if code := run(args, fakeDependencies(state)); code != 2 || state.command != "" {
+			t.Errorf("run(%v) = %d, dispatched %q; want 2 and nothing", args, code, state.command)
+		}
 	}
 }

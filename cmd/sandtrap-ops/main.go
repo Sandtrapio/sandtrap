@@ -15,6 +15,7 @@ import (
 	"github.com/sandtrap/platform/internal/controllerclient"
 	opsbootstrap "github.com/sandtrap/platform/internal/ops/bootstrap"
 	opsfixture "github.com/sandtrap/platform/internal/ops/fixture"
+	"github.com/sandtrap/platform/internal/ops/gate"
 	"github.com/sandtrap/platform/internal/ops/host"
 	opsimage "github.com/sandtrap/platform/internal/ops/image"
 	"github.com/sandtrap/platform/internal/ops/opexec"
@@ -34,6 +35,8 @@ Usage:
   sandtrap-ops secrets gen-password [length]
   sandtrap-ops image import [--image <reference>] [--namespace <name>] [--timeout <duration>] [--skip-build] [--skip-deploy]
   sandtrap-ops image publish [--tag <tag>] [--repository <name>] [--namespace <name>] [--timeout <duration>] [--ghcr-token-file <path>] [--skip-build] [--skip-push] [--skip-bump] [--skip-sync]
+  sandtrap-ops image verify --tag <tag> --digest sha256:<64 hex> [--repository <name>] [--namespace <name>] [--timeout <duration>]
+  sandtrap-ops collector check-endpoints [--namespace <name>] [--budget <duration>]
   sandtrap-ops fixture prepare [--kind http_api_fixture|dependency_emulator] [--tag 0.1.0] [--namespace <name>] [--timeout <duration>] [--skip-build] [--skip-import] [--skip-controller-env]
   sandtrap-ops postgres migrate --runner-id <sha256:image-id> [--image <reference>] [--namespace <name>] [--timeout <duration>]
   sandtrap-ops postgres verify-privileges [--image <reference>] [--namespace <name>] [--timeout <duration>]
@@ -46,6 +49,17 @@ telemetry smoke drives the http-api fixture through the controller (default http
 or SANDTRAP_CONTROLLER_URL), sends one request with a unique marker, and reads logs, metrics and
 traces back through the controller's scoped queries. It needs kubectl access and the controller
 port-forward. Logs and traces match the marker. Metrics match the sandbox ID.
+
+image verify is the runbook's controller image gate. It proves that the running controller pods use
+the pushed image: the Deployment and every pod reference the tag, and each running pod's controller
+container reports a digest or image ID (never a tag) that resolves on the node (crictl) to the tag's
+image, whose repo digests include <repository>@<digest>. --timeout bounds the whole check.
+
+collector check-endpoints retries for --budget (default 30s, a bound on the whole check) until every
+ready address of the otel-collector Endpoints and EndpointSlices is, by UID, a pod of a ReplicaSet of
+the Deployment otel-collector, and each of the two lists at least one.
+
+Both gates fail closed and print no API-supplied names and no command output.
 
 Exit codes: 0 success, 1 operation failure, 2 invalid arguments.`
 
@@ -64,15 +78,28 @@ type imageImportOptions struct {
 }
 
 type imagePublishOptions struct {
-	Repository      string
-	Tag             string
-	Namespace       string
-	Timeout         string
-	GHCRTokenFile   string
-	SkipBuild       bool
-	SkipPush        bool
-	SkipBump        bool
-	SkipSync        bool
+	Repository    string
+	Tag           string
+	Namespace     string
+	Timeout       string
+	GHCRTokenFile string
+	SkipBuild     bool
+	SkipPush      bool
+	SkipBump      bool
+	SkipSync      bool
+}
+
+type imageVerifyOptions struct {
+	Repository string
+	Tag        string
+	Digest     string
+	Namespace  string
+	Timeout    string
+}
+
+type collectorCheckOptions struct {
+	Namespace string
+	Budget    string
 }
 
 type fixturePrepareOptions struct {
@@ -135,6 +162,8 @@ type dependencies struct {
 	generatePassword         func(int) (string, error)
 	imageImport              func(context.Context, imageImportOptions) error
 	imagePublish             func(context.Context, imagePublishOptions) error
+	imageVerify              func(context.Context, imageVerifyOptions) error
+	collectorCheckEndpoints  func(context.Context, collectorCheckOptions) error
 	fixturePrepare           func(context.Context, fixturePrepareOptions) error
 	postgresMigrate          func(context.Context, postgresMigrateOptions) error
 	postgresVerifyPrivileges func(context.Context, postgresVerifyOptions) error
@@ -210,6 +239,25 @@ func liveDependencies(stdout, stderr io.Writer) dependencies {
 				Timeout: opts.Timeout, RegistryTokenFile: opts.GHCRTokenFile,
 				SkipBuild: opts.SkipBuild, SkipPush: opts.SkipPush,
 				SkipBump: opts.SkipBump, SkipSync: opts.SkipSync,
+			})
+		},
+		imageVerify: func(ctx context.Context, opts imageVerifyOptions) error {
+			timeout, err := time.ParseDuration(opts.Timeout)
+			if err != nil {
+				return err
+			}
+			return gate.ControllerImage(ctx, gate.ControllerImageOptions{
+				Runner: runner, EUID: euid, Namespace: opts.Namespace, Repository: opts.Repository,
+				Tag: opts.Tag, Digest: opts.Digest, Timeout: timeout, Stdout: stdout,
+			})
+		},
+		collectorCheckEndpoints: func(ctx context.Context, opts collectorCheckOptions) error {
+			budget, err := time.ParseDuration(opts.Budget)
+			if err != nil {
+				return err
+			}
+			return gate.CollectorEndpoints(ctx, gate.CollectorEndpointsOptions{
+				Runner: runner, Namespace: opts.Namespace, Budget: budget, Stdout: stdout,
 			})
 		},
 		fixturePrepare: func(ctx context.Context, opts fixturePrepareOptions) error {
@@ -291,6 +339,8 @@ func run(args []string, deps dependencies) int {
 		return runSecrets(args[1:], deps)
 	case "image":
 		return runImage(args[1:], deps)
+	case "collector":
+		return runCollector(args[1:], deps)
 	case "fixture":
 		return runFixture(args[1:], deps)
 	case "postgres":
@@ -380,6 +430,8 @@ func runImage(args []string, deps dependencies) int {
 		return runImageImport(args[1:], deps)
 	case "publish":
 		return runImagePublish(args[1:], deps)
+	case "verify":
+		return runImageVerify(args[1:], deps)
 	default:
 		return commandError(deps, fmt.Sprintf("unknown image subcommand %q", args[0]))
 	}
@@ -436,6 +488,65 @@ func runImagePublish(args []string, deps dependencies) int {
 		GHCRTokenFile: *ghcrTokenFile, SkipBuild: *skipBuild, SkipPush: *skipPush,
 		SkipBump: *skipBump, SkipSync: *skipSync,
 	}), deps)
+}
+
+func runImageVerify(args []string, deps dependencies) int {
+	flags := commandFlagSet("image verify", "sandtrap-ops image verify --tag <tag> --digest sha256:<64 hex> [options]", deps)
+	repository := flags.String("repository", opsimage.DefaultRepository, "controller image repository")
+	tag := flags.String("tag", "", "expected controller image tag, for example 0.1.1 (required)")
+	digest := flags.String("digest", "", "digest that image publish reported for the push, sha256:<64 hex> (required)")
+	namespace := flags.String("namespace", defaultNamespace, "Kubernetes namespace")
+	timeout := flags.String("timeout", "1m", "time limit for the whole check")
+	if code, done := parseFlags(flags, args); done {
+		return code
+	}
+	if flags.NArg() != 0 {
+		return commandError(deps, "image verify does not accept positional arguments")
+	}
+	if err := validate.Tag(*tag); err != nil {
+		return commandError(deps, "--tag is required: "+err.Error())
+	}
+	if err := validate.Digest(*digest); err != nil {
+		return commandError(deps, err.Error())
+	}
+	if err := validate.Image(*repository + ":" + *tag); err != nil {
+		return commandError(deps, err.Error())
+	}
+	if code := validateNamespaceTimeout(deps, *namespace, *timeout); code != 0 {
+		return code
+	}
+	by := gateDeadline(*timeout)
+	return gateResult("image verify", deps.imageVerify(deps.ctx, imageVerifyOptions{
+		Repository: *repository, Tag: *tag, Digest: *digest, Namespace: *namespace, Timeout: *timeout,
+	}), deps, by)
+}
+
+func runCollector(args []string, deps dependencies) int {
+	if groupHelp(args, deps) {
+		return 0
+	}
+	if len(args) == 0 {
+		return commandError(deps, "collector requires a subcommand")
+	}
+	if args[0] != "check-endpoints" {
+		return commandError(deps, fmt.Sprintf("unknown collector subcommand %q", args[0]))
+	}
+	flags := commandFlagSet("collector check-endpoints", "sandtrap-ops collector check-endpoints [options]", deps)
+	namespace := flags.String("namespace", defaultNamespace, "Kubernetes namespace")
+	budget := flags.String("budget", "30s", "wall-clock budget for the whole check, including every kubectl call")
+	if code, done := parseFlags(flags, args[1:]); done {
+		return code
+	}
+	if flags.NArg() != 0 {
+		return commandError(deps, "collector check-endpoints does not accept positional arguments")
+	}
+	if code := validateNamespaceTimeout(deps, *namespace, *budget); code != 0 {
+		return code
+	}
+	by := gateDeadline(*budget)
+	return gateResult("collector check-endpoints", deps.collectorCheckEndpoints(deps.ctx, collectorCheckOptions{
+		Namespace: *namespace, Budget: *budget,
+	}), deps, by)
 }
 
 func runFixture(args []string, deps dependencies) int {
@@ -699,6 +810,35 @@ func commandError(deps dependencies, message string) int {
 	fmt.Fprintln(deps.stderr, message)
 	return 2
 }
+
+// gateDeadline is when a gate command stops waiting for its diagnostic, counted
+// from now.
+func gateDeadline(budget string) time.Time {
+	d, _ := time.ParseDuration(budget) // validated; an overflow counts as no time
+	return gate.ReportBy(time.Now(), d)
+}
+
+// gateResult is operationResult for a gate command. Its diagnostic must not hold
+// the process past its budget when nothing is reading stderr.
+func gateResult(name string, err error, deps dependencies, by time.Time) int {
+	if err == nil {
+		return 0
+	}
+	written := make(chan struct{})
+	go func() {
+		defer close(written)
+		operationResult(name, err, deps)
+	}()
+	select {
+	case <-written:
+	case <-time.After(max(time.Until(by), minDiagnosticWait)):
+	}
+	return 1
+}
+
+// minDiagnosticWait lets a writable stderr take the diagnostic when the gate
+// used all of its time. It is well inside gate.SchedulingAllowance.
+const minDiagnosticWait = 20 * time.Millisecond
 
 func operationResult(name string, err error, deps dependencies) int {
 	if err == nil {

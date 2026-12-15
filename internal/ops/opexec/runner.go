@@ -28,6 +28,11 @@ type Spec struct {
 	Stdin  io.Reader
 	Stdout io.Writer
 	Stderr io.Writer
+	// WaitDelay, when positive, bounds how long Run waits on I/O pipes after
+	// the command exits or its context ends. A run cut off this way after a
+	// successful exit returns an error that satisfies
+	// errors.Is(err, exec.ErrWaitDelay). Zero waits for all output.
+	WaitDelay time.Duration
 }
 
 // DefaultWaitDelay is how long BoundedOutput waits on I/O pipes after the
@@ -48,7 +53,7 @@ type BoundedRunner interface {
 }
 
 // RealRunner shells out with os/exec. Run and Output wait for the command's
-// output to end, as exec does by default.
+// output to end, as exec does by default, unless a Spec sets WaitDelay.
 type RealRunner struct {
 	// WaitDelay is the pipe-drain bound for BoundedOutput. Zero means
 	// DefaultWaitDelay.
@@ -64,6 +69,7 @@ func (RealRunner) Run(ctx context.Context, spec Spec) error {
 	cmd.Stdin = spec.Stdin
 	cmd.Stdout = spec.Stdout
 	cmd.Stderr = spec.Stderr
+	cmd.WaitDelay = spec.WaitDelay
 	return cmd.Run()
 }
 
