@@ -109,8 +109,11 @@ func CollectorEndpoints(ctx context.Context, o CollectorEndpointsOptions) error 
 			fmt.Fprintf(out, "PASS: %d ready endpoint(s) behind otel-collector, all pods of the new Deployment\n", count)
 			return nil
 		}
-		last = err
 		fmt.Fprintf(out, "attempt %d: %v\n", attempt, err)
+		// An attempt the budget cut off does not replace what a complete one saw.
+		if last == nil || ctx.Err() == nil {
+			last = err
+		}
 		select {
 		case <-ctx.Done():
 			return exhausted(out, o.Budget, last)
@@ -205,11 +208,11 @@ func readyTargets(ctx context.Context, o CollectorEndpointsOptions, drain time.D
 			fromEndpoints = append(fromEndpoints, addr.TargetRef)
 		}
 	}
-	var slices endpointSlices
-	if err := get(ctx, o, drain, &slices, "endpointslices", "-l", "kubernetes.io/service-name=otel-collector"); err != nil {
+	var list endpointSlices
+	if err := get(ctx, o, drain, &list, "endpointslices", "-l", "kubernetes.io/service-name=otel-collector"); err != nil {
 		return nil, nil, err
 	}
-	for _, slice := range slices.Items {
+	for _, slice := range list.Items {
 		for _, e := range slice.Endpoints {
 			if e.Conditions.Ready == nil || *e.Conditions.Ready {
 				fromSlices = append(fromSlices, e.TargetRef)

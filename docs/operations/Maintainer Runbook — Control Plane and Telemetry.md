@@ -199,7 +199,7 @@ Two things still point at the old name until you act, so the cutover is ordered.
 
    It exits `0` and ends with a `PASS:` line only when all of these hold. Otherwise it prints a `FAIL:` line for each thing it could not prove and exits non-zero. Then stop: do not go on to the collector gates.
 
-   - The Deployment `sandtrap-controller` and every controller pod reference `ghcr.io/stbulmer/sandtrap-controller:0.1.1` in their `controller` container, and no controller pod is terminating. If an old pod is still going away, wait and run it again.
+   - The Deployment `sandtrap-controller` and every controller pod reference `ghcr.io/stbulmer/sandtrap-controller:0.1.1` in their `controller` container, and no controller pod is terminating. Finished pods (`Failed`, for example evicted, or `Succeeded`) are ignored. If an old pod is still going away, wait and run it again.
    - At least one controller pod is running.
    - In every running pod, the `controller` container (never a sidecar) is running, and its `imageID` is a repository digest or a bare image ID. A tag is rejected.
    - That `imageID` resolves on the node (`crictl inspecti`) to the same image as the tag `0.1.1`, and that image's `repoDigests` contains `ghcr.io/stbulmer/sandtrap-controller@<your digest>` exactly.
@@ -208,7 +208,7 @@ Two things still point at the old name until you act, so the cutover is ordered.
 
    A command that fails, times out or returns something unreadable is a failure, never a pass. `--timeout` (default `1m`) bounds the whole check. The output labels pods `pod#1`, `pod#2` and so on, in the order `kubectl -n sandtrap-system get pods -l app.kubernetes.io/name=sandtrap-controller` lists them, and prints no pod name or command output. To see the registry's digest from another machine, `docker buildx imagetools inspect ghcr.io/stbulmer/sandtrap-controller:0.1.1` needs a prior `docker login ghcr.io`, because the package is private.
 
-   The kubelet takes `imageID` from the container runtime's image ID when the runtime returns one (see `pkg/kubelet/kuberuntime/kuberuntime_container.go` in kubernetes/kubernetes and `internal/cri/server/container_status.go` and `internal/cri/server/images/image_status.go` in containerd).
+   The kubelet takes `imageID` from the container runtime's image ID when the runtime returns one (see `pkg/kubelet/kuberuntime/kuberuntime_container.go` in kubernetes/kubernetes and `internal/cri/server/container_status.go` and `internal/cri/server/images/image_status.go` in containerd). This gate has not been run on a cluster.
 
    The probe URL can be overridden with `OTEL_COLLECTOR_HEALTH_URL`, but the controller chart has no setting for it and a hand edit of the Deployment is reverted by Argo CD, so the new image is the supported path. The controller does not expose the probe target it uses, so the image digest is the proof of which code runs.
 
@@ -249,7 +249,7 @@ Two things still point at the old name until you act, so the cutover is ordered.
    - The `Endpoints` object and the `EndpointSlice`s of the Service each have at least one ready address. In an `EndpointSlice`, an endpoint is ready unless `conditions.ready` is explicitly `false`. Addresses that are not ready do not count.
    - Every ready address has a `targetRef` to a `Pod` in `sandtrap-system`, and the chain holds by UID: the `targetRef` is that pod, the pod's `controller: true` owner is a `ReplicaSet`, and that ReplicaSet's `controller: true` owner is the Deployment `otel-collector`. Names alone are never compared.
 
-   On failure it prints `FAIL: budget of 30s exhausted; last state:` with one of `kubectl failed`, `no endpoints`, `an old pod is still listed` or `an address is not a new collector pod`, and it prints no name or command output. Stop there, and read the objects with `kubectl -n sandtrap-system get endpoints,endpointslices,pods -o wide`. Then run `go run ./cmd/sandtrap platform status` again; `backend.otel_collector` must still be healthy.
+   On failure it prints `FAIL: budget of 30s exhausted; last state:` with one of `kubectl failed`, `no endpoints`, `an old pod is still listed` or `an address is not a new collector pod`, and it prints no name or command output. Stop there, and read the objects with `kubectl -n sandtrap-system get endpoints,endpointslices,pods -o wide`. Then run `go run ./cmd/sandtrap platform status` again; `backend.otel_collector` must still be healthy. This gate has not been run on a cluster.
 
 `sandtrap-ops bootstrap` also removes objects that Argo CD reports as needing pruning for the observability applications. It now defers that removal until every other resource of the application is Synced and Healthy, which for the collector means the new Deployment has rolled out. That check does not look at the controller, so on an existing install do step 1 (and prove it) before you run bootstrap, or the controller probe fails after the old Service is pruned.
 

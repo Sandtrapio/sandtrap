@@ -53,7 +53,7 @@ type BoundedRunner interface {
 }
 
 // RealRunner shells out with os/exec. Run and Output wait for the command's
-// output to end, as exec does by default.
+// output to end, as exec does by default, unless a Spec sets WaitDelay.
 type RealRunner struct {
 	// WaitDelay is the pipe-drain bound for BoundedOutput. Zero means
 	// DefaultWaitDelay.

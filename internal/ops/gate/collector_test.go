@@ -290,3 +290,11 @@ func TestCollectorEndpointsPrintsNoAPIStrings(t *testing.T) {
 		}
 	}
 }
+
+// The budget can cut off an attempt. That must not replace what the last
+// complete attempt saw.
+func TestCollectorEndpointsKeepsTheStateWhenTheBudgetCutsAnAttemptOff(t *testing.T) {
+	f := cluster()
+	f.on(epKey, reply{data: eps(podRef(oldPod, "old-uid"))}, reply{block: true})
+	mustFail(t, f, ErrOldPodListed)
+}

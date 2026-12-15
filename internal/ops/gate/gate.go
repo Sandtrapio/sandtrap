@@ -21,7 +21,7 @@ import (
 )
 
 var (
-	imageIDRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	// digestRE is the form of a manifest digest and of an image ID.
 	digestRE  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	dnsNameRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
 	// podImageIDRE is what a pod may report as the running image: a bare image
@@ -209,7 +209,7 @@ func ControllerImage(ctx context.Context, o ControllerImageOptions) error {
 		if json.Unmarshal(data, &img) != nil || img.Status == nil {
 			return "", nil, errors.New("crictl inspecti returned no image status")
 		}
-		if !imageIDRE.MatchString(img.Status.ID) {
+		if !digestRE.MatchString(img.Status.ID) {
 			return "", nil, errors.New("crictl inspecti returned a missing or malformed image id")
 		}
 		return img.Status.ID, img.Status.RepoDigests, nil
@@ -249,6 +249,10 @@ func ControllerImage(ctx context.Context, o ControllerImageOptions) error {
 		for i, pod := range pods.Items {
 			// Pods are never named: no part of an API-supplied name prints.
 			pn := fmt.Sprintf("pod#%d", i+1)
+			// A finished pod runs nothing, whatever it referenced.
+			if pod.Status.Phase == "Failed" || pod.Status.Phase == "Succeeded" {
+				continue
+			}
 			if !usesImage(pod.Spec.Containers, ref) {
 				fail("%s does not reference the expected tag %s", pn, o.Tag)
 				continue

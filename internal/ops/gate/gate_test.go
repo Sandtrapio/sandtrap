@@ -388,3 +388,18 @@ func TestControllerImageRequiresARunningControllerContainer(t *testing.T) {
 		}
 	}
 }
+
+// An evicted or completed pod of an earlier ReplicaSet stays listed for a long
+// time. It runs nothing, so it says nothing about the running pods.
+func TestControllerImageIgnoresFinishedPods(t *testing.T) {
+	for _, phase := range []string{"Failed", "Succeeded"} {
+		f := healthy()
+		f.on(podsKey, reply{data: pods(
+			pod("sandtrap-controller-aaa", ref, "Running", cfgNew),
+			pod("sandtrap-controller-old", repo+":0.1.0", phase, ""),
+		)})
+		if out, err := runImage(f, nil); err != nil {
+			t.Errorf("%s: err = %v\n%s", phase, err, out)
+		}
+	}
+}
