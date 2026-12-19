@@ -1,13 +1,24 @@
 name: Test
 
+# Skipped while a pull request is a draft; marking it ready starts the run (contributions.md).
+# Push to master runs it again on the merged commit: nothing enforces an up-to-date branch or these
+# jobs before a merge (contributions.md), so the pull request run does not prove that commit.
 on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   push:
     branches: [master, main]
-  pull_request:
   workflow_dispatch:
+
+# One active run per pull request: a newer event cancels it. Every other run has a group of its own,
+# because GitHub replaces a pending run in a shared group even when cancel-in-progress is false.
+concurrency:
+  group: test-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   unit:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -37,6 +48,7 @@ jobs:
 
   # Domain check for fixture/catalog PRs (Phase 3 fixture slice and later fixtures).
   catalog:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -65,6 +77,7 @@ jobs:
 
   # Domain check for controller lifecycle / resource-admission PRs.
   controller:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -84,6 +97,7 @@ jobs:
         run: go test -race ./internal/controller/... ./internal/kubernetes/...
 
   postgres-integration:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -119,6 +133,7 @@ jobs:
   # Runs the real collector image with the log ingest gateway's committed
   # config against a fake Loki (SB-164). Not a required check.
   log-gateway:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

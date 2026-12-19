@@ -1,18 +1,27 @@
 # Thin caller: platform-pipeline ci + security + build-image @v1.
+# Skipped while a pull request is a draft; marking it ready starts the run (contributions.md).
 # Domain jobs remain in test.yml. Lint/unit-test stay local until later backlog.
 # build-image is additive beside sandtrap-ops image publish (do not delete ops path).
 name: pipeline
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   push:
     branches: [master, main]
   workflow_dispatch:
 
 permissions: {}
 
+# One active run per pull request: a newer event cancels it. Every other run has a group of its own,
+# because GitHub replaces a pending run in a shared group even when cancel-in-progress is false.
+concurrency:
+  group: pipeline-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   ci:
+    if: github.event.pull_request.draft != true
     uses: stbulmer/platform-pipeline/.github/workflows/ci.yml@v1
     # A called workflow can never get more than its caller grants; without
     # this, the top-level `permissions: {}` caused startup_failure because
@@ -25,6 +34,7 @@ jobs:
       enable-lint: true
       enable-unit-test: false
   security:
+    if: github.event.pull_request.draft != true
     uses: stbulmer/platform-pipeline/.github/workflows/security.yml@v1
     # Ceiling for the shared jobs; each currently requests only contents: read.
     permissions:
@@ -37,6 +47,7 @@ jobs:
       fail-on-findings: false
   build-image:
     needs: [ci, security]
+    if: github.event.pull_request.draft != true
     uses: stbulmer/platform-pipeline/.github/workflows/build-image.yml@v1
     # Must cover everything the shared build job requests, even with
     # push: false, because the permission check happens at startup.

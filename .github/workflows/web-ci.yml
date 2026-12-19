@@ -5,6 +5,7 @@ name: Web CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
       - 'web/**'
       - '.github/workflows/web-ci.yml'
@@ -16,13 +17,16 @@ on:
 
 permissions: {}
 
-# One run per ref: a new push cancels the run still going for the same branch.
+# One active run per pull request: a newer event cancels it. Every other run has a group of its own,
+# because GitHub replaces a pending run in a shared group even when cancel-in-progress is false.
 concurrency:
-  group: web-ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: web-ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   web:
+    # Skipped while a pull request is a draft (contributions.md).
+    if: github.event.pull_request.draft != true
     uses: stbulmer/platform-pipeline/.github/workflows/ci.yml@v1
     permissions:
       contents: read

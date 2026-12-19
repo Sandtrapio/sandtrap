@@ -2,6 +2,7 @@ name: Web
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
       - 'web/**'
       - 'internal/platformstatus/**'
@@ -24,13 +25,16 @@ on:
 permissions:
   contents: read
 
-# One run per ref: a new push cancels the run still going for the same branch.
+# One active run per pull request: a newer event cancels it. Every other run has a group of its own,
+# because GitHub replaces a pending run in a shared group even when cancel-in-progress is false.
 concurrency:
-  group: web-${{ github.ref }}
-  cancel-in-progress: true
+  group: web-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   e2e:
+    # Skipped while a pull request is a draft (contributions.md).
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
