@@ -33,7 +33,17 @@ if [ "$name" = docker ]; then
   case "$1" in
     context) echo "${FAKE_DOCKER_ENDPOINT-unix:///var/run/docker.sock}" ;;
     run)
-      while [ $# -gt 0 ]; do [ "$1" = --cidfile ] && echo cid123 >"$2"; shift; done
+      # Like docker: an existing cidfile is refused. FAKE_RUN_ERROR makes the first FAKE_RUN_ERROR_TIMES
+      # runs (default: all) fail the way docker does when it cannot start a container it has created,
+      # so the cidfile is written and the container is left behind.
+      n=$(($(cat "$FAKE_LOG.runs" 2>/dev/null || echo 0) + 1)); echo "$n" >"$FAKE_LOG.runs"
+      cidfile=""
+      for a in "$@"; do [ "$prev" = --cidfile ] && cidfile=$a; prev=$a; done
+      if [ -s "$cidfile" ]; then echo "docker: Container ID file found, make sure the other container isn't running or delete $cidfile" >&2; exit 125; fi
+      if [ -n "${FAKE_RUN_ERROR:-}" ] && [ "$n" -le "${FAKE_RUN_ERROR_TIMES:-$n}" ]; then
+        echo "failed$n" >"$cidfile"; echo "$FAKE_RUN_ERROR" >&2; exit 125
+      fi
+      echo cid123 >"$cidfile"
       echo cid123 ;;
     port) echo "${FAKE_PORT-127.0.0.1:49999}" ;;
     exec) [ "$3" = psql ] && echo 7000000000000000001 ;;
@@ -252,6 +262,67 @@ func TestLocalRunnerRunsIntegrationTestsOnlyAgainstItsOwnDatabase(t *testing.T) 
 	}
 	if removed := r.matching("docker rm -f -v cid123"); len(removed) != 1 {
 		t.Errorf("container removed %d times", len(removed))
+	}
+}
+
+const bindError = "docker: Error response from daemon: driver failed programming external connectivity: Bind for 127.0.0.1:49152 failed: port is already allocated."
+
+// A host port taken between docker choosing it and starting the container is a collision, not a
+// broken run: the failed attempt is cleaned up and the run goes on once more.
+func TestLocalRunnerRetriesDockerRunOnceWhenTheHostPortIsTaken(t *testing.T) {
+	r := newRunner(t).set("FAKE_RUN_ERROR="+bindError, "FAKE_RUN_ERROR_TIMES=1")
+	output, code := r.run("postgres-integration")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, output)
+	}
+	if runs := r.matching("docker run"); len(runs) != 2 {
+		t.Fatalf("docker run called %d times, want 2", len(runs))
+	}
+	if gone := r.matching("docker rm -f -v failed1"); len(gone) != 1 {
+		t.Errorf("failed attempt's container removed %d times\n%s", len(gone), output)
+	}
+	if gone := r.matching("docker rm -f -v cid123"); len(gone) != 1 {
+		t.Errorf("final container removed %d times", len(gone))
+	}
+	if got := len(r.matching(integrationTests)); got != 1 {
+		t.Errorf("integration tests ran %d times", got)
+	}
+}
+
+func TestLocalRunnerRetriesDockerRunOnlyOnce(t *testing.T) {
+	r := newRunner(t).set("FAKE_RUN_ERROR=" + bindError)
+	output, code := r.run("postgres-integration")
+	if code != 1 || strings.Contains(output, "PASS     postgres-integration") {
+		t.Errorf("exit %d\n%s", code, output)
+	}
+	if runs := r.matching("docker run"); len(runs) != 2 {
+		t.Errorf("docker run called %d times, want 2", len(runs))
+	}
+	if gone := r.matching("docker rm -f -v failed2"); len(gone) != 1 {
+		t.Errorf("last failed container removed %d times\n%s", len(gone), output)
+	}
+	if len(r.matching(integrationTests)) != 0 {
+		t.Error("tests ran without a database")
+	}
+}
+
+func TestLocalRunnerDoesNotRetryOtherDockerRunErrors(t *testing.T) {
+	r := newRunner(t).set("FAKE_RUN_ERROR=docker: Error response from daemon: pull access denied for postgres")
+	output, code := r.run("postgres-integration")
+	if code != 1 || strings.Contains(output, "PASS     postgres-integration") {
+		t.Errorf("exit %d\n%s", code, output)
+	}
+	if runs := r.matching("docker run"); len(runs) != 1 {
+		t.Errorf("docker run called %d times, want 1", len(runs))
+	}
+	if !strings.Contains(output, "pull access denied") {
+		t.Errorf("docker's error was not shown\n%s", output)
+	}
+	if gone := r.matching("docker rm -f -v failed1"); len(gone) != 1 {
+		t.Errorf("failed container removed %d times\n%s", len(gone), output)
+	}
+	if len(r.matching(integrationTests)) != 0 {
+		t.Error("tests ran without a database")
 	}
 }
 
