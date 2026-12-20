@@ -577,7 +577,7 @@ Argo CD runs with `prune: false` and the root Application recreates a deleted Ap
 
 ### 10.3 Ingestion budget for outside senders
 
-Why: Loki has one tenant, one shared `ingestion_rate_mb: 4`, and one 40 Gi volume with 7-day retention (`infra/values/loki.yaml`). Without a limit of its own, one authorized sender could use the shared rate and fill the volume that sandbox and platform logs also need. The gateway therefore takes the outside traffic down to a budget sized to the disk, before Loki is reached.
+The gateway limits outside ingestion before it reaches Loki to preserve capacity for sandbox and platform logs. [See docs in private repo](https://github.com/stbulmer/sbade/blob/main/SECURITY_BOUNDARIES.md#sandtrap-security-boundaries).
 
 | Setting | Value | Where |
 | --- | --- | --- |

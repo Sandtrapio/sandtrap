@@ -6,12 +6,12 @@
 
 ## Context
 
-The portal has no authentication. SB-59 puts it on a public Railway URL in mock mode, so the URL needs a placeholder gate until Slice 2 decides real authentication. The existing Railway projects hold the hydroponic (Hydro) app and an unrelated worker; trial code must not touch them.
+SB-59 adds a shared-secret gate for the mock portal on Railway until Slice 2 provides authentication. The rollout must leave existing Railway projects alone. [See docs in private repo](https://github.com/stbulmer/sbade/blob/main/SECURITY_BOUNDARIES.md#sandtrap-security-boundaries).
 
 ## Decision
 
 1. **A dedicated service.** The portal runs as its own Railway service, in a new project `sandtrap-portal`. The runbook supports only that; choosing an existing project needs the runbook revised and re-reviewed first. It shares no project, variable or database with the existing services. Teardown is deleting that service.
-2. **The gate lives in the portal binary.** HTTP Basic authentication: any username, password equal to `PORTAL_SHARED_SECRET`, compared in constant time. A missing or wrong credential gets `401` with `WWW-Authenticate: Basic`, and no page content and no status data. It covers the UI, its assets and `/api/status`. This is a placeholder, not an identity system: one shared value, no per-user identity, no lockout or rate limit. Slice 2 replaces it.
+2. **The gate lives in the portal binary.** HTTP Basic authentication: any username, password equal to `PORTAL_SHARED_SECRET`, compared in constant time. A missing or wrong credential gets `401` with `WWW-Authenticate: Basic`, and no page content and no status data. It covers the UI, its assets and `/api/status`. The gate is temporary. Slice 2 replaces it.
 3. **The image fails closed.** `Dockerfile.portal` sets `PORTAL_REQUIRE_SHARED_SECRET=1`. With the switch on and no secret, the portal **refuses to start**. Any value other than empty or `0` counts as on. A local `go run` and the web e2e suite do not read the Dockerfile and stay open, as before.
 4. **One open path, `/healthz`.** It returns `ok` and nothing else. Railway's deploy health check cannot send credentials and requires a `2xx` answer.
 5. **The secret is set only by the owner**, as a sealed Railway variable. The repository, Linear and agents hold names and placeholders, never values. The portal never logs it.
@@ -27,6 +27,6 @@ Railway uses the health check only to decide whether a new deployment may replac
 ## Consequences
 
 - A deploy without the secret fails its health check and serves nothing. The runbook sets the secret before the first deploy, so this is the failure path only.
-- Anyone who obtains the secret can read the (mock) status page. The secret must be random (`openssl rand -base64 32`) because nothing limits guesses. Rotate by changing the variable.
+- Generate a random secret with `openssl rand -base64 32`. Rotate it by changing the variable.
 - Railway's Config as Code is deprecated and new services cannot opt in, so `deploy/railway/portal/railway.json` records the settings but a new service does not read it. The runbook applies the same settings through the Railway MCP or CLI.
 - The service is pinned to one commit, so a push to `master` deploys nothing to it.

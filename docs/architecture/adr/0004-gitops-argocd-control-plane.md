@@ -37,7 +37,7 @@ Sync policy: `automated.selfHeal: true`, `automated.prune: false` to avoid accid
 
 ### Access
 
-ArgoCD server is exposed through a **NodePort** on the K3s host. No Ingress is deployed for control-plane UIs in v1.
+The ArgoCD dashboard is for maintainers. No Ingress is deployed for control-plane UIs in v1. [See docs in private repo](https://github.com/stbulmer/sbade/blob/main/SECURITY_BOUNDARIES.md#sandtrap-security-boundaries).
 
 ### Explicit non-goals
 
@@ -56,5 +56,5 @@ ArgoCD server is exposed through a **NodePort** on the K3s host. No Ingress is d
 
 - Bootstrap completes with all ArgoCD Applications `Synced` and `Healthy`.
 - `sandtrap platform status` reports observability components healthy.
-- ArgoCD UI is reachable on the configured NodePort.
+- Maintainers can reach the ArgoCD UI through the configured access path.
 - Controller rollout occurs through ArgoCD after `sandtrap-ops image publish`.

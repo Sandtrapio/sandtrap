@@ -15,7 +15,7 @@ What exists at the evaluated revision:
 | Piece | State |
 | --- | --- |
 | Cluster collector | Deployed by Argo CD. A sandbox receiver on 4317/4318 and a platform receiver on 14317/14318 with a bearer token. Logs go to Loki. [Collector values](../../../infra/values/otel-collector.yaml) |
-| Cluster Loki | Single binary, 40 Gi local volume, 7-day retention, no authentication, one tenant. [Loki values](../../../infra/values/loki.yaml) |
+| Cluster Loki | Single binary, 40 Gi local volume, 7-day retention, one tenant. [Loki values](../../../infra/values/loki.yaml) |
 | Workload wiring | The controller injects `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_PROTOCOL` into fixture Deployments. [Fixture Deployment](../../../internal/kubernetes/fixture.go) |
 | Sandbox egress | Sandbox namespaces may reach DNS and the collector only. [Namespace policy](../../../internal/kubernetes/adapter.go) |
 | Private path | [ADR 0006](0006-private-railway-health-probes.md) chose Tailscale for Railway-to-K3s traffic. Its health gateway is in the repository; its live proof is still open. |
@@ -55,7 +55,7 @@ Hydro on Railway ──tailnet──► log ingest gateway ─┘
 
 - **Cluster services** use the shared collector. It remains their only supported path. This covers fixtures today and infrabuilder-generated services later.
 - **Apps outside the cluster** do not use the shared collector. They push logs over OTLP to a log ingest gateway in `sandtrap-system`. The Tailscale Kubernetes Operator publishes that gateway to the tailnet, as it does the health gateway in ADR 0006.
-- **The gateway accepts log pushes only.** Loki has no authentication, so the gateway rejects every other method and path, including Loki's query and delete APIs. Loki, the collector and the Kubernetes API stay internal.
+- **The gateway accepts log pushes only.** The gateway rejects every other method and path, including Loki's query and delete APIs. Loki, the collector and the Kubernetes API stay internal. [See docs in private repo](https://github.com/stbulmer/sbade/blob/main/SECURITY_BOUNDARIES.md#sandtrap-security-boundaries).
 - **The gateway marks outside logs.** It sets `telemetry.origin=external` and removes `sandbox.id`, whatever the sender set. `service.name` identifies the app. This adds a third origin beside `platform` and `sandbox`.
 - **Tailnet identity limits who can push.** Outside senders carry a tag, and the tailnet grant allows that tag to reach the gateway port only.
 - **Secrets live in Infisical.** This covers the tailnet credentials for the gateway and for each sender. No secret values go in this repository or in Linear.
