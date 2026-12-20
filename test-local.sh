@@ -81,19 +81,19 @@ remove_database() {
 # "address already in use"); that, and only that, is tried once more, after the failed attempt's
 # container and cidfile are gone (docker refuses to reuse a cidfile). Any other error fails at once.
 # Docker's error text is always shown.
-run_database_once_more_on_bind_error() {
+start_database() {
   local errors="$work/docker-run.err" attempt
   for attempt in 1 2; do
     if database_docker run -d --rm --cidfile "$database_id_file" "$@" >/dev/null 2>"$errors"; then
       return 0
     fi
     cat "$errors" >&2
-    if [ "$attempt" -eq 2 ] || ! grep -qiE 'port is already allocated|address already in use' "$errors"; then
+    if [ "$attempt" -eq 2 ] || ! grep -qiE 'Bind for .* failed: port is already allocated|bind: address already in use' "$errors"; then
       return 1 # the container, if docker made one, is removed by cleanup
     fi
     echo "test-local.sh: host port taken; removing the failed container and trying once more" >&2
     remove_database || die "could not remove the container of the failed attempt"
-    rm -f "$database_id_file"
+    rm -f "$database_id_file" # remove_database leaves an empty cidfile, which docker would refuse to reuse
   done
 }
 
@@ -225,7 +225,7 @@ job_postgres_integration() {
   local name password id address url instance ready=""
   name="sandtrap_$(random_hex 6)"
   password="$(random_hex 16)"
-  POSTGRES_PASSWORD="$password" run_database_once_more_on_bind_error \
+  POSTGRES_PASSWORD="$password" start_database \
     --label com.sandtrap.disposable-test=true \
     -e POSTGRES_USER="$name" -e POSTGRES_PASSWORD -e POSTGRES_DB="$name" \
     -p 127.0.0.1::5432 postgres:17

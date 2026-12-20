@@ -326,6 +326,19 @@ func TestLocalRunnerDoesNotRetryOtherDockerRunErrors(t *testing.T) {
 	}
 }
 
+// If the failed attempt cannot be cleaned up, a second container could be left running next to it.
+func TestLocalRunnerDoesNotRetryWhenTheFailedAttemptCannotBeRemoved(t *testing.T) {
+	r := newRunner(t).set("FAKE_RUN_ERROR="+bindError, "FAKE_RUN_ERROR_TIMES=1",
+		"FAKE_FAIL=docker rm -f -v failed1", "FAKE_STILL_THERE=1")
+	output, code := r.run("postgres-integration")
+	if code != 1 || strings.Contains(output, "PASS     postgres-integration") {
+		t.Errorf("exit %d\n%s", code, output)
+	}
+	if runs := r.matching("docker run"); len(runs) != 1 {
+		t.Errorf("docker run called %d times, want 1\n%s", len(runs), output)
+	}
+}
+
 var disposableURL = regexp.MustCompile(`^postgres://(sandtrap_[0-9a-f]{12}):[0-9a-f]{32}@127\.0\.0\.1:49999/(sandtrap_[0-9a-f]{12})\?sslmode=disable$`)
 
 const identityCheck = "go run ./internal/ciconfig/dbidentity"
