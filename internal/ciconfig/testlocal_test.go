@@ -39,9 +39,10 @@ if [ "$name" = docker ]; then
       n=$(($(cat "$FAKE_LOG.runs" 2>/dev/null || echo 0) + 1)); echo "$n" >"$FAKE_LOG.runs"
       cidfile=""
       for a in "$@"; do [ "$prev" = --cidfile ] && cidfile=$a; prev=$a; done
-      if [ -s "$cidfile" ]; then echo "docker: Container ID file found, make sure the other container isn't running or delete $cidfile" >&2; exit 125; fi
+      if [ -e "$cidfile" ]; then echo "docker: Container ID file found, make sure the other container isn't running or delete $cidfile" >&2; exit 125; fi
       if [ -n "${FAKE_RUN_ERROR:-}" ] && [ "$n" -le "${FAKE_RUN_ERROR_TIMES:-$n}" ]; then
-        echo "failed$n" >"$cidfile"; echo "$FAKE_RUN_ERROR" >&2; exit 125
+        if [ -n "${FAKE_RUN_EMPTY_CIDFILE:-}" ]; then : >"$cidfile"; else echo "failed$n" >"$cidfile"; fi
+        echo "$FAKE_RUN_ERROR" >&2; exit 125
       fi
       echo cid123 >"$cidfile"
       echo cid123 ;;
@@ -336,6 +337,47 @@ func TestLocalRunnerDoesNotRetryWhenTheFailedAttemptCannotBeRemoved(t *testing.T
 	}
 	if runs := r.matching("docker run"); len(runs) != 1 {
 		t.Errorf("docker run called %d times, want 1\n%s", len(runs), output)
+	}
+}
+
+// Docker refuses to start when the cidfile already exists, even if it is empty.
+func TestLocalRunnerRetriesAfterABindErrorThatLeftAnEmptyCidfile(t *testing.T) {
+	r := newRunner(t).set("FAKE_RUN_ERROR="+bindError, "FAKE_RUN_ERROR_TIMES=1", "FAKE_RUN_EMPTY_CIDFILE=1")
+	if output, code := r.run("postgres-integration"); code != 0 {
+		t.Fatalf("exit %d\n%s", code, output)
+	}
+	if runs := r.matching("docker run"); len(runs) != 2 {
+		t.Errorf("docker run called %d times, want 2", len(runs))
+	}
+}
+
+// Other ways docker words a failed TCP listen on the host port.
+func TestLocalRunnerRetriesOtherTCPCollisionWordings(t *testing.T) {
+	for name, message := range map[string]string{
+		"rootlesskit": "docker: Error response from daemon: failed to expose ports: listen tcp4 127.0.0.1:49152: bind: address already in use",
+		"windows":     "Error response from daemon: Ports are not available: exposing port TCP 127.0.0.1:4505 -> 0.0.0.0:0: listen tcp4 127.0.0.1:4505: bind: Only one usage of each socket address (protocol/network address/port) is normally permitted.",
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRunner(t).set("FAKE_RUN_ERROR="+message, "FAKE_RUN_ERROR_TIMES=1")
+			if output, code := r.run("postgres-integration"); code != 0 {
+				t.Fatalf("exit %d\n%s", code, output)
+			}
+			if runs := r.matching("docker run"); len(runs) != 2 {
+				t.Errorf("docker run called %d times, want 2", len(runs))
+			}
+		})
+	}
+}
+
+// A Unix socket that is in use is not a host-port collision.
+func TestLocalRunnerDoesNotRetryAUnixSocketBindError(t *testing.T) {
+	r := newRunner(t).set("FAKE_RUN_ERROR=docker: Error response from daemon: listen unix /tmp/helper.sock: bind: address already in use", "FAKE_RUN_ERROR_TIMES=1")
+	output, code := r.run("postgres-integration")
+	if code != 1 || strings.Contains(output, "PASS     postgres-integration") {
+		t.Errorf("exit %d\n%s", code, output)
+	}
+	if runs := r.matching("docker run"); len(runs) != 1 {
+		t.Errorf("docker run called %d times, want 1", len(runs))
 	}
 }
 

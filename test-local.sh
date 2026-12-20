@@ -77,8 +77,9 @@ remove_database() {
 }
 
 # Starts the database container: `docker run -d --rm --cidfile ...` with the given arguments. A host
-# port taken between docker choosing it and binding it fails the run ("port is already allocated" or
-# "address already in use"); that, and only that, is tried once more, after the failed attempt's
+# port taken between docker choosing it and binding it fails the run ("port is already allocated", or
+# a failed TCP listen: "address already in use", or "Only one usage of each socket address" on
+# Windows; a Unix-socket bind error is not one); that, and only that, is tried once more, after the failed attempt's
 # container and cidfile are gone (docker refuses to reuse a cidfile). Any other error fails at once.
 # Docker's error text is always shown.
 start_database() {
@@ -88,7 +89,7 @@ start_database() {
       return 0
     fi
     cat "$errors" >&2
-    if [ "$attempt" -eq 2 ] || ! grep -qiE 'Bind for .* failed: port is already allocated|bind: address already in use' "$errors"; then
+    if [ "$attempt" -eq 2 ] || ! grep -qiE 'Bind for .* failed: port is already allocated|listen tcp[46]? [^ ]+:[0-9]+: bind: (address already in use|Only one usage of each socket address)' "$errors"; then
       return 1 # the container, if docker made one, is removed by cleanup
     fi
     echo "test-local.sh: host port taken; removing the failed container and trying once more" >&2
