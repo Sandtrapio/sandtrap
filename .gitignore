@@ -1,0 +1,11 @@
+.cache/
+bin/
+*.tfstate
+*.tfstate.*
+*.tfplan
+.terraform/
+*.tfvars
+.gocache/
+.gomodcache/
+.tmp/
+.obsidian/

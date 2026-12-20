@@ -1,0 +1,74 @@
+{
+  "kind": "dependency_emulator",
+  "version": "0.1.0",
+  "display_name": "Dependency / service emulator",
+  "description": "Bounded non-root dependency mock that exercises controlled latency and failure while emitting correlated OTLP logs, metrics, and traces.",
+  "image": {
+    "repository": "sandtrap/dependency-emulator",
+    "tag": "0.1.0",
+    "digest": ""
+  },
+  "manifests": {
+    "path": "fixtures/dependency-emulator/k8s"
+  },
+  "inputs": [
+    {
+      "name": "SYNTHETIC_INTERVAL",
+      "description": "Optional Go duration for continuous successful dependency calls. Values below 1s are rejected.",
+      "default": "30s",
+      "required": false
+    },
+    {
+      "name": "LATENCY_MS",
+      "description": "Optional injected dependency latency in milliseconds (0–5000).",
+      "default": "0",
+      "required": false
+    },
+    {
+      "name": "FAILURE_RATE",
+      "description": "Optional deterministic failure percentage (0–100) based on call id.",
+      "default": "0",
+      "required": false
+    },
+    {
+      "name": "OTEL_EXPORTER_OTLP_ENDPOINT",
+      "description": "OTLP HTTP collector endpoint. Platform sandbox namespaces inject the in-cluster collector.",
+      "default": "http://otel-collector.sandtrap-system.svc.cluster.local:4318",
+      "required": true
+    }
+  ],
+  "limits": {
+    "cpu_request": "25m",
+    "cpu_limit": "100m",
+    "memory_request": "32Mi",
+    "memory_limit": "96Mi",
+    "replicas": 1
+  },
+  "telemetry": {
+    "origin": "sandbox",
+    "resource_attributes": [
+      "service.name",
+      "service.version",
+      "fixture.kind",
+      "actor.type"
+    ],
+    "spans": [
+      "fixture.dependency.call"
+    ],
+    "metrics": [
+      "sandtrap.fixture.dependency.calls",
+      "sandtrap.fixture.dependency.duration"
+    ],
+    "logs": [
+      "dependency call completed"
+    ]
+  },
+  "lifecycle": {
+    "provisioner": "controller",
+    "teardown": "namespace_delete",
+    "ownership": "platform"
+  },
+  "admission": {
+    "require_digest": true
+  }
+}

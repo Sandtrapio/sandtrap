@@ -1,0 +1,269 @@
+# Log ingest gateway (SB-164, ADR 0007).
+#
+# A second OpenTelemetry Collector with one OTLP/HTTP receiver and one logs
+# pipeline. Apps outside the cluster push logs here over the tailnet. It is
+# separate from the shared collector (infra/values/otel-collector.yaml), whose
+# sandbox pipeline and ports are untouched.
+#
+# Sustained rate limit (SB-164 review). The collector image has no rate
+# limiting component, so an nginx sidecar (extraContainers below) listens on
+# 9318 and forwards to the collector on 127.0.0.1:9319. It admits 6 requests
+# per minute (one per 10 s) with a burst of 6, for all external senders
+# together, and answers 429 beyond that. nodelay makes excess requests fail at
+# once, instead of queueing and holding the sender's connection.
+#
+# The budget is sized to the disk, not to Loki's 4 MB/s. Each request is at
+# most 256 KiB, so the admitted volume is at most 256 KiB / 10 s = 25.6 KiB/s:
+#   25.6 KiB/s x 86400 s = 2,211,840 KiB = 2.11 GiB/day
+#   x 7 days (retention_period 168h) = 14.8 GiB, 37% of the shared 40 Gi
+# of request bodies before Loki compresses them. The burst adds 1.5 MiB once.
+# Senders must therefore batch (runbook section 10.3).
+#
+# Port 9318 is deliberate. The sandbox egress policy
+# (internal/kubernetes/adapter.go) allows TCP 4317 and 4318 into sandtrap-system.
+# The gateway must listen on neither. The NetworkPolicy below admits only the
+# Tailscale operator namespace.
+#
+# The tailnet name, tag and the operator are prerequisites, see
+# the Maintainer Runbook (section "Log ingest gateway").
+mode: deployment
+replicaCount: 1
+fullnameOverride: log-ingest-gateway
+image:
+  repository: otel/opentelemetry-collector-contrib
+command:
+  name: otelcol-contrib
+serviceAccount:
+  create: true
+  name: log-ingest-gateway
+  automountServiceAccountToken: false
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+alternateConfig:
+  extensions:
+    health_check:
+      endpoint: ${env:MY_POD_IP}:13133
+  receivers:
+    otlp/external:
+      protocols:
+        # HTTP only. No gRPC. Without a traces or metrics pipeline the
+        # receiver does not register /v1/traces or /v1/metrics.
+        http:
+          # Loopback only. The rate limiting proxy below is the only way in.
+          endpoint: 127.0.0.1:9319
+          # 256 KiB per request, measured by the receiver. The proxy has the
+          # same cap on the body as sent; this one is on the decompressed body.
+          max_request_body_size: 262144
+  processors:
+    memory_limiter:
+      check_interval: 1s
+      limit_mib: 192
+      spike_limit_mib: 48
+    # Whatever the sender set, the platform owns these attributes. Loki turns
+    # "." into "_" when it makes labels, so both spellings are removed. This is
+    # done at resource, scope and log record level. error_mode propagate drops
+    # a batch if a statement fails, rather than letting it through unchanged.
+    transform/external:
+      error_mode: propagate
+      log_statements:
+        - context: resource
+          statements:
+            - delete_matching_keys(attributes, "^(sandbox|platform)[._].*")
+            - delete_matching_keys(attributes, "^telemetry[._]origin$")
+            - set(attributes["telemetry.origin"], "external")
+        - context: scope
+          statements:
+            - delete_matching_keys(attributes, "^(sandbox|platform)[._].*")
+            - delete_matching_keys(attributes, "^telemetry[._]origin$")
+        - context: log
+          statements:
+            - delete_matching_keys(attributes, "^(sandbox|platform)[._].*")
+            - delete_matching_keys(attributes, "^telemetry[._]origin$")
+    batch:
+      timeout: 5s
+      send_batch_size: 1000
+      send_batch_max_size: 2000
+  exporters:
+    otlphttp/loki:
+      endpoint: http://loki-gateway:80/otlp
+  service:
+    extensions: [health_check]
+    pipelines:
+      logs/external:
+        receivers: [otlp/external]
+        processors: [memory_limiter, transform/external, batch]
+        exporters: [otlphttp/loki]
+ports:
+  otlp:
+    enabled: false
+  otlp-http:
+    enabled: false
+  jaeger-compact:
+    enabled: false
+  jaeger-thrift:
+    enabled: false
+  jaeger-grpc:
+    enabled: false
+  zipkin:
+    enabled: false
+  metrics:
+    enabled: false
+  health-check:
+    enabled: false
+  ingest-http:
+    enabled: true
+    containerPort: 9318
+    servicePort: 9318
+    protocol: TCP
+extraVolumes:
+  - name: ratelimit-conf
+    configMap:
+      name: log-ingest-gateway-ratelimit
+  - name: ratelimit-tmp
+    emptyDir:
+      sizeLimit: 64Mi
+extraContainers:
+  - name: ratelimit
+    # Pinned by tag and by the digest of the multi-arch index (Docker Hub,
+    # nginxinc/nginx-unprivileged 1.30.6-alpine3.24).
+    image: nginxinc/nginx-unprivileged:1.30.6-alpine3.24@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+    # Bypass the image entrypoint scripts, which write under /etc/nginx.
+    command: ["nginx"]
+    args: ["-c", "/etc/ratelimit/nginx.conf", "-g", "daemon off;"]
+    securityContext:
+      runAsNonRoot: true
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: ["ALL"]
+    resources:
+      requests:
+        cpu: 10m
+        memory: 16Mi
+      limits:
+        cpu: 200m
+        memory: 64Mi
+    volumeMounts:
+      - name: ratelimit-conf
+        mountPath: /etc/ratelimit
+        readOnly: true
+      - name: ratelimit-tmp
+        mountPath: /tmp
+    livenessProbe:
+      httpGet:
+        port: 8081
+        path: /healthz
+    readinessProbe:
+      httpGet:
+        port: 8081
+        path: /healthz
+extraManifests:
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: log-ingest-gateway-ratelimit
+      # The rollback in the runbook deletes by this label.
+      labels:
+        app.kubernetes.io/instance: log-ingest-gateway
+    data:
+      nginx.conf: |
+        worker_processes 1;
+        pid /tmp/nginx.pid;
+        error_log /dev/stderr warn;
+        events { worker_connections 1024; }
+        http {
+          access_log off;
+          server_tokens off;
+          client_body_temp_path /tmp/client_temp;
+          proxy_temp_path /tmp/proxy_temp;
+          fastcgi_temp_path /tmp/fastcgi_temp;
+          uwsgi_temp_path /tmp/uwsgi_temp;
+          scgi_temp_path /tmp/scgi_temp;
+          # The same cap as the collector receiver. nginx answers 413 first.
+          client_max_body_size 256k;
+          client_body_buffer_size 256k;
+          # One bucket for all external senders. Every sender reaches this pod
+          # from the tailnet proxy, so a per-address key would not separate them.
+          limit_req_zone "external" zone=external:64k rate=6r/m;
+          limit_req_status 429;
+          limit_req_log_level warn;
+          server {
+            listen 9318;
+            location / {
+              limit_req zone=external burst=6 nodelay;
+              proxy_pass http://127.0.0.1:9319;
+              proxy_http_version 1.1;
+              proxy_set_header Connection "";
+              proxy_connect_timeout 2s;
+              proxy_read_timeout 30s;
+            }
+          }
+          # Probe port. Not on the Service, not in the NetworkPolicy.
+          server {
+            listen 8081;
+            location = /healthz { access_log off; return 200 "ok"; }
+            location / { return 404; }
+          }
+        }
+# The health check port is not declared, so it is not on the Service or in the
+# NetworkPolicy. Kubelet probes it by number.
+livenessProbe:
+  httpGet:
+    port: 13133
+    path: /
+readinessProbe:
+  httpGet:
+    port: 13133
+    path: /
+service:
+  type: ClusterIP
+  annotations:
+    # Published to the tailnet by the Tailscale Kubernetes Operator, as the
+    # health gateway is (deploy/health-gateway/service.yaml). Never set
+    # tailscale.com/funnel. Tags apply only when the proxy is created.
+    tailscale.com/expose: "true"
+    tailscale.com/hostname: sandtrap-log-gateway
+    tailscale.com/tags: "tag:sandtrap-log-gateway"
+networkPolicy:
+  enabled: true
+  allowIngressFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: tailscale
+  egressRules:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: loki
+              app.kubernetes.io/component: gateway
+      ports:
+        - protocol: TCP
+          port: 8080
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53

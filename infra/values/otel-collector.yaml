@@ -1,0 +1,168 @@
+fullnameOverride: otel-collector
+mode: deployment
+replicaCount: 1
+image:
+  repository: otel/opentelemetry-collector-contrib
+command:
+  name: otelcol-contrib
+serviceAccount:
+  create: true
+  name: sandtrap-otel-collector
+extraEnvs:
+  - name: MY_POD_IP
+    valueFrom:
+      fieldRef:
+        fieldPath: status.podIP
+  - name: PLATFORM_OTEL_BEARER_TOKEN
+    valueFrom:
+      secretKeyRef:
+        name: sandtrap-otel-platform-auth
+        key: token
+clusterRole:
+  create: true
+  rules:
+    - apiGroups: [""]
+      resources: ["pods", "namespaces"]
+      verbs: ["get", "list", "watch"]
+alternateConfig:
+  extensions:
+    health_check:
+      endpoint: ${env:MY_POD_IP}:13133
+    bearertokenauth/platform:
+      token: ${env:PLATFORM_OTEL_BEARER_TOKEN}
+  receivers:
+    otlp/sandbox:
+      protocols:
+        grpc:
+          endpoint: ${env:MY_POD_IP}:4317
+        http:
+          endpoint: ${env:MY_POD_IP}:4318
+    otlp/platform:
+      protocols:
+        grpc:
+          endpoint: ${env:MY_POD_IP}:14317
+          auth:
+            authenticator: bearertokenauth/platform
+        http:
+          endpoint: ${env:MY_POD_IP}:14318
+          auth:
+            authenticator: bearertokenauth/platform
+  processors:
+    memory_limiter:
+      check_interval: 1s
+      limit_mib: 512
+    batch: {}
+    k8sattributes/sandbox:
+      auth_type: serviceAccount
+      pod_association:
+        - sources:
+            - from: connection
+      extract:
+        metadata:
+          - k8s.namespace.name
+          - k8s.pod.name
+          - k8s.deployment.name
+    transform/sandbox:
+      error_mode: ignore
+      trace_statements:
+        - context: resource
+          statements:
+            - set(attributes["telemetry.origin"], "sandbox")
+            - set(attributes["sandbox.id"], attributes["k8s.namespace.name"])
+      metric_statements:
+        - context: resource
+          statements:
+            - set(attributes["telemetry.origin"], "sandbox")
+            - set(attributes["sandbox.id"], attributes["k8s.namespace.name"])
+      log_statements:
+        - context: resource
+          statements:
+            - set(attributes["telemetry.origin"], "sandbox")
+            - set(attributes["sandbox.id"], attributes["k8s.namespace.name"])
+    transform/platform:
+      trace_statements:
+        - context: resource
+          statements:
+            - set(attributes["telemetry.origin"], "platform")
+      metric_statements:
+        - context: resource
+          statements:
+            - set(attributes["telemetry.origin"], "platform")
+      log_statements:
+        - context: resource
+          statements:
+            - set(attributes["telemetry.origin"], "platform")
+  exporters:
+    otlphttp/tempo:
+      endpoint: http://tempo:4318
+    otlphttp/loki:
+      endpoint: http://loki-gateway:80/otlp
+    prometheusremotewrite:
+      endpoint: http://prometheus-server/api/v1/write
+      resource_to_telemetry_conversion:
+        enabled: true
+  service:
+    extensions: [health_check, bearertokenauth/platform]
+    pipelines:
+      traces/sandbox:
+        receivers: [otlp/sandbox]
+        processors: [memory_limiter, k8sattributes/sandbox, transform/sandbox, batch]
+        exporters: [otlphttp/tempo]
+      metrics/sandbox:
+        receivers: [otlp/sandbox]
+        processors: [memory_limiter, k8sattributes/sandbox, transform/sandbox, batch]
+        exporters: [prometheusremotewrite]
+      logs/sandbox:
+        receivers: [otlp/sandbox]
+        processors: [memory_limiter, k8sattributes/sandbox, transform/sandbox, batch]
+        exporters: [otlphttp/loki]
+      traces/platform:
+        receivers: [otlp/platform]
+        processors: [memory_limiter, transform/platform, batch]
+        exporters: [otlphttp/tempo]
+      metrics/platform:
+        receivers: [otlp/platform]
+        processors: [memory_limiter, transform/platform, batch]
+        exporters: [prometheusremotewrite]
+      logs/platform:
+        receivers: [otlp/platform]
+        processors: [memory_limiter, transform/platform, batch]
+        exporters: [otlphttp/loki]
+ports:
+  otlp:
+    enabled: false
+  otlp-http:
+    enabled: false
+  jaeger-compact:
+    enabled: false
+  jaeger-thrift:
+    enabled: false
+  jaeger-grpc:
+    enabled: false
+  zipkin:
+    enabled: false
+  health-check:
+    enabled: true
+    containerPort: 13133
+    servicePort: 13133
+    protocol: TCP
+  sandbox-grpc:
+    enabled: true
+    containerPort: 4317
+    servicePort: 4317
+    protocol: TCP
+  sandbox-http:
+    enabled: true
+    containerPort: 4318
+    servicePort: 4318
+    protocol: TCP
+  platform-grpc:
+    enabled: true
+    containerPort: 14317
+    servicePort: 14317
+    protocol: TCP
+  platform-http:
+    enabled: true
+    containerPort: 14318
+    servicePort: 14318
+    protocol: TCP

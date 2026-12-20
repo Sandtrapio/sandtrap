@@ -1,0 +1,6 @@
+interface:
+  display_name: "Golang Pro"
+  short_description: "Modern Go concurrency, CLIs, and production services"
+  default_prompt: "Use $golang-pro for Go architecture, concurrency, and production readiness."
+policy:
+  allow_implicit_invocation: true

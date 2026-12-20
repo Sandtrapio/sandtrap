@@ -1,0 +1,29 @@
+# The portal: one binary serving the status page and /api/status.
+# Build: docker build -f Dockerfile.portal -t sandtrap-portal .
+FROM node:22 AS web
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+# tsc checks web/e2e/mockapi/fixtures/*.json against the Report type, so they must be here.
+COPY web ./
+RUN npm run build
+
+FROM golang:1.27 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd ./cmd
+COPY internal ./internal
+COPY web ./web
+COPY --from=web /src/web/dist ./web/dist
+RUN test -f web/dist/index.html
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/sandtrap-portal ./cmd/sandtrap-portal
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=build /out/sandtrap-portal /sandtrap-portal
+USER nonroot:nonroot
+# Fail closed (SB-59, ADR 0008): without PORTAL_SHARED_SECRET the container refuses to start
+# instead of serving an open page. Local `go run` does not read this file and stays open.
+# Do not override this to 0 on a deployed service.
+ENV PORTAL_REQUIRE_SHARED_SECRET=1
+ENTRYPOINT ["/sandtrap-portal"]

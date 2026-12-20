@@ -1,0 +1,22 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: sandtrap-controller
+  namespace: argocd
+spec:
+  project: default
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: sandtrap-system
+  source:
+    repoURL: https://github.com/stbulmer/sandtrap.git
+    targetRevision: master
+    path: deploy/charts/sandtrap-controller
+    helm:
+      releaseName: sandtrap-controller
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=false

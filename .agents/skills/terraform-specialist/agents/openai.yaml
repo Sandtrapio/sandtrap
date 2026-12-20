@@ -1,0 +1,6 @@
+interface:
+  display_name: "Terraform / OpenTofu Specialist"
+  short_description: "IaC modules, state, and OpenTofu automation"
+  default_prompt: "Use $terraform-specialist for OpenTofu/Terraform modules, state, and infra automation."
+policy:
+  allow_implicit_invocation: true

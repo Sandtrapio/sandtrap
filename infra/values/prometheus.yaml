@@ -1,0 +1,62 @@
+server:
+  retention: 7d
+  persistentVolume:
+    enabled: true
+    size: 30Gi
+  extraFlags:
+    - web.enable-remote-write-receiver
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 2Gi
+alertmanager:
+  enabled: false
+prometheus-pushgateway:
+  enabled: false
+kube-state-metrics:
+  enabled: false
+prometheus-node-exporter:
+  enabled: false
+serverFiles:
+  alerting_rules.yml:
+    groups:
+      - name: sandtrap-platform
+        rules:
+          - alert: SandtrapControllerAbsent
+            expr: absent(sandtrap_platform_ready)
+            for: 2m
+            labels:
+              severity: critical
+            annotations:
+              summary: Sandtrap controller metrics are absent
+          - alert: SandtrapControlPlaneNotReady
+            expr: sandtrap_platform_ready == 0
+            for: 2m
+            labels:
+              severity: critical
+            annotations:
+              summary: Sandtrap critical dependencies are unhealthy
+          - alert: SandtrapPostgresOrSchemaUnhealthy
+            expr: sandtrap_platform_check_status{component=~"postgres\\..+",status="unhealthy"} == 1
+            for: 2m
+            labels:
+              severity: critical
+            annotations:
+              summary: Sandtrap PostgreSQL connectivity or schema validation failed
+          - alert: SandtrapRequiredWorkloadUnavailable
+            expr: sandtrap_platform_check_status{component=~"kubernetes\\..+",status=~"degraded|unhealthy"} == 1
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: A required Sandtrap Kubernetes workload is unavailable
+          - alert: SandtrapDependencyDegraded
+            expr: sandtrap_platform_check_status{status="degraded"} == 1
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: A Sandtrap platform dependency remains degraded

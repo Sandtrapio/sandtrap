@@ -1,0 +1,52 @@
+# K3s enforces NetworkPolicy through its embedded network policy controller.
+# This policy selects only gateway pods. It does not select controller pods.
+# If sandtrap-system has a default-deny ingress policy, the controller pods
+# will need a separate allow from the gateway pods (not included, to avoid
+# changing live controller reachability).
+# UNVERIFIED ASSUMPTION, check live in SB-143: the ingress rule admits only pods
+# in namespace `tailscale`. That works only if the operator proxy's forwarded
+# traffic arrives with the proxy pod's IP as source (masquerade) and the
+# operator is installed in `tailscale`. If the positive probe times out with
+# this policy applied, suspect this first.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandtrap-health-gateway
+  namespace: sandtrap-system
+  labels:
+    app.kubernetes.io/name: sandtrap-health-gateway
+    app.kubernetes.io/part-of: sandtrap
+    sandtrap.dev/trial: sb-143
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: sandtrap-health-gateway
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: tailscale
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: sandtrap-controller
+      ports:
+        - protocol: TCP
+          port: 8080
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53

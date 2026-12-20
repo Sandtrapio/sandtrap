@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: sandtrap-controller
+  namespace: {{ .Values.namespace }}
+  labels:
+    app.kubernetes.io/name: sandtrap-controller
+spec:
+  selector:
+    app.kubernetes.io/name: sandtrap-controller
+  ports:
+    - name: http
+      port: 8080
+      targetPort: health

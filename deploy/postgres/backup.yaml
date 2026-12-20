@@ -1,0 +1,111 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: sandtrap-postgresql-backups
+  namespace: sandtrap-system
+  labels:
+    app.kubernetes.io/name: sandtrap-postgresql-backup
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: sandtrap-postgresql-backup
+  namespace: sandtrap-system
+  labels:
+    app.kubernetes.io/name: sandtrap-postgresql-backup
+spec:
+  schedule: "17 2 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sandtrap-postgresql-backup
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 1800
+      ttlSecondsAfterFinished: 604800
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: sandtrap-postgresql-backup
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 26
+            runAsGroup: 26
+            fsGroup: 26
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: backup
+              image: ghcr.io/cloudnative-pg/postgresql:17-standard-trixie@sha256:6b7e6a1267254902840efa9936bbeb0a398a79b5b9cb2e82218e4a92b602e97c
+              imagePullPolicy: IfNotPresent
+              command: ["/bin/bash", "-ceu"]
+              args:
+                - |
+                  umask 077
+                  stamp=$(date -u +%Y%m%dT%H%M%SZ)
+                  partial="/backups/sandtrap_control-${stamp}.dump.partial"
+                  artifact=${partial%.partial}
+                  pg_dump --format=custom --no-owner --no-acl --file="$partial"
+                  pg_restore --list "$partial" >/dev/null
+                  mv "$partial" "$artifact"
+                  sha256sum "$artifact" > "${artifact}.sha256"
+                  find /backups -maxdepth 1 -type f \
+                    \( -name 'sandtrap_control-*.dump' -o -name 'sandtrap_control-*.dump.sha256' \) \
+                    -mtime +7 -delete
+                  printf 'backup=%s checksum=%s\n' "$(basename "$artifact")" "$(cut -d' ' -f1 "${artifact}.sha256")"
+              env:
+                - name: PGHOST
+                  value: sandtrap-postgresql-rw
+                - name: PGPORT
+                  value: "5432"
+                - name: PGDATABASE
+                  value: sandtrap_control
+                - name: PGUSER
+                  valueFrom:
+                    secretKeyRef:
+                      name: sandtrap-postgresql-backup
+                      key: username
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: sandtrap-postgresql-backup
+                      key: password
+                - name: PGSSLMODE
+                  value: require
+                - name: TMPDIR
+                  value: /tmp
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  cpu: 500m
+                  memory: 256Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+                readOnlyRootFilesystem: true
+              volumeMounts:
+                - name: backups
+                  mountPath: /backups
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: backups
+              persistentVolumeClaim:
+                claimName: sandtrap-postgresql-backups
+            - name: tmp
+              emptyDir: {}

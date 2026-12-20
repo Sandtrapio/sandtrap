@@ -1,0 +1,46 @@
+{
+  "tagOwners": {
+    "tag:sandtrap-log-sender": ["autogroup:admin"],
+    "tag:sandtrap-log-gateway": ["tag:k8s-operator"]
+  },
+  "grants": [
+    {
+      "src": ["tag:sandtrap-log-sender"],
+      "dst": ["tag:sandtrap-log-gateway"],
+      "ip": ["tcp:9318"]
+    }
+  ],
+  "tests": [
+    {
+      "src": "tag:sandtrap-log-sender",
+      "proto": "tcp",
+      "accept": ["tag:sandtrap-log-gateway:9318"]
+    },
+    {
+      "src": "tag:sandtrap-log-sender",
+      "proto": "tcp",
+      "deny": [
+        "tag:sandtrap-log-gateway:22",
+        "tag:sandtrap-log-gateway:80",
+        "tag:sandtrap-log-gateway:443",
+        "tag:sandtrap-log-gateway:3100",
+        "tag:sandtrap-log-gateway:4317",
+        "tag:sandtrap-log-gateway:4318",
+        "tag:sandtrap-log-gateway:13133",
+        "tag:sandtrap-health-gateway:8080",
+        "tag:k8s-operator:443",
+        "tag:k8s-operator:6443"
+      ]
+    },
+    {
+      "src": "tag:k8s-operator",
+      "proto": "tcp",
+      "deny": ["tag:sandtrap-log-gateway:9318"]
+    },
+    {
+      "src": "tag:sandtrap-health-probe",
+      "proto": "tcp",
+      "deny": ["tag:sandtrap-log-gateway:9318"]
+    }
+  ]
+}

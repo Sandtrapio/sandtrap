@@ -1,0 +1,14 @@
+* text=auto eol=lf
+
+# Windows command scripts require CRLF when introduced.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary artifacts must never be line-ending normalized.
+*.gif binary
+*.ico binary
+*.jpeg binary
+*.jpg binary
+*.pdf binary
+*.png binary
+*.zip binary

@@ -1,0 +1,20 @@
+# Applied MANUALLY (not by Argo CD): kubectl apply -k deploy/health-gateway
+# Rollback: kubectl delete -k deploy/health-gateway
+#   (or: kubectl -n sandtrap-system delete deploy,svc,sa,networkpolicy -l sandtrap.dev/trial=sb-143)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: sandtrap-system
+resources:
+  - serviceaccount.yaml
+  - deployment.yaml
+  - service.yaml
+  - networkpolicy.yaml
+# The image is pinned by digest to a build that contains the health-gateway
+# subcommand: commit 88cb6488262dd72eee20da8d777801f2086f1968 on master, pushed
+# by a manual run of the pipeline workflow (run 47752003279). To move it, push
+# a new build the same way and replace the digest. Do not use
+# `sandtrap-ops image publish` for this: it rolls the live controller.
+images:
+  - name: ghcr.io/stbulmer/sandtrap-controller
+    newName: ghcr.io/stbulmer/sandtrap-controller
+    digest: sha256:fe7af101b86e4b4fdae83f88f2f8163de3200f74ec9d7ee2d753232eae1c827f
