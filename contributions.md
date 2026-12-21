@@ -106,15 +106,17 @@ CI runs when a pull request is ready for review: when it is marked ready, and ag
 
 ### What a green pull request does and does not guarantee
 
-Checked against the GitHub API on 2026-12-19, before the org move to `Sandtrapio`. At that time, the only enforcement was the ruleset **Main protection** on `master`; there was no classic branch protection. As of 2026-12-20, after the move, the repository has a `Main` ruleset but **its enforcement is disabled** — currently nothing stops a direct push or an unreviewed merge to `main`. Re-verify and re-enable before relying on any of the guarantees below:
+Checked against the GitHub API on 2026-12-19, before the org move to `Sandtrapio`. At that time, the only enforcement was the ruleset **Main protection** on `master`; there was no classic branch protection, and that old ruleset is what the bullets below describe.
 
-* A change reaches `main` only through a pull request with 1 approving review (the intended settings below say 0). Nobody can bypass that, and force pushes and deletion are refused. — **not currently true; the ruleset is disabled.**
+As of 2026-12-20, after the move, the repository has a ruleset named `Main` (id `30086288`) whose **enforcement is disabled** — nothing currently stops a direct push or an unreviewed merge to `main`. Its configured rules, checked directly against `GET /repos/Sandtrapio/sandtrap/rulesets/30086288`, are weaker than the list below even if switched on: only `deletion` and `non_fast_forward` (blocks deleting or force-pushing `main`) and a `pull_request` rule with `required_approving_review_count: 0` and no status-check rule at all. Turning enforcement on today would require a PR to exist, but not a review or a single green check. The bullets below describe the **intended** target configuration (the branch-protection settings in the previous section), which nothing on the repository currently implements, enabled or not:
+
+* A change reaches `main` only through a pull request with 1 approving review (the intended settings below say 0). Nobody can bypass that, and force pushes and deletion are refused.
 * It requires `ci / build`, `ci / lint`, `ci / unit-test` and `security / dependencies`, `security / secrets`, `security / iac`. `ci / unit-test` is switched off in `pipeline.yml`, and the dependency scan is off by default in `@v1`, so those two report as skipped, which satisfies the requirement.
 * **No `Test` or web job is required.** A red `unit` or `postgres-integration` job does not block the merge button.
 * **An up-to-date branch is not required.** `main` can move after a green run, and the merged combination has then never been tested.
 * **Resolved review threads are not required.**
 
-So before merging, check by hand that every job is green on the current head commit and that the branch is up to date. The run on push to `main` catches what gets through, after the merge; it does not prevent it. It costs a second run of the `Test` jobs per merge, the price of not relying on a gate that does not exist. Dropping it again needs strict up-to-date checks and the `Test` jobs added to the ruleset.
+So before merging, check by hand that every job is green on the current head commit and that the branch is up to date. The run on push to `main` catches what gets through, after the merge; it does not prevent it. It costs a second run of the `Test` jobs per merge, the price of not relying on a gate that does not exist. Getting any of this — even the weak current ruleset — needs it switched to enforced, and the real checks and review count configured on it (not just the classic branch-protection UI described above, which this GitHub plan may not offer post-move; confirm in Settings).
 
 ### Review loop
 
