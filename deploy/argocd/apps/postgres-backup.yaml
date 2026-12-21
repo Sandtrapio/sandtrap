@@ -10,7 +10,7 @@ spec:
     namespace: sandtrap-system
   source:
     repoURL: https://github.com/Sandtrapio/sandtrap.git
-    targetRevision: master
+    targetRevision: main
     path: deploy/postgres
     directory:
       include: backup.yaml

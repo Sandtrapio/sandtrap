@@ -1,12 +1,12 @@
 # ADR 0008: The portal's Railway service, a shared-secret gate in the binary, and a fail-closed image
 
-- Status: Proposed. It becomes Accepted when the owner merges the pull request. The rollout needs the owner's separate approval, [SB-225](https://linear.app/stbulmer/issue/SB-225/owner-authorize-the-portals-railway-service-and-set-its-shared-secret).
+- Status: Proposed. It becomes Accepted when the owner merges the pull request. The rollout needs the owner's separate approval, SB-225.
 - Date: 2026-12-15
-- Related: [SB-59](https://linear.app/stbulmer/issue/SB-59/deploy-the-portal-to-a-new-railway-service-mock-mode), [SB-56](https://linear.app/stbulmer/issue/SB-56/portal-api-stub-proxy-platform-status-with-a-mock-mode), [ADR 0006](0006-private-railway-health-probes.md)
+- Related: SB-59, SB-56, [ADR 0006](0006-private-railway-health-probes.md)
 
 ## Context
 
-SB-59 adds a shared-secret gate for the mock portal on Railway until Slice 2 provides authentication. The rollout must leave existing Railway projects alone. [See docs in private repo](https://github.com/stbulmer/sbade/blob/main/SECURITY_BOUNDARIES.md#sandtrap-security-boundaries).
+SB-59 adds a shared-secret gate for the mock portal on Railway until Slice 2 provides authentication. The rollout must leave existing Railway projects alone. [See docs in private repo](https://github.com/Sandtrapio/sbade/blob/main/SECURITY_BOUNDARIES.md#sandtrap-security-boundaries).
 
 ## Decision
 

@@ -1,15 +1,15 @@
 # Railway portal service (SB-59)
 
-A dedicated Railway service that runs the portal binary with the UI baked in (`Dockerfile.portal`), in mock mode (`PORTAL_MOCK=1`), behind a shared secret. See [ADR 0008](../../../docs/architecture/adr/0008-portal-railway-service-shared-secret-gate.md). The owner's steps are in [SB-225](https://linear.app/stbulmer/issue/SB-225/owner-authorize-the-portals-railway-service-and-set-its-shared-secret).
+A dedicated Railway service that runs the portal binary with the UI baked in (`Dockerfile.portal`), in mock mode (`PORTAL_MOCK=1`), behind a shared secret. See [ADR 0008](../../../docs/architecture/adr/0008-portal-railway-service-shared-secret-gate.md). The owner's steps are in SB-225.
 
-**Merging this directory changes nothing live.** Nothing on Railway is created, deployed or changed by the merge. An agent creates the service only after the owner has approved it on SB-225 (step 1). A push to `master` should never deploy it, because the service is pinned to one commit (unverified until the rollout: check `list-deployments` after the next push to `master`).
+**Merging this directory changes nothing live.** Nothing on Railway is created, deployed or changed by the merge. An agent creates the service only after the owner has approved it on SB-225 (step 1). A push to `main` should never deploy it, because the service is pinned to one commit (unverified until the rollout: check `list-deployments` after the next push to `main`).
 
 ## What the portal does when deployed
 
 - Every path except `/healthz` needs HTTP Basic credentials: any username, password equal to `PORTAL_SHARED_SECRET`. Without them: `401`, `WWW-Authenticate: Basic`, no page, no data.
 - `/healthz` answers `ok` and nothing else. Railway's deploy health check uses it. Railway checks only when a deploy starts, not afterwards ([healthchecks](https://docs.railway.com/deployments/healthchecks)), so a crash later is handled by the restart policy.
 - **Fail closed.** The image sets `PORTAL_REQUIRE_SHARED_SECRET=1`. With no `PORTAL_SHARED_SECRET` the container logs `PORTAL_SHARED_SECRET is required ...` and exits. The deploy then fails its health check and nothing is served (expected from Railway's docs; unverified on Railway). Do not set `PORTAL_REQUIRE_SHARED_SECRET` to `0` on the service.
-- The shared-secret gate is temporary. Generate the secret with `openssl rand -base64 32`. [See docs in private repo](https://github.com/stbulmer/sbade/blob/main/SECURITY_BOUNDARIES.md#sandtrap-security-boundaries).
+- The shared-secret gate is temporary. Generate the secret with `openssl rand -base64 32`. [See docs in private repo](https://github.com/Sandtrapio/sbade/blob/main/SECURITY_BOUNDARIES.md#sandtrap-security-boundaries).
 - The secret is never logged. The startup log says `shared-secret gate ON` or `OFF`.
 
 ## Files
@@ -62,7 +62,7 @@ list-deployments      projectId=<existing-project-id> serviceId=<existing-servic
 
 Keep, per service and environment: source (repo, branch, pinned commit or image), builder and Dockerfile path, start command, health check, restart policy (the config read-back may not return it; see step 3), replicas and regions, cron, volume mounts, domains, TCP proxies, variable **names** live and staged, and the deployment **anchor**: the latest deployment ID, its time and its trigger, plus the full list of deployment IDs returned. If a project has any staged change, or a service shows an unknown field you cannot sanitize, stop and ask the owner before going on.
 
-The baseline inventory is historical orientation. Take fresh snapshots at rollout and rollback as described here. [Private Railway portal baseline inventory](https://github.com/stbulmer/sbade/blob/main/OPERATIONS_PLAYBOOK.md#railway-portal-baseline-inventory)
+The baseline inventory is historical orientation. Take fresh snapshots at rollout and rollback as described here. [Private Railway portal baseline inventory](https://github.com/Sandtrapio/sbade/blob/main/OPERATIONS_PLAYBOOK.md#railway-portal-baseline-inventory)
 
 Existing services may auto-deploy from GitHub pushes. A new deployment alone does not establish who triggered it. Attribute the trigger using step 7.
 
@@ -104,12 +104,12 @@ If the secret is only staged, ask the owner to apply it. In this dedicated proje
 
 ```
 connect-service-source  projectId=<portal-project-id> serviceId=<SVC>
-  repo=stbulmer/sandtrap  branch=master  commitSha=<the merge commit of this PR>
+  repo=Sandtrapio/sandtrap  branch=main  commitSha=<the merge commit of this PR>
 ```
 
-This applies to every environment of the project, which is why step 2 requires exactly one. Pinning means later pushes to `master` should not deploy this service (the tool says the service "deploys exactly this commit and pushes to the branch no longer deploy it"; unverified in practice).
+This applies to every environment of the project, which is why step 2 requires exactly one. Pinning means later pushes to `main` should not deploy this service (the tool says the service "deploys exactly this commit and pushes to the branch no longer deploy it"; unverified in practice).
 
-Unverified until the rollout: that Railway's GitHub app can read `stbulmer/sandtrap` (a private repository). If `connect-service-source` fails on access, open an `Owner:` issue with the `manual` label to install the app on that repository. A fallback that needs no GitHub access, from a clean checkout of the merge commit, with every target named: `railway up --project <portal-project-id> --environment <ENV> --service <SVC> --ci`.
+Unverified until the rollout: that Railway's GitHub app can read `Sandtrapio/sandtrap`. The repository is now public, so this should need no special grant, but confirm on the first rollout. If `connect-service-source` fails on access, open an `Owner:` issue with the `manual` label to install the app on that repository. A fallback that needs no GitHub access, from a clean checkout of the merge commit, with every target named: `railway up --project <portal-project-id> --environment <ENV> --service <SVC> --ci`.
 
 **Gate B: the pinned deployment is up and the gate is on, with no public domain yet.** Follow `list-deployments projectId=<portal-project-id> serviceId=<SVC> environmentId=<ENV>` and `get-logs`. Continue only when the deployment is `SUCCESS` and its logs show `MOCK MODE` and `shared-secret gate ON`. A log line `shared-secret gate OFF`, a missing `MOCK MODE`, or `PORTAL_SHARED_SECRET is required` means stop. Do not work around it: ask the owner. The image refuses to start without the secret, so a running deployment with `gate ON` is the strongest check available before a URL exists.
 

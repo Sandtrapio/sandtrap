@@ -17,7 +17,7 @@ spec:
         valueFiles:
           - $values/infra/values/prometheus.yaml
     - repoURL: https://github.com/Sandtrapio/sandtrap.git
-      targetRevision: master
+      targetRevision: main
       ref: values
   syncPolicy:
     automated:

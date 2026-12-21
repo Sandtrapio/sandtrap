@@ -12,7 +12,7 @@ The controller image was built locally and imported into K3s containerd (`docker
 
 Publish the controller image to **GitHub Container Registry (GHCR)**:
 
-- Repository: `ghcr.io/stbulmer/sandtrap-controller`
+- Repository: `ghcr.io/stbulmer/sandtrap-controller` (now `ghcr.io/sandtrapio/sandtrap-controller`, after the org move)
 - Tags: semver (for example `0.1.0`) or git commit SHA for maintainer publishes
 - Cluster auth: `kubernetes.io/dockerconfigjson` Secret `ghcr-pull` in `sandtrap-system`, created during bootstrap from `GITHUB_TOKEN` or `GHCR_TOKEN` on the host — never committed
 - Declared state: `deploy/charts/sandtrap-controller/values.yaml` `image.repository` and `image.tag`
