@@ -16,7 +16,7 @@ spec:
         releaseName: tempo
         valueFiles:
           - $values/infra/values/tempo.yaml
-    - repoURL: https://github.com/stbulmer/sandtrap.git
+    - repoURL: https://github.com/Sandtrapio/sandtrap.git
       targetRevision: master
       ref: values
   syncPolicy:

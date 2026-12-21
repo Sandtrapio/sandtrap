@@ -16,7 +16,7 @@ spec:
         releaseName: prometheus
         valueFiles:
           - $values/infra/values/prometheus.yaml
-    - repoURL: https://github.com/stbulmer/sandtrap.git
+    - repoURL: https://github.com/Sandtrapio/sandtrap.git
       targetRevision: master
       ref: values
   syncPolicy:

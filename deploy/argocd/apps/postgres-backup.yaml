@@ -9,7 +9,7 @@ spec:
     server: https://kubernetes.default.svc
     namespace: sandtrap-system
   source:
-    repoURL: https://github.com/stbulmer/sandtrap.git
+    repoURL: https://github.com/Sandtrapio/sandtrap.git
     targetRevision: master
     path: deploy/postgres
     directory:

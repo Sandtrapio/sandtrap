@@ -68,7 +68,7 @@ func TestEnsureRepositorySecretAppliesLabeledSecret(t *testing.T) {
 		"name: sandtrap-repository",
 		"namespace: argocd",
 		"argocd.argoproj.io/secret-type: repository",
-		"url: https://github.com/stbulmer/sandtrap.git",
+		"url: https://github.com/Sandtrapio/sandtrap.git",
 		"username: x-access-token",
 		"password: repo-token",
 	} {

@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-12
-- Related: [SB-163](https://linear.app/stbulmer/issue/SB-163/sandtrap-adr-0007-central-log-store-and-apps-outside-the-cluster), [ADR 0001](0001-single-node-infrastructure-and-telemetry.md), [ADR 0006](0006-private-railway-health-probes.md), Linear project "Telemetry overhaul"
+- Related: SB-163, [ADR 0001](0001-single-node-infrastructure-and-telemetry.md), [ADR 0006](0006-private-railway-health-probes.md), Linear project "Telemetry overhaul"
 
 ## Context and problem statement
 

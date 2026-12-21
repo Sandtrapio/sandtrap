@@ -40,7 +40,7 @@ const (
 	emergencySecret      = "sandtrap-postgresql-superuser"
 	controllerSecret     = "sandtrap-controller-database"
 	otelPlatformSecret   = "sandtrap-otel-platform-auth"
-	controllerImage      = "ghcr.io/stbulmer/sandtrap-controller:0.1.0"
+	controllerImage      = "ghcr.io/sandtrapio/sandtrap-controller:0.1.0"
 	kubeconfigPath       = "/etc/rancher/k3s/k3s.yaml"
 	planFile             = "sandtrap.tfplan"
 	dockerDesktopPath    = "/mnt/c/Program Files/Docker/Docker/resources/bin/docker.exe"

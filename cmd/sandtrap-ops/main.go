@@ -65,7 +65,7 @@ Exit codes: 0 success, 1 operation failure, 2 invalid arguments.`
 
 const (
 	defaultNamespace       = "sandtrap-system"
-	defaultControllerImage = "ghcr.io/stbulmer/sandtrap-controller:0.1.0"
+	defaultControllerImage = "ghcr.io/sandtrapio/sandtrap-controller:0.1.0"
 	defaultPostgresImage   = "ghcr.io/cloudnative-pg/postgresql:17-standard-trixie@sha256:6b7e6a1267254902840efa9936bbeb0a398a79b5b9cb2e82218e4a92b602e97c"
 )
 

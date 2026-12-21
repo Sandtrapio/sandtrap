@@ -15,6 +15,6 @@ resources:
 # a new build the same way and replace the digest. Do not use
 # `sandtrap-ops image publish` for this: it rolls the live controller.
 images:
-  - name: ghcr.io/stbulmer/sandtrap-controller
-    newName: ghcr.io/stbulmer/sandtrap-controller
+  - name: ghcr.io/sandtrapio/sandtrap-controller
+    newName: ghcr.io/sandtrapio/sandtrap-controller
     digest: sha256:fe7af101b86e4b4fdae83f88f2f8163de3200f74ec9d7ee2d753232eae1c827f

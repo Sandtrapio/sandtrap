@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-07
-- Related: [SB-52](https://linear.app/stbulmer/issue/SB-52/spike-choose-the-railway-to-k3s-tunnel), [SB-140](https://linear.app/stbulmer/issue/SB-140/provide-a-private-sandtrap-k3s-host-for-the-sb-52-trial), [ADR 0001](0001-single-node-infrastructure-and-telemetry.md)
+- Related: SB-52, SB-140, [ADR 0001](0001-single-node-infrastructure-and-telemetry.md)
 
 ## Context
 

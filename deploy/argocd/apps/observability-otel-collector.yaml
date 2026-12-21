@@ -16,7 +16,7 @@ spec:
         releaseName: otel-collector
         valueFiles:
           - $values/infra/values/otel-collector.yaml
-    - repoURL: https://github.com/stbulmer/sandtrap.git
+    - repoURL: https://github.com/Sandtrapio/sandtrap.git
       targetRevision: master
       ref: values
   syncPolicy:

@@ -1,7 +1,7 @@
 package image
 
 const (
-	DefaultRepository    = "ghcr.io/stbulmer/sandtrap-controller"
+	DefaultRepository    = "ghcr.io/sandtrapio/sandtrap-controller"
 	DefaultTag           = "0.1.0"
 	defaultNamespace     = "sandtrap-system"
 	defaultTimeout       = "2m"

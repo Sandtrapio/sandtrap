@@ -1,5 +1,5 @@
 image:
-  repository: ghcr.io/stbulmer/sandtrap-controller
+  repository: ghcr.io/sandtrapio/sandtrap-controller
   tag: "0.1.1"
   pullPolicy: IfNotPresent
 

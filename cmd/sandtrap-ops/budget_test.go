@@ -21,12 +21,12 @@ const testDigest = "sha256:11111111111111111111111111111111111111111111111111111
 // gateStubs are kubectl, k3s and sudo scripts for a cluster that passes both gates.
 func gateStubs(t *testing.T) string {
 	t.Helper()
-	const ref = "ghcr.io/stbulmer/sandtrap-controller:0.1.1"
+	const ref = "ghcr.io/sandtrapio/sandtrap-controller:0.1.1"
 	const image = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
 	const target = `"targetRef":{"kind":"Pod","namespace":"sandtrap-system","name":"otel-collector-a-b","uid":"p"}`
 	scripts := map[string]string{
 		"sudo": `exec "$@"`,
-		"k3s":  `echo '{"status":{"id":"` + image + `","repoDigests":["ghcr.io/stbulmer/sandtrap-controller@` + testDigest + `"]}}'`,
+		"k3s":  `echo '{"status":{"id":"` + image + `","repoDigests":["ghcr.io/sandtrapio/sandtrap-controller@` + testDigest + `"]}}'`,
 		"kubectl": `case "$*" in
 *"get deployment sandtrap-controller"*) echo '{"spec":{"template":{"spec":{"containers":[{"name":"controller","image":"` + ref + `"}]}}}}';;
 *"get pods"*) echo '{"items":[{"spec":{"containers":[{"name":"controller","image":"` + ref + `"}]},"status":{"phase":"Running","containerStatuses":[{"name":"controller","state":{"running":{}},"imageID":"` + image + `"}]}}]}';;

@@ -76,7 +76,7 @@ git push origin --delete <branch>
 
 ### GitHub Settings (manual, owner only)
 
-Agents cannot change repository Settings with the usual integration token. Apply these in the GitHub UI on `stbulmer/sandtrap`.
+Agents cannot change repository Settings with the usual integration token. Apply these in the GitHub UI on `Sandtrapio/sandtrap`.
 
 **Settings → General → Pull Requests**
 
@@ -173,7 +173,7 @@ TEST_LOCAL_REAL_DOCKER=1 go test ./internal/ciconfig -run RealDocker -v -count=1
 
 Four workflows run on a pull request once it is ready:
 
-* **`.github/workflows/pipeline.yml`** — a thin caller into the shared `stbulmer/platform-pipeline` reusable workflows, pinned to `@v1`:
+* **`.github/workflows/pipeline.yml`** — a thin caller into the shared `sandtrapio/platform-pipeline` reusable workflows, pinned to `@v1`:
   * `ci` → lint (`golangci-lint`, on) and build, Go `1.27.x`. `enable-unit-test` stays off here — Sandtrap's own `unit` job below is the authoritative unit-test run, not this shared one.
   * `security` → Trivy secret scan and Checkov IaC scan against `infra/` (the Trivy dependency scan is off by default in `@v1`) (`enable-iac: true`, `fail-on-findings: false` until baselines exist); SAST (CodeQL) stays off — Advanced Security is paid on this private repo.
   * `build-image` → builds the controller image via Buildx; only *pushes* to GHCR on a manual `workflow_dispatch` run (tagged with the commit SHA, plus `latest` on `master`). It never moves the release tag the Helm chart pins, so it runs additively beside the maintainer path, `go run ./cmd/sandtrap-ops image publish` (see the Runbook) — don't delete that path because this job exists.
