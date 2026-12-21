@@ -33,7 +33,7 @@ spec:
       containers:
         - name: gateway
           # Tag/digest is overridden by the kustomization images entry.
-          image: ghcr.io/stbulmer/sandtrap-controller
+          image: ghcr.io/sandtrapio/sandtrap-controller
           imagePullPolicy: IfNotPresent
           args: ["health-gateway"]
           env:

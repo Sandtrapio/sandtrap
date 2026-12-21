@@ -69,7 +69,7 @@ Source: https://tailscale.com/docs/kubernetes-operator/quickstart. The Helm comm
 
 ### 2d. Image build and GHCR
 
-- A person with GHCR package write access to `ghcr.io/stbulmer/sandtrap-controller` builds and pushes the trial image (section 4, step 2).
+- A person with GHCR package write access to `ghcr.io/sandtrapio/sandtrap-controller` builds and pushes the trial image (section 4, step 2).
 - The cluster pulls with the existing `ghcr-pull` image pull secret in `sandtrap-system` (the Deployment names it). Check that it exists and can pull the new tag. A pull secret that cannot read the new tag gives `ImagePullBackOff`.
 
 ### 2e. Railway
@@ -101,7 +101,7 @@ Pass criteria:
 Image check. The image entrypoint is `/sandtrap`. Run it with the argument `health-gateway` and no environment:
 
 ```sh
-docker run --rm ghcr.io/stbulmer/sandtrap-controller@<IMAGE_DIGEST> health-gateway
+docker run --rm ghcr.io/sandtrapio/sandtrap-controller@<IMAGE_DIGEST> health-gateway
 ```
 
 - PASS: exit code 2 and stderr contains `HEALTH_GATEWAY_UPSTREAM_URL is required`.
@@ -120,16 +120,16 @@ Stop at the first failure. Roll back that step.
    git rev-parse --short HEAD    # <SHORT_SHA>
    docker buildx build --push \
      --build-arg VERSION=sb145-<SHORT_SHA> \
-     -t ghcr.io/stbulmer/sandtrap-controller:sb145-<SHORT_SHA> .
-   docker buildx imagetools inspect ghcr.io/stbulmer/sandtrap-controller:sb145-<SHORT_SHA>
+     -t ghcr.io/sandtrapio/sandtrap-controller:sb145-<SHORT_SHA> .
+   docker buildx imagetools inspect ghcr.io/sandtrapio/sandtrap-controller:sb145-<SHORT_SHA>
    ```
 
-   Alternative without local Docker: run the `pipeline` workflow by hand on `master`. A manual run pushes the image tagged with the full commit SHA and never moves the tag the chart pins.
+   Alternative without local Docker: run the `pipeline` workflow by hand on `main`. A manual run pushes the image tagged with the full commit SHA and never moves the tag the chart pins.
 
    ```bash
-   gh workflow run pipeline --ref master
+   gh workflow run pipeline --ref main
    gh run watch <RUN_ID>
-   docker buildx imagetools inspect ghcr.io/stbulmer/sandtrap-controller:<FULL_SHA>   # or read the digest in the build step log
+   docker buildx imagetools inspect ghcr.io/sandtrapio/sandtrap-controller:<FULL_SHA>   # or read the digest in the build step log
    ```
 
    The workflow pushes with the Actions token. The GHCR package must grant this repository write access (package settings, "Manage Actions access"). Unverified: whether that is already set.
@@ -141,7 +141,7 @@ Stop at the first failure. Roll back that step.
 
      ```sh
      (cd deploy/health-gateway && kustomize edit set image \
-       ghcr.io/stbulmer/sandtrap-controller=ghcr.io/stbulmer/sandtrap-controller@<IMAGE_DIGEST>)
+       ghcr.io/sandtrapio/sandtrap-controller=ghcr.io/sandtrapio/sandtrap-controller@<IMAGE_DIGEST>)
      ```
 
    Do not commit this edit unless the owner asks. Check the result:

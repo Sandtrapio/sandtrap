@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-12
-- Related: [SB-163](https://linear.app/stbulmer/issue/SB-163/sandtrap-adr-0007-central-log-store-and-apps-outside-the-cluster), [ADR 0001](0001-single-node-infrastructure-and-telemetry.md), [ADR 0006](0006-private-railway-health-probes.md), Linear project "Telemetry overhaul"
+- Related: SB-163, [ADR 0001](0001-single-node-infrastructure-and-telemetry.md), [ADR 0006](0006-private-railway-health-probes.md), Linear project "Telemetry overhaul"
 
 ## Context and problem statement
 
@@ -55,7 +55,7 @@ Hydro on Railway ──tailnet──► log ingest gateway ─┘
 
 - **Cluster services** use the shared collector. It remains their only supported path. This covers fixtures today and infrabuilder-generated services later.
 - **Apps outside the cluster** do not use the shared collector. They push logs over OTLP to a log ingest gateway in `sandtrap-system`. The Tailscale Kubernetes Operator publishes that gateway to the tailnet, as it does the health gateway in ADR 0006.
-- **The gateway accepts log pushes only.** The gateway rejects every other method and path, including Loki's query and delete APIs. Loki, the collector and the Kubernetes API stay internal. [See docs in private repo](https://github.com/stbulmer/sbade/blob/main/SECURITY_BOUNDARIES.md#sandtrap-security-boundaries).
+- **The gateway accepts log pushes only.** The gateway rejects every other method and path, including Loki's query and delete APIs. Loki, the collector and the Kubernetes API stay internal. [See docs in private repo](https://github.com/Sandtrapio/sbade/blob/main/SECURITY_BOUNDARIES.md#sandtrap-security-boundaries).
 - **The gateway marks outside logs.** It sets `telemetry.origin=external` and removes `sandbox.id`, whatever the sender set. `service.name` identifies the app. This adds a third origin beside `platform` and `sandbox`.
 - **Tailnet identity limits who can push.** Outside senders carry a tag, and the tailnet grant allows that tag to reach the gateway port only.
 - **Secrets live in Infisical.** This covers the tailnet credentials for the gateway and for each sender. No secret values go in this repository or in Linear.

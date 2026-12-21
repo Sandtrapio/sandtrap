@@ -65,7 +65,7 @@ export GITHUB_TOKEN=...   # or GHCR_TOKEN
 go run ./cmd/sandtrap-ops image publish
 ```
 
-`image publish` builds `ghcr.io/stbulmer/sandtrap-controller:<tag>`, pushes to GHCR, updates `deploy/charts/sandtrap-controller/values.yaml`, and refreshes the ArgoCD Application. Commit and push the values change so git remains authoritative. The `Controller:` line of `platform status` shows the version embedded when the image was built, not the tag it carries now. `image publish --tag <tag>` builds with `--build-arg VERSION=<tag>`, so it reports `<tag>`. An image built by CI reports the full commit SHA, including when it is pulled as `latest`. A plain `docker build` reports `dev`. `image publish --skip-build` keeps whatever version the existing image was built with. For ArgoCD dashboard access and the full `platform status` failure-response table, see [Manual Bring-Up Guide § 5](Manual%20Bring-Up%20Guide.md#5-publish-the-controller-image-to-ghcr-step-5-run-directly).
+`image publish` builds `ghcr.io/sandtrapio/sandtrap-controller:<tag>`, pushes to GHCR, updates `deploy/charts/sandtrap-controller/values.yaml`, and refreshes the ArgoCD Application. Commit and push the values change so git remains authoritative. The `Controller:` line of `platform status` shows the version embedded when the image was built, not the tag it carries now. `image publish --tag <tag>` builds with `--build-arg VERSION=<tag>`, so it reports `<tag>`. An image built by CI reports the full commit SHA, including when it is pulled as `latest`. A plain `docker build` reports `dev`. `image publish --skip-build` keeps whatever version the existing image was built with. For ArgoCD dashboard access and the full `platform status` failure-response table, see [Manual Bring-Up Guide § 5](Manual%20Bring-Up%20Guide.md#5-publish-the-controller-image-to-ghcr-step-5-run-directly).
 
 Check liveness and dependency-aware platform status:
 
@@ -182,7 +182,7 @@ Two things still point at the old name until you act, so the cutover is ordered.
    git diff deploy/charts/sandtrap-controller/values.yaml   # tag: "0.1.1"
    ```
 
-   Argo CD tracks the git `master` revision of the chart, so commit the values change and get it onto `master` through the normal pull request flow before continuing. Then refresh the application from that revision without rebuilding:
+   Argo CD tracks the git `main` revision of the chart, so commit the values change and get it onto `main` through the normal pull request flow before continuing. Then refresh the application from that revision without rebuilding:
 
    ```bash
    go run ./cmd/sandtrap-ops image publish --tag 0.1.1 --skip-build --skip-push --skip-bump
@@ -199,14 +199,14 @@ Two things still point at the old name until you act, so the cutover is ordered.
 
    It exits `0` and ends with a `PASS:` line only when all of these hold. Otherwise it prints a `FAIL:` line for each thing it could not prove and exits non-zero. Then stop: do not go on to the collector gates.
 
-   - The Deployment `sandtrap-controller` and every controller pod reference `ghcr.io/stbulmer/sandtrap-controller:0.1.1` in their `controller` container, and no controller pod is terminating. Only finished pods (phase `Failed`, for example evicted, or `Succeeded`) are ignored. A pod in any other phase than `Running`, such as `Pending` or `Unknown`, fails the gate. If an old pod is still going away, wait and run it again.
+   - The Deployment `sandtrap-controller` and every controller pod reference `ghcr.io/sandtrapio/sandtrap-controller:0.1.1` in their `controller` container, and no controller pod is terminating. Only finished pods (phase `Failed`, for example evicted, or `Succeeded`) are ignored. A pod in any other phase than `Running`, such as `Pending` or `Unknown`, fails the gate. If an old pod is still going away, wait and run it again.
    - At least one controller pod is running.
    - In every running pod, the `controller` container (never a sidecar) is running, and its `imageID` is a repository digest or a bare image ID. A tag is rejected.
-   - That `imageID` resolves on the node (`crictl inspecti`) to the same image as the tag `0.1.1`, and that image's `repoDigests` contains `ghcr.io/stbulmer/sandtrap-controller@<your digest>` exactly.
+   - That `imageID` resolves on the node (`crictl inspecti`) to the same image as the tag `0.1.1`, and that image's `repoDigests` contains `ghcr.io/sandtrapio/sandtrap-controller@<your digest>` exactly.
 
    The pod's `imageID` does not have to equal the pushed digest. On the K3s node the pod has reported one digest while the pushed digest was another, and the node listed both against the same local image. Do not compare the two texts yourself.
 
-   A command that fails, times out or returns something unreadable or larger than 4 MiB is a failure, never a pass. `--timeout` (default `1m`) bounds the whole check, including writing its output. The verdict is fixed by that deadline: a pass counts only if its `PASS:` line was written before it, and if the command cannot finish writing its output in time (nothing is reading a pipe, say) it exits non-zero. Trust the exit code, not the text alone. The command returns within the timeout plus a scheduling allowance of 100 ms (`gate.SchedulingAllowance`); this is not a real-time guarantee. The output labels pods `pod#1`, `pod#2` and so on, in the order `kubectl -n sandtrap-system get pods -l app.kubernetes.io/name=sandtrap-controller` lists them, and prints no pod name or command output. To see the registry's digest from another machine, `docker buildx imagetools inspect ghcr.io/stbulmer/sandtrap-controller:0.1.1` needs a prior `docker login ghcr.io`, because the package is private.
+   A command that fails, times out or returns something unreadable or larger than 4 MiB is a failure, never a pass. `--timeout` (default `1m`) bounds the whole check, including writing its output. The verdict is fixed by that deadline: a pass counts only if its `PASS:` line was written before it, and if the command cannot finish writing its output in time (nothing is reading a pipe, say) it exits non-zero. Trust the exit code, not the text alone. The command returns within the timeout plus a scheduling allowance of 100 ms (`gate.SchedulingAllowance`); this is not a real-time guarantee. The output labels pods `pod#1`, `pod#2` and so on, in the order `kubectl -n sandtrap-system get pods -l app.kubernetes.io/name=sandtrap-controller` lists them, and prints no pod name or command output. To see the registry's digest from another machine, `docker buildx imagetools inspect ghcr.io/sandtrapio/sandtrap-controller:0.1.1` needs a prior `docker login ghcr.io`, because the package is private.
 
    The kubelet takes `imageID` from the container runtime's image ID when the runtime returns one (see `pkg/kubelet/kuberuntime/kuberuntime_container.go` in kubernetes/kubernetes and `internal/cri/server/container_status.go` and `internal/cri/server/images/image_status.go` in containerd). This gate has not been run on a cluster.
 
@@ -419,7 +419,7 @@ What it accepts and does:
 
 ### 10.1 Rollout
 
-**Merging deploys and publishes the gateway.** The root Application syncs `deploy/argocd/apps` from `master`, and the gateway Service carries `tailscale.com/expose: "true"`. Once the operator creates the proxy, the gateway is on the tailnet. So the tailnet policy must already be in force at the merge. Part A is a prerequisite of the merge, not a step after it.
+**Merging deploys and publishes the gateway.** The root Application syncs `deploy/argocd/apps` from `main`, and the gateway Service carries `tailscale.com/expose: "true"`. Once the operator creates the proxy, the gateway is on the tailnet. So the tailnet policy must already be in force at the merge. Part A is a prerequisite of the merge, not a step after it.
 
 Run from the repository root. Stop at the first failure and, after the merge, roll back. Record each outcome with a UTC timestamp.
 
@@ -469,7 +469,7 @@ Only now merge. The untagged-peer check against the live gateway is repeated aft
    kubectl -n tailscale get deploy operator
    ```
 
-3. Argo CD syncs the new Application from `master`. Check it:
+3. Argo CD syncs the new Application from `main`. Check it:
 
    ```bash
    kubectl -n argocd get application observability-otel-log-gateway \
@@ -555,7 +555,7 @@ Evidence to record on the Linear issue (no credentials, no raw logs):
 
 ### 10.2 Rollback
 
-Argo CD runs with `prune: false` and the root Application recreates a deleted Application from `master`. So remove the file from `master` first.
+Argo CD runs with `prune: false` and the root Application recreates a deleted Application from `main`. So remove the file from `main` first.
 
 1. Fast stop for outside senders, no cluster change. Revoking an enrollment auth key is not a stop: it only prevents new enrollments. A device that is already enrolled stays authorized after its key expires or is revoked, until its node key expires, and the node keys of tagged devices do not expire by default ([auth keys](https://tailscale.com/docs/features/access-control/auth-keys), [key expiry](https://tailscale.com/docs/features/access-control/key-expiry)). So take access away from the devices, in this order. Who and where: a tailnet admin, in the admin console.
 
@@ -577,7 +577,7 @@ Argo CD runs with `prune: false` and the root Application recreates a deleted Ap
 
 ### 10.3 Ingestion budget for outside senders
 
-The gateway limits outside ingestion before it reaches Loki to preserve capacity for sandbox and platform logs. [See docs in private repo](https://github.com/stbulmer/sbade/blob/main/SECURITY_BOUNDARIES.md#sandtrap-security-boundaries).
+The gateway limits outside ingestion before it reaches Loki to preserve capacity for sandbox and platform logs. [See docs in private repo](https://github.com/Sandtrapio/sbade/blob/main/SECURITY_BOUNDARIES.md#sandtrap-security-boundaries).
 
 | Setting | Value | Where |
 | --- | --- | --- |

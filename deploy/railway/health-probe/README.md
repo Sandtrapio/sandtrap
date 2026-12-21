@@ -75,7 +75,7 @@ Use option 2 only if the owner will not pay for a volume.
 
 ## Deploy
 
-1. Create a Railway service named `sandtrap-health-probe` in the target project and environment. Source: the `stbulmer/sandtrap` repo at the merged commit.
+1. Create a Railway service named `sandtrap-health-probe` in the target project and environment. Source: the `Sandtrapio/sandtrap` repo at the merged commit.
 2. Service settings: set the root directory to `/deploy/railway/health-probe`. Railway reads `railway.json` from the root directory. If it does not, set the config file path to `/deploy/railway/health-probe/railway.json`. The config-as-code page I read did not document monorepo settings, so confirm in the service settings (unverified).
 3. Set variables from `variables.example.env`.
 4. Attach the volume at `/var/lib/tailscale` (option 1). Volumes are a dashboard step. Config as code does not set them here.

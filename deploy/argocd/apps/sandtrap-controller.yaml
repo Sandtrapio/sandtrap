@@ -9,8 +9,8 @@ spec:
     server: https://kubernetes.default.svc
     namespace: sandtrap-system
   source:
-    repoURL: https://github.com/stbulmer/sandtrap.git
-    targetRevision: master
+    repoURL: https://github.com/Sandtrapio/sandtrap.git
+    targetRevision: main
     path: deploy/charts/sandtrap-controller
     helm:
       releaseName: sandtrap-controller

@@ -82,7 +82,7 @@ func exit1(t *testing.T) error {
 }
 
 const (
-	repo   = "ghcr.io/stbulmer/sandtrap-controller"
+	repo   = "ghcr.io/sandtrapio/sandtrap-controller"
 	tag    = "0.1.1"
 	ref    = repo + ":" + tag
 	digest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
@@ -366,7 +366,7 @@ func TestControllerImagePassesWhenTheNodeListsBothDigests(t *testing.T) {
 func TestControllerImageFailsWithoutThePushedDigestForTheRepository(t *testing.T) {
 	for name, others := range map[string][]string{
 		"absent":                   nil,
-		"under another repository": {"ghcr.io/stbulmer/something-else@" + digest},
+		"under another repository": {"ghcr.io/sandtrapio/something-else@" + digest},
 		"repository is a suffix":   {"mirror.example/" + repo + "@" + digest},
 	} {
 		out, err := runImage(twoDigestNode(others...), nil)

@@ -2,13 +2,13 @@
 
 - Status: Accepted
 - Date: 2026-12-07
-- Related: [SB-52](https://linear.app/stbulmer/issue/SB-52/spike-choose-the-railway-to-k3s-tunnel), [SB-140](https://linear.app/stbulmer/issue/SB-140/provide-a-private-sandtrap-k3s-host-for-the-sb-52-trial), [ADR 0001](0001-single-node-infrastructure-and-telemetry.md)
+- Related: SB-52, SB-140, [ADR 0001](0001-single-node-infrastructure-and-telemetry.md)
 
 ## Context
 
 The Sandtrap controller runs on single-node K3s. A Railway service needs a private path to the controller for the first SB-52 probe. The second probe tests whether a designated Sandtrap workload can reach the existing Hydro Image Analyzer health endpoint on Railway.
 
-At the evaluated Sandtrap revision, the controller Service is a ClusterIP on port 8080. Its HTTP listener serves both `GET /healthz` and lifecycle routes. Health reports liveness. Lifecycle routes are intended for maintainer use. A network grant limits peer access to an address and port. An HTTP boundary is therefore needed to limit that peer to the health route. [Controller routes](../../../cmd/sandtrap/main.go) · [Controller Service](../../../deploy/charts/sandtrap-controller/templates/service.yaml) · [See docs in private repo](https://github.com/stbulmer/sbade/blob/main/SECURITY_BOUNDARIES.md#sandtrap-security-boundaries).
+At the evaluated Sandtrap revision, the controller Service is a ClusterIP on port 8080. Its HTTP listener serves both `GET /healthz` and lifecycle routes. Health reports liveness. Lifecycle routes are intended for maintainer use. A network grant limits peer access to an address and port. An HTTP boundary is therefore needed to limit that peer to the health route. [Controller routes](../../../cmd/sandtrap/main.go) · [Controller Service](../../../deploy/charts/sandtrap-controller/templates/service.yaml) · [See docs in private repo](https://github.com/Sandtrapio/sbade/blob/main/SECURITY_BOUNDARIES.md#sandtrap-security-boundaries).
 
 The owner accepted the Claude Sonnet 5.5 proposal after the parallel BB comparison. The independent review had preferred the other proposal, in part because it specified a health-only gateway. This decision uses Claude's Kubernetes Operator topology and includes that health-only boundary as an implementation requirement for the probe.
 

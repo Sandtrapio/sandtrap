@@ -78,4 +78,4 @@ URL. The command sends a single HTTPS GET to Hydro's fixed `/healthz` URL with a
 one JSON result with a UTC timestamp and destination. HTTP 200 with
 `{"status":"ok"}` exits successfully. Other responses or connection failures
 exit nonzero. Record the namespace and pod alongside the result for
-[SB-144](https://linear.app/stbulmer/issue/SB-144/prove-a-sandtrap-workload-can-reach-hydro-health-on-railway).
+SB-144.

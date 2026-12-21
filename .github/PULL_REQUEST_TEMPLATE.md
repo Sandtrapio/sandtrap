@@ -12,7 +12,7 @@
 
 ## Coordination
 
-- Base branch: `master` (or stacked on: #____)
+- Base branch: `main` (or stacked on: #____)
 - Overlaps with open PRs / agents? <!-- none / list PR numbers or paths -->
 - Merge order notes: <!-- e.g. land after #N; rebase before merge -->
 

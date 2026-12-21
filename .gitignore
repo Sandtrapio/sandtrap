@@ -9,3 +9,5 @@ bin/
 .gomodcache/
 .tmp/
 .obsidian/
+/fixtures/dependency-emulator/dependency-emulator
+/fixtures/http-api/http-api

@@ -13,7 +13,7 @@ import (
 
 const (
 	repositorySecretName = "sandtrap-repository"
-	repositoryURL        = "https://github.com/stbulmer/sandtrap.git"
+	repositoryURL        = "https://github.com/Sandtrapio/sandtrap.git"
 	repositoryUsername   = "x-access-token"
 )
 

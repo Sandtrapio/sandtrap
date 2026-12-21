@@ -37,7 +37,7 @@ Sync policy: `automated.selfHeal: true`, `automated.prune: false` to avoid accid
 
 ### Access
 
-The ArgoCD dashboard is for maintainers. No Ingress is deployed for control-plane UIs in v1. [See docs in private repo](https://github.com/stbulmer/sbade/blob/main/SECURITY_BOUNDARIES.md#sandtrap-security-boundaries).
+The ArgoCD dashboard is for maintainers. No Ingress is deployed for control-plane UIs in v1. [See docs in private repo](https://github.com/Sandtrapio/sbade/blob/main/SECURITY_BOUNDARIES.md#sandtrap-security-boundaries).
 
 ### Explicit non-goals
 

@@ -4,14 +4,14 @@ How to work on Sandtrap: branching and PR conventions, what CI runs and requires
 
 ## Making a change
 
-* Branch from `master`. Start commit messages with the Linear issue key, for example `SB-57: add the status page`.
+* Branch from `main`. Start commit messages with the Linear issue key, for example `SB-57: add the status page`.
 * Open a pull request and fill in `.github/PULL_REQUEST_TEMPLATE.md`. The owner merges.
 * Go code: `./test-local.sh build unit` before you push (add the other jobs your change touches). CI does not run until the pull request is marked ready, so [the local runner](#running-ci-locally) is the check between review rounds.
 * Web code (`web/`): see below.
 
 ## Branch and PR conventions
 
-Goals: keep `master` always green and linear enough to bisect, keep parallel PRs cheap to rebase and review, and prefer one concern per PR so agents and humans can serialize merges safely.
+Goals: keep `main` always green and linear enough to bisect, keep parallel PRs cheap to rebase and review, and prefer one concern per PR so agents and humans can serialize merges safely.
 
 | Kind | Pattern | Notes |
 | --- | --- | --- |
@@ -21,17 +21,17 @@ Goals: keep `master` always green and linear enough to bisect, keep parallel PRs
 | Chores | `chore/<short-topic>` | Docs, skills, repo hygiene |
 
 * Open as **draft**. A draft runs no CI job. Mark it ready when the reviewer accepts; that starts CI (see [Review loop](#review-loop)).
-* Prefer **squash merge** into `master` (repo setting once enabled).
+* Prefer **squash merge** into `main` (repo setting once enabled).
 * After merge, delete the head branch (enable "Automatically delete head branches").
-* Do not force-push `master`. Rewrite agent feature branches only when updating against `master`.
+* Do not force-push `main`. Rewrite agent feature branches only when updating against `main`.
 
 ### Parallel PR rules
 
 1. **Non-overlapping paths first.** Docs/skills can land beside code PRs when they do not touch the same files.
-2. **After every merge to `master`,** update remaining open PRs (`Update branch` / rebase) before merging the next one.
-3. **Dependent work:** open PR B against PR A's branch (stacked). After A merges, retarget B to `master` and rebase.
+2. **After every merge to `main`,** update remaining open PRs (`Update branch` / rebase) before merging the next one.
+3. **Dependent work:** open PR B against PR A's branch (stacked). After A merges, retarget B to `main` and rebase.
 4. **One writer per hot path.** Do not start a second agent on `internal/`, `migrations/`, or `infra/` while another PR already owns those paths unless the second is explicitly stacked or narrowly scoped.
-5. **Conflict ownership.** Whoever merges first owns telling the other PR to rebase; do not merge a stale PR. Nothing enforces "up to date with master" today.
+5. **Conflict ownership.** Whoever merges first owns telling the other PR to rebase; do not merge a stale PR. Nothing enforces "up to date with main" today.
 
 ### Labels
 
@@ -55,7 +55,7 @@ Create these under **Issues → Labels** (once). Use them on every PR:
 1. PR template filled (scope, coordination, tests, risk).
 2. Labels set; `blocked` cleared.
 3. Every job green on the current head commit, including the ones GitHub does not require (see [Continuous integration](#continuous-integration)).
-4. Branch up to date with `master` (not enforced; check by hand).
+4. Branch up to date with `main` (not enforced; check by hand).
 5. No unresolved review threads.
 6. Squash-merge; confirm head branch deleted.
 
@@ -65,7 +65,7 @@ Merged PR heads should disappear automatically once "delete head branches" is en
 
 ```bash
 git fetch --prune origin
-git branch -r --merged origin/master
+git branch -r --merged origin/main
 ```
 
 For squash-merged agent branches that linger, delete by name after confirming the PR is merged:
@@ -76,7 +76,7 @@ git push origin --delete <branch>
 
 ### GitHub Settings (manual, owner only)
 
-Agents cannot change repository Settings with the usual integration token. Apply these in the GitHub UI on `stbulmer/sandtrap`.
+Agents cannot change repository Settings with the usual integration token. Apply these in the GitHub UI on `Sandtrapio/sandtrap`.
 
 **Settings → General → Pull Requests**
 
@@ -89,32 +89,36 @@ Agents cannot change repository Settings with the usual integration token. Apply
 | Allow auto-merge | On |
 | Automatically delete head branches | On |
 
-**Settings → Branches → Add branch protection rule**, branch name pattern `master`. This is the intended gate and is **not in place** (see [what a green pull request guarantees](#what-a-green-pull-request-does-and-does-not-guarantee)):
+**Settings → Branches → Add branch protection rule**, branch name pattern `main`. This is the intended gate and is **not in place** (see [what a green pull request guarantees](#what-a-green-pull-request-does-and-does-not-guarantee)):
 
 * Require a pull request before merging: **On** (required approvals: 0 while solo)
 * Require status checks to pass before merging: **On**, require branches up to date, status checks `unit`, `catalog`, `controller`, `postgres-integration` (open any PR once so the checks appear in the search box, then add them here)
 * Require conversation resolution before merging: **On**
 * Allow force pushes: **Off**; Allow deletions: **Off**
 
-The repository has an active ruleset today, so the same requirements can be added there instead.
+The repository has a `Main` ruleset (checked via the GitHub API on 2026-12-20, after the org move), but its enforcement is currently **disabled** — the same requirements can be added there and switched on instead of a classic branch protection rule.
 
 Optional later: path-based rules and bypass lists, CODEOWNERS (once a second human reviewer exists), Environments (real deploy workflows needing approval gates), signed commits / linear history.
 
 ## Continuous integration
 
-CI runs when a pull request is ready for review: when it is marked ready, and again on every push to it or reopen while it stays ready. Each workflow keeps one active run per pull request, so a newer event cancels the run still going. Every job skips on a draft. Converting a ready pull request back to draft starts a run whose jobs all skip, which cancels the one in progress. Push and manual runs are never cancelled or replaced while pending: each has a concurrency group of its own. So they can run side by side, and of two manual `pipeline` runs on `master` the one that finishes last decides `latest`. Every workflow also runs on push to `master` (the web ones only for matching paths).
+CI runs when a pull request is ready for review: when it is marked ready, and again on every push to it or reopen while it stays ready. Each workflow keeps one active run per pull request, so a newer event cancels the run still going. Every job skips on a draft. Converting a ready pull request back to draft starts a run whose jobs all skip, which cancels the one in progress. Push and manual runs are never cancelled or replaced while pending: each has a concurrency group of its own. So they can run side by side, and of two manual `pipeline` runs on `main` the one that finishes last decides `latest`. Every workflow also runs on push to `main` (the web ones only for matching paths).
 
 ### What a green pull request does and does not guarantee
 
-Checked against the GitHub API on 2026-12-19. The only enforcement is the ruleset **Main protection** on `master`; there is no classic branch protection.
+Checked against the GitHub API on 2026-12-19, before the org move to `Sandtrapio`. At that time, the only enforcement was the ruleset **Main protection** on `master`; there was no classic branch protection, and that old ruleset is what the bullets below describe.
 
-* A change reaches `master` only through a pull request with 1 approving review (the intended settings below say 0). Nobody can bypass that, and force pushes and deletion are refused.
-* It requires `ci / build`, `ci / lint`, `ci / unit-test` and `security / dependencies`, `security / secrets`, `security / iac`. `ci / unit-test` is switched off in `pipeline.yml`, and the dependency scan is off by default in `@v1`, so those two report as skipped, which satisfies the requirement.
-* **No `Test` or web job is required.** A red `unit` or `postgres-integration` job does not block the merge button.
-* **An up-to-date branch is not required.** `master` can move after a green run, and the merged combination has then never been tested.
-* **Resolved review threads are not required.**
+As of 2026-12-20, after the move, the repository has a ruleset named `Main` (id `30086288`) whose **enforcement is disabled** — nothing currently stops a direct push or an unreviewed merge to `main`. Even switched on, its configured rules (checked directly against `GET /repos/Sandtrapio/sandtrap/rulesets/30086288`) are only `deletion` and `non_fast_forward` (blocks deleting or force-pushing `main`) and a `pull_request` rule with `required_approving_review_count: 0` and no status-check rule at all — it would require a PR to exist, but not a review or a single green check.
 
-So before merging, check by hand that every job is green on the current head commit and that the branch is up to date. The run on push to `master` catches what gets through, after the merge; it does not prevent it. It costs a second run of the `Test` jobs per merge, the price of not relying on a gate that does not exist. Dropping it again needs strict up-to-date checks and the `Test` jobs added to the ruleset.
+The bullets below are **historical**: what the old, now-deleted `master`'s ruleset actually enforced as of the 2026-12-19 check, before the org move. They are neither the current state (weaker, see above) nor the intended target (the **Settings → Branches** list two sections up, which nothing on the repository implements today, enabled or not):
+
+* A change reached `master` only through a pull request with 1 approving review. Nobody could bypass that, and force pushes and deletion were refused.
+* It required `ci / build`, `ci / lint`, `ci / unit-test` and `security / dependencies`, `security / secrets`, `security / iac`. `ci / unit-test` is switched off in `pipeline.yml`, and the dependency scan is off by default in `@v1`, so those two reported as skipped, which satisfied the requirement.
+* **No `Test` or web job was required.** A red `unit` or `postgres-integration` job did not block the merge button.
+* **An up-to-date branch was not required.** `master` could move after a green run, with the merged combination then never tested.
+* **Resolved review threads were not required.**
+
+None of this currently applies: check by hand that every job is green on the current head commit and that the branch is up to date before merging. The run on push to `main` catches what gets through, after the merge; it does not prevent it. Getting back to even this old level of enforcement — let alone the stronger target two sections up — needs the `Main` ruleset (or a classic branch protection rule, if this GitHub plan still offers one post-move; confirm in Settings) actually turned on, with real required checks and a review count configured.
 
 ### Review loop
 
@@ -173,10 +177,10 @@ TEST_LOCAL_REAL_DOCKER=1 go test ./internal/ciconfig -run RealDocker -v -count=1
 
 Four workflows run on a pull request once it is ready:
 
-* **`.github/workflows/pipeline.yml`** — a thin caller into the shared `stbulmer/platform-pipeline` reusable workflows, pinned to `@v1`:
+* **`.github/workflows/pipeline.yml`** — a thin caller into the shared `sandtrapio/platform-pipeline` reusable workflows, pinned to `@v1`:
   * `ci` → lint (`golangci-lint`, on) and build, Go `1.27.x`. `enable-unit-test` stays off here — Sandtrap's own `unit` job below is the authoritative unit-test run, not this shared one.
   * `security` → Trivy secret scan and Checkov IaC scan against `infra/` (the Trivy dependency scan is off by default in `@v1`) (`enable-iac: true`, `fail-on-findings: false` until baselines exist); SAST (CodeQL) stays off — Advanced Security is paid on this private repo.
-  * `build-image` → builds the controller image via Buildx; only *pushes* to GHCR on a manual `workflow_dispatch` run (tagged with the commit SHA, plus `latest` on `master`). It never moves the release tag the Helm chart pins, so it runs additively beside the maintainer path, `go run ./cmd/sandtrap-ops image publish` (see the Runbook) — don't delete that path because this job exists.
+  * `build-image` → builds the controller image via Buildx; only *pushes* to GHCR on a manual `workflow_dispatch` run (tagged with the commit SHA, plus `latest` on `main`). It never moves the release tag the Helm chart pins, so it runs additively beside the maintainer path, `go run ./cmd/sandtrap-ops image publish` (see the Runbook) — don't delete that path because this job exists.
 * **`.github/workflows/test.yml`** — Sandtrap's own domain jobs, run locally rather than through platform-pipeline because they need things the shared `ci.yml` doesn't have (a Postgres service container, multi-module fixture tests, an ops race/coverage gate):
 
   | Job | Meant to be required? | Covers |

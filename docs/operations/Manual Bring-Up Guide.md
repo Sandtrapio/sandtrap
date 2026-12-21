@@ -278,7 +278,7 @@ after a successful labeled backup Job.
 
 ### ArgoCD dashboard
 
-After bootstrap, use the maintainer access path for the ArgoCD UI. [See docs in private repo](https://github.com/stbulmer/sbade/blob/main/SECURITY_BOUNDARIES.md#sandtrap-security-boundaries).
+After bootstrap, use the maintainer access path for the ArgoCD UI. [See docs in private repo](https://github.com/Sandtrapio/sbade/blob/main/SECURITY_BOUNDARIES.md#sandtrap-security-boundaries).
 Retrieve the initial admin password with:
 
 ```bash

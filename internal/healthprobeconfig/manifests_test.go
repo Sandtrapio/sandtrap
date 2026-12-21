@@ -210,7 +210,7 @@ func TestKustomizationHasNoTransformers(t *testing.T) {
 		}
 	}
 	for _, im := range list(k["images"]) {
-		if str(get(im, "name")) != "ghcr.io/stbulmer/sandtrap-controller" {
+		if str(get(im, "name")) != "ghcr.io/sandtrapio/sandtrap-controller" {
 			t.Errorf("image override for %v", im)
 		}
 	}
@@ -246,7 +246,7 @@ func assertDeployment(t *testing.T, docs []obj) {
 	if !reflect.DeepEqual(c["args"], []any{"health-gateway"}) {
 		t.Errorf("args = %v", c["args"])
 	}
-	if !strings.HasPrefix(str(c["image"]), "ghcr.io/stbulmer/sandtrap-controller") {
+	if !strings.HasPrefix(str(c["image"]), "ghcr.io/sandtrapio/sandtrap-controller") {
 		t.Errorf("image = %v", c["image"])
 	}
 	env := map[string]string{}
@@ -379,7 +379,7 @@ func TestRenderedWithKubectl(t *testing.T) {
 	checkAll(t, docs)
 	dep := byKind(docs, "Deployment")
 	img := str(get(list(get(dep, "spec", "template", "spec", "containers"))[0], "image"))
-	if !strings.HasPrefix(img, "ghcr.io/stbulmer/sandtrap-controller") {
+	if !strings.HasPrefix(img, "ghcr.io/sandtrapio/sandtrap-controller") {
 		t.Errorf("rendered image = %q", img)
 	}
 }

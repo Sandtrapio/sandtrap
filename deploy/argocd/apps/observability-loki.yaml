@@ -16,8 +16,8 @@ spec:
         releaseName: loki
         valueFiles:
           - $values/infra/values/loki.yaml
-    - repoURL: https://github.com/stbulmer/sandtrap.git
-      targetRevision: master
+    - repoURL: https://github.com/Sandtrapio/sandtrap.git
+      targetRevision: main
       ref: values
   syncPolicy:
     automated:
