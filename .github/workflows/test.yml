@@ -3,6 +3,10 @@ name: Test
 # Skipped while a pull request is a draft; marking it ready starts the run (contributions.md).
 # Push to master runs it again on the merged commit: nothing enforces an up-to-date branch or these
 # jobs before a merge (contributions.md), so the pull request run does not prove that commit.
+# GitHub bills each job separately and rounds each up to a whole minute, so every check runs as a
+# step of one job (SB-413). A step keeps the name of the job it came from, and runs even after an
+# earlier step failed, so one failure neither hides the others nor loses its name. Repeated `go test`
+# commands are answered from the Go test cache.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
@@ -17,86 +21,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  unit:
-    if: github.event.pull_request.draft != true
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.27"
-
-      - name: Run unit tests
-        run: go test ./...
-
-      - name: Show the log gateway read-back check on one and two records
-        run: go test ./internal/loggateway -run Readback -v -count=1
-
-      - name: Run ops race tests
-        run: go test -race ./internal/ops/... ./cmd/sandtrap-ops/...
-
-      - name: Enforce ops coverage
-        run: |
-          go test -covermode=atomic -coverprofile=/tmp/ops.cover ./internal/ops/... ./cmd/sandtrap-ops/...
-          go run ./cmd/check-ops-coverage -profile /tmp/ops.cover
-
-      - name: Run fixture tests
-        run: |
-          (cd fixtures/http-api && go test ./...)
-          (cd fixtures/dependency-emulator && go test ./...)
-
-  # Domain check for fixture/catalog PRs (Phase 3 fixture slice and later fixtures).
-  catalog:
-    if: github.event.pull_request.draft != true
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.27"
-
-      - name: Catalog package tests
-        run: |
-          if [ -d internal/catalog ]; then
-            go test ./internal/catalog/...
-          else
-            echo "internal/catalog not present yet; skipping package tests"
-          fi
-
-      - name: Fixture module tests
-        run: |
-          (cd fixtures/http-api && go test ./...)
-          (cd fixtures/dependency-emulator && go test ./...)
-
-      - name: Catalog entries present
-        run: |
-          python3 -c 'import json; json.load(open("fixtures/http-api/catalog.json")); print("http-api catalog.json OK")'
-          python3 -c 'import json; json.load(open("fixtures/dependency-emulator/catalog.json")); print("dependency-emulator catalog.json OK")'
-
-  # Domain check for controller lifecycle / resource-admission PRs.
-  controller:
-    if: github.event.pull_request.draft != true
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.27"
-
-      - name: Controller domain tests
-        run: |
-          go test ./internal/controller/... \
-            ./internal/kubernetes/... \
-            ./internal/controllerclient/... \
-            ./cmd/sandtrap/...
-
-      - name: Controller race tests
-        run: go test -race ./internal/controller/... ./internal/kubernetes/...
-
-  postgres-integration:
+  test:
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     services:
@@ -113,11 +38,6 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
-    env:
-      SANDTRAP_TEST_POSTGRES: postgres://sandtrap:sandtrap@localhost:5432/sandtrap_control?sslmode=disable
-      PGUSER: sandtrap
-      PGPASSWORD: sandtrap
-      PGDATABASE: sandtrap_control
     steps:
       - uses: actions/checkout@v4
 
@@ -125,24 +45,89 @@ jobs:
         with:
           go-version: "1.27"
 
+      # Was `ci / build` in pipeline.yml.
+      - name: Build
+        run: go build ./...
+
+      # Was job `unit`.
+      - name: Run unit tests
+        if: ${{ !cancelled() }}
+        run: go test ./...
+
+      - name: Show the log gateway read-back check on one and two records
+        if: ${{ !cancelled() }}
+        run: go test ./internal/loggateway -run Readback -v -count=1
+
+      - name: Run ops race tests
+        if: ${{ !cancelled() }}
+        run: go test -race ./internal/ops/... ./cmd/sandtrap-ops/...
+
+      - name: Enforce ops coverage
+        if: ${{ !cancelled() }}
+        run: |
+          go test -covermode=atomic -coverprofile=/tmp/ops.cover ./internal/ops/... ./cmd/sandtrap-ops/...
+          go run ./cmd/check-ops-coverage -profile /tmp/ops.cover
+
+      - name: Run fixture tests
+        if: ${{ !cancelled() }}
+        run: |
+          (cd fixtures/http-api && go test ./...)
+          (cd fixtures/dependency-emulator && go test ./...)
+
+      # Was job `catalog` (domain check for fixture/catalog PRs).
+      - name: Catalog package tests
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -d internal/catalog ]; then
+            go test ./internal/catalog/...
+          else
+            echo "internal/catalog not present yet; skipping package tests"
+          fi
+
+      - name: Fixture module tests
+        if: ${{ !cancelled() }}
+        run: |
+          (cd fixtures/http-api && go test ./...)
+          (cd fixtures/dependency-emulator && go test ./...)
+
+      - name: Catalog entries present
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -c 'import json; json.load(open("fixtures/http-api/catalog.json")); print("http-api catalog.json OK")'
+          python3 -c 'import json; json.load(open("fixtures/dependency-emulator/catalog.json")); print("dependency-emulator catalog.json OK")'
+
+      # Was job `controller` (domain check for controller lifecycle / resource-admission PRs).
+      - name: Controller domain tests
+        if: ${{ !cancelled() }}
+        run: |
+          go test ./internal/controller/... \
+            ./internal/kubernetes/... \
+            ./internal/controllerclient/... \
+            ./cmd/sandtrap/...
+
+      - name: Controller race tests
+        if: ${{ !cancelled() }}
+        run: go test -race ./internal/controller/... ./internal/kubernetes/...
+
+      # Was job `postgres-integration`.
       - name: Run PostgreSQL integration tests
+        if: ${{ !cancelled() }}
+        # These settings belong to this step only. Set for the whole job, `go test ./...` above would
+        # also run the integration tests, in parallel packages.
+        env:
+          SANDTRAP_TEST_POSTGRES: postgres://sandtrap:sandtrap@localhost:5432/sandtrap_control?sslmode=disable
+          PGUSER: sandtrap
+          PGPASSWORD: sandtrap
+          PGDATABASE: sandtrap_control
         # Packages share one Postgres service; migration tests mutate checksums,
         # hold advisory locks, and rebuild the public schema, so run them serially.
         run: go test -p 1 ./internal/migration/ ./internal/metadata/ -run 'Integration|PostgresIntegration'
 
-  # Runs the real collector image with the log ingest gateway's committed
-  # config against a fake Loki (SB-164). Not a required check.
-  log-gateway:
-    if: github.event.pull_request.draft != true
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.27"
-
+      # Was job `log-gateway`: runs the real collector image with the log ingest gateway's committed
+      # config against a fake Loki (SB-164). It was not a required check as a job; as a step it now
+      # fails `test` too.
       - name: Run the gateway against the real collector image
+        if: ${{ !cancelled() }}
         env:
           SANDTRAP_LOGGATEWAY_DOCKER: "1"
         run: go test ./internal/loggateway -run Docker -v -count=1

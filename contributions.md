@@ -92,7 +92,7 @@ Agents cannot change repository Settings with the usual integration token. Apply
 **Settings → Branches → Add branch protection rule**, branch name pattern `main`. This is the intended gate and is **not in place** (see [what a green pull request guarantees](#what-a-green-pull-request-does-and-does-not-guarantee)):
 
 * Require a pull request before merging: **On** (required approvals: 0 while solo)
-* Require status checks to pass before merging: **On**, require branches up to date, status checks `unit`, `catalog`, `controller`, `postgres-integration` (open any PR once so the checks appear in the search box, then add them here)
+* Require status checks to pass before merging: **On**, require branches up to date, status checks `test` (the one job of `test.yml`, see [CI](#running-ci-locally)), `ci / lint` and `web / unit-test` (open any PR once so the checks appear in the search box, then add them here)
 * Require conversation resolution before merging: **On**
 * Allow force pushes: **Off**; Allow deletions: **Off**
 
@@ -114,7 +114,7 @@ The bullets below are **historical**: what the old, now-deleted `master`'s rules
 
 * A change reached `master` only through a pull request with 1 approving review. Nobody could bypass that, and force pushes and deletion were refused.
 * It required `ci / build`, `ci / lint`, `ci / unit-test` and `security / dependencies`, `security / secrets`, `security / iac`. `ci / unit-test` is switched off in `pipeline.yml`, and the dependency scan is off by default in `@v1`, so those two reported as skipped, which satisfied the requirement.
-* **No `Test` or web job was required.** A red `unit` or `postgres-integration` job did not block the merge button.
+* **No `Test` or web job was required.** A red `unit` or `postgres-integration` check did not block the merge button.
 * **An up-to-date branch was not required.** `master` could move after a green run, with the merged combination then never tested.
 * **Resolved review threads were not required.**
 
@@ -141,14 +141,14 @@ Between rounds the agents run the tests; hosted CI is the clean-checkout run at 
 
 | Job | Mirrors | Commands | Needs |
 | --- | --- | --- | --- |
-| `build` | `pipeline` `ci` | `go build ./...`, `go vet ./...` (extra), `golangci-lint run ./...` | Go, golangci-lint v2.15.0 |
-| `unit` | `test.yml` `unit` | `go test ./...`; `go test ./internal/loggateway -run Readback -v -count=1`; `go test -race ./internal/ops/... ./cmd/sandtrap-ops/...`; the same packages with `-covermode=atomic -coverprofile=…`, then `go run ./cmd/check-ops-coverage -profile …`; `go test ./...` in both fixture modules | Go, `jq`, `kubectl`, `curl`, `python3` |
-| `catalog` | `test.yml` `catalog` | `go test ./internal/catalog/...`; fixture module tests; parse both `catalog.json` files with `python3` | Go, `python3` |
-| `controller` | `test.yml` `controller` | `go test` on the controller, kubernetes, controllerclient and `cmd/sandtrap` packages; `go test -race` on the first two | Go |
-| `postgres-integration` | `test.yml` `postgres-integration` | `go test -p 1 ./internal/migration/ ./internal/metadata/ -run 'Integration\|PostgresIntegration'` | Go, Docker |
-| `log-gateway` | `test.yml` `log-gateway` | `SANDTRAP_LOGGATEWAY_DOCKER=1 go test ./internal/loggateway -run Docker -v -count=1` | Go, Docker |
+| `build` | `pipeline` `ci` lint, and the `Build` step of `test.yml` | `go build ./...`, `go vet ./...` (extra), `golangci-lint run ./...` | Go, golangci-lint v2.15.0 |
+| `unit` | `test.yml` job `test`, the steps that were job `unit` | `go test ./...`; `go test ./internal/loggateway -run Readback -v -count=1`; `go test -race ./internal/ops/... ./cmd/sandtrap-ops/...`; the same packages with `-covermode=atomic -coverprofile=…`, then `go run ./cmd/check-ops-coverage -profile …`; `go test ./...` in both fixture modules | Go, `jq`, `kubectl`, `curl`, `python3` |
+| `catalog` | `test.yml` job `test`, the steps that were job `catalog` | `go test ./internal/catalog/...`; fixture module tests; parse both `catalog.json` files with `python3` | Go, `python3` |
+| `controller` | `test.yml` job `test`, the steps that were job `controller` | `go test` on the controller, kubernetes, controllerclient and `cmd/sandtrap` packages; `go test -race` on the first two | Go |
+| `postgres-integration` | `test.yml` job `test`, the steps that were job `postgres-integration` | `go test -p 1 ./internal/migration/ ./internal/metadata/ -run 'Integration\|PostgresIntegration'` | Go, Docker |
+| `log-gateway` | `test.yml` job `test`, the steps that were job `log-gateway` | `SANDTRAP_LOGGATEWAY_DOCKER=1 go test ./internal/loggateway -run Docker -v -count=1` | Go, Docker |
 | `image` | `pipeline` `build-image` | `docker buildx build --output type=cacheonly` of `Dockerfile`; nothing is pushed or tagged | Docker with buildx |
-| `web` | `web-ci.yml` | in `web/`: `npm ci`, `npm run lint`, `npm run build`, `npm test` | Node 24 |
+| `web` | `web-ci.yml`, one job | in `web/`: `npm ci`, `npm run lint`, `npm run build`, `npm test` | Node 24 |
 | `e2e` | `web.yml` | `npm ci` in `web/` and `web/e2e/`, `npx playwright install chromium`, `web/e2e/run.sh` (ports: `E2E_PORT`, `E2E_MOCK_PORT`) | Node 24, Go, `curl`, a Chromium that starts ([`web/README.md`](web/README.md), "Test") |
 
 CI runs the web workflows only for matching paths; the runner runs every job you do not leave out. The script sets `CI=true`, as hosted runners do, and stops at the first failing command.
@@ -178,21 +178,24 @@ TEST_LOCAL_REAL_DOCKER=1 go test ./internal/ciconfig -run RealDocker -v -count=1
 Four workflows run on a pull request once it is ready:
 
 * **`.github/workflows/pipeline.yml`** — a thin caller into the shared `sandtrapio/platform-pipeline` reusable workflows, pinned to `@v1`:
-  * `ci` → lint (`golangci-lint`, on) and build, Go `1.27.x`. `enable-unit-test` stays off here — Sandtrap's own `unit` job below is the authoritative unit-test run, not this shared one.
+  * `ci` → lint (`golangci-lint`, on) and build, Go `1.27.x`. `enable-unit-test` stays off here — Sandtrap's own `test` job below is the authoritative unit-test run; `enable-build` is off too, because `go build ./...` is the first step of that job, not this shared one.
   * `security` → Trivy secret scan and Checkov IaC scan against `infra/` (the Trivy dependency scan is off by default in `@v1`) (`enable-iac: true`, `fail-on-findings: false` until baselines exist); SAST (CodeQL) stays off — Advanced Security is paid on this private repo.
   * `build-image` → builds the controller image via Buildx; only *pushes* to GHCR on a manual `workflow_dispatch` run (tagged with the commit SHA, plus `latest` on `main`). It never moves the release tag the Helm chart pins, so it runs additively beside the maintainer path, `go run ./cmd/sandtrap-ops image publish` (see the Runbook) — don't delete that path because this job exists.
 * **`.github/workflows/test.yml`** — Sandtrap's own domain jobs, run locally rather than through platform-pipeline because they need things the shared `ci.yml` doesn't have (a Postgres service container, multi-module fixture tests, an ops race/coverage gate):
 
-  | Job | Meant to be required? | Covers |
+  GitHub bills each job separately and rounds each up to a whole minute, so all of it is one job, `test`, of named steps (SB-413). Every step runs even after an earlier one failed, so one failure neither hides the others nor loses its name. Do not split them back into jobs without weighing that cost.
+
+  | Steps (named as the jobs they were) | Meant to be required? | Covers |
   | --- | --- | --- |
+  | `Build` | Yes | `go build ./...` (was `ci / build`) |
   | `unit` | Yes | `go test ./...`; ops race tests and coverage gate (ADR 0003); fixture module tests |
   | `catalog` | Yes | `internal/catalog` package tests; catalog JSON entries present in both fixtures |
   | `controller` | Yes | Controller / Kubernetes / CLI domain tests, plus race tests |
-  | `postgres-integration` | Yes | Migration/metadata integration tests against a real `postgres:17` service container |
-  | `log-gateway` | No | Runs the real collector image against the log ingest gateway's committed config (SB-164); not a required check |
+  | `postgres-integration` | Yes | Migration/metadata integration tests against a real `postgres:17` service container; its settings reach that step only |
+  | `log-gateway` | Was not a required job | Runs the real collector image against the log ingest gateway's committed config (SB-164). It is now a step of `test`, so a failure fails `test` |
 
-  Job names are the check names GitHub shows and the ones to require, as listed above. None is enforced today. Once they are, renaming a job breaks the rule until Settings is updated too.
-* **`.github/workflows/web-ci.yml`** — a thin caller into `ci.yml@v1` with `language: node` for `web/`, run only when `web/**` or `web-ci.yml` itself changes (a change to the workflow runs it). Its job id is `web`, so the checks read `web / lint` (`npm run lint`, the TypeScript check), `web / build` (`npm run build`) and `web / unit-test` (`npm test`, Node's test runner). They are not required checks yet. The commands are passed explicitly because the shared workflow's script detection does not work (SB-226).
+  The check to require is `test`; none is enforced today. Once it is, renaming the job breaks the rule until Settings is updated too.
+* **`.github/workflows/web-ci.yml`** — a thin caller into `ci.yml@v1` with `language: node` for `web/`, run only when `web/**` or `web-ci.yml` itself changes (a change to the workflow runs it). Its job id is `web`, and it runs `npm run lint` (the TypeScript check), `npm run build` and `npm test` (Node's test runner) as one job, so the check reads `web / unit-test` (SB-413: three jobs billed three minutes). Each command runs even after an earlier one failed and names itself in a log group. It is not a required check yet. The commands are passed explicitly because the shared workflow's script detection does not work (SB-226).
 * **`.github/workflows/web.yml`** — the Playwright `e2e` job. It runs when `web/**` or the Go code the portal serves changes; see [Seeing the test results](#seeing-the-test-results) below.
 
 ## Seeing the portal pages

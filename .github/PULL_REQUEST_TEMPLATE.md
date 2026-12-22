@@ -18,9 +18,9 @@
 
 ## Test plan
 
-- [ ] CI: `unit`, `catalog`, `controller`, `postgres-integration`
+- [ ] CI: `test`, `ci / lint`, `security`
 - [ ] `go test ./...`
-- [ ] Web changes: CI `web / lint`, `web / build`, `web / unit-test` (and `e2e`)
+- [ ] Web changes: CI `web / unit-test` (lint, build and test in one job) and `e2e`
 - [ ] Domain focus (as applicable): `go test ./internal/catalog/...` or `go test ./internal/controller/... ./internal/kubernetes/...`
 - [ ] `(cd fixtures/http-api && go test ./...)`
 - [ ] Postgres integration path exercised (or N/A)
