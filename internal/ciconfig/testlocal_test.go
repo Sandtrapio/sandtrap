@@ -627,15 +627,6 @@ func parityKey(c call) string {
 
 var coverProfile = regexp.MustCompile(`\S*ops\.cover`)
 
-// localJobs names the test-local.sh jobs that mirror a test.yml job. The hosted `test` job is the old
-// build step of pipeline.yml plus the five jobs the file had before SB-413.
-func localJobs(workflowJob string) []string {
-	if workflowJob == "test" {
-		return []string{"build", "unit", "catalog", "controller", "postgres-integration", "log-gateway"}
-	}
-	return []string{workflowJob}
-}
-
 func TestLocalRunnerRunsEveryCommandOfEachTestWorkflowJob(t *testing.T) {
 	for name, j := range loadWorkflow(t, "test.yml").Jobs {
 		t.Run(name, func(t *testing.T) {
@@ -646,7 +637,7 @@ func TestLocalRunnerRunsEveryCommandOfEachTestWorkflowJob(t *testing.T) {
 				}
 			}
 			local := newRunner(t)
-			if output, code := local.run(localJobs(name)...); code != 0 {
+			if output, code := local.run(name); code != 0 {
 				t.Fatalf("exit %d\n%s", code, output)
 			}
 			var ran []string
@@ -691,11 +682,10 @@ func TestLocalRunnerRunsTheWebCIWorkflowCommands(t *testing.T) {
 		t.Fatalf("exit %d\n%s", code, output)
 	}
 	r.mustContain("/web$ npm ci")
-	// The hosted job runs all three in one test-command (SB-413); the local runner runs them as three.
-	hosted, _ := with["test-command"].(string)
-	for _, command := range []string{"npm run lint", "npm run build", "npm test"} {
-		if !strings.Contains(hosted, command) {
-			t.Fatalf("web-ci.yml test-command does not run %q", command)
+	for _, key := range []string{"lint-command", "build-command", "test-command"} {
+		command, ok := with[key].(string)
+		if !ok {
+			t.Fatalf("web-ci.yml has no %s", key)
 		}
 		r.mustContain("/web$ " + command)
 	}
@@ -723,10 +713,8 @@ func TestLocalRunnerListsAJobForEveryWorkflowJob(t *testing.T) {
 	}
 	listed := strings.Fields(output)
 	for name := range loadWorkflow(t, "test.yml").Jobs {
-		for _, local := range localJobs(name) {
-			if !slices.Contains(listed, local) {
-				t.Errorf("test.yml job %s: no local job %s", name, local)
-			}
+		if !slices.Contains(listed, name) {
+			t.Errorf("test.yml job %s has no local job", name)
 		}
 	}
 	for _, name := range []string{"build", "image", "web", "e2e"} {

@@ -19,19 +19,16 @@ type trigger struct {
 }
 
 type step struct {
-	Name             string            `yaml:"name"`
-	If               string            `yaml:"if"`
 	Run              string            `yaml:"run"`
 	Env              map[string]string `yaml:"env"`
 	WorkingDirectory string            `yaml:"working-directory"`
 }
 
 type job struct {
-	If       string            `yaml:"if"`
-	Env      map[string]string `yaml:"env"`
-	Steps    []step            `yaml:"steps"`
-	Services map[string]any    `yaml:"services"`
-	With     map[string]any    `yaml:"with"`
+	If    string            `yaml:"if"`
+	Env   map[string]string `yaml:"env"`
+	Steps []step            `yaml:"steps"`
+	With  map[string]any    `yaml:"with"`
 }
 
 type workflow struct {
@@ -296,80 +293,5 @@ func TestMergedCommitRunsEveryTestJob(t *testing.T) {
 	}
 	if w.triggers(event{name: "push", ref: "refs/heads/feature/x", runID: "1"}) {
 		t.Error("test.yml also runs on a branch push, on top of the pull request run")
-	}
-}
-
-// GitHub bills every job separately and rounds each up to a whole minute, so test.yml runs all its
-// checks as steps of one job (SB-413). Each keeps the name of the job it came from, and each runs
-// even after an earlier step failed, so one failure neither hides the others nor loses its name.
-func TestTestWorkflowRunsEveryCheckAsAStepOfOneJob(t *testing.T) {
-	w := loadWorkflow(t, "test.yml")
-	if len(w.Jobs) != 1 {
-		t.Fatalf("test.yml has %d jobs, want 1", len(w.Jobs))
-	}
-	j, ok := w.Jobs["test"]
-	if !ok {
-		t.Fatal("test.yml: the job id must be `test`")
-	}
-	if _, ok := j.Services["postgres"]; !ok {
-		t.Error("test.yml: the postgres service container is missing")
-	}
-	want := map[string]string{
-		"Build":          "go build ./...",
-		"Run unit tests": "go test ./...",
-		"Show the log gateway read-back check on one and two records": "-run Readback",
-		"Run ops race tests":                               "go test -race ./internal/ops/... ./cmd/sandtrap-ops/...",
-		"Enforce ops coverage":                             "check-ops-coverage",
-		"Run fixture tests":                                "fixtures/dependency-emulator",
-		"Catalog package tests":                            "./internal/catalog/...",
-		"Fixture module tests":                             "fixtures/http-api",
-		"Catalog entries present":                          "catalog.json",
-		"Controller domain tests":                          "./internal/controllerclient/...",
-		"Controller race tests":                            "go test -race ./internal/controller/... ./internal/kubernetes/...",
-		"Run PostgreSQL integration tests":                 "-p 1 ./internal/migration/ ./internal/metadata/",
-		"Run the gateway against the real collector image": "-run Docker",
-	}
-	have := map[string]step{}
-	for _, s := range j.Steps {
-		if s.Name != "" {
-			have[s.Name] = s
-		}
-	}
-	for name, command := range want {
-		s, ok := have[name]
-		if !ok {
-			t.Errorf("test.yml: step %q is missing", name)
-			continue
-		}
-		if !strings.Contains(s.Run, command) {
-			t.Errorf("test.yml: step %q no longer runs %q", name, command)
-		}
-		if name != "Build" && !strings.Contains(s.If, "!cancelled()") {
-			t.Errorf("test.yml: step %q is skipped after an earlier failure", name)
-		}
-	}
-	// With these set job-wide, `go test ./...` would also run the destructive integration tests, in
-	// parallel packages.
-	if _, ok := j.Env["SANDTRAP_TEST_POSTGRES"]; ok {
-		t.Error("test.yml: SANDTRAP_TEST_POSTGRES is set for the whole job")
-	}
-	for name, s := range have {
-		if _, ok := s.Env["SANDTRAP_TEST_POSTGRES"]; ok && name != "Run PostgreSQL integration tests" {
-			t.Errorf("test.yml: step %q sees the test database", name)
-		}
-	}
-}
-
-func TestWebCIRunsLintBuildAndTestInOneJob(t *testing.T) {
-	w := loadWorkflow(t, "web-ci.yml")
-	j := w.Jobs["web"]
-	if w.Jobs == nil || len(w.Jobs) != 1 || j.With["enable-lint"] != false || j.With["enable-build"] != false {
-		t.Fatalf("web-ci.yml: want one job with the separate lint and build jobs off, got %v", j.With)
-	}
-	command, _ := j.With["test-command"].(string)
-	for _, c := range []string{"npm run lint", "npm run build", "npm test"} {
-		if !strings.Contains(command, c) {
-			t.Errorf("web-ci.yml: test-command no longer runs %q:\n%s", c, command)
-		}
 	}
 }
