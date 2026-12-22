@@ -32,9 +32,6 @@ jobs:
       language: go
       go-version: "1.27.x"
       enable-lint: true
-      # `go build ./...` is the first step of the `test` job in test.yml: a job of its own bills a
-      # whole minute for about 25 seconds of work (SB-413).
-      enable-build: false
       enable-unit-test: false
   security:
     if: github.event.pull_request.draft != true

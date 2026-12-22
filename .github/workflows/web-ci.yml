@@ -1,4 +1,4 @@
-# Thin caller: platform-pipeline ci @v1 for the portal UI (SB-58). One job, `web / unit-test`, runs lint, build and test (SB-413).
+# Thin caller: platform-pipeline ci @v1 for the portal UI (SB-58). Checks: web / lint, web / build, web / unit-test.
 # Separate from web.yml so these run only when web/** changes, or when this file changes (so a change
 # to the workflow runs it). web.yml also runs e2e for Go paths.
 name: Web CI
@@ -34,15 +34,9 @@ jobs:
       language: node
       working-directory: web
       node-version: "24"
-      # One job runs all three, because each job bills a whole minute (SB-413). Each still runs after
-      # an earlier one failed and names itself, and the job fails if any did. The commands are explicit
-      # because ci.yml@v1 cannot find the scripts on its own (SB-226): its `npm run | grep` detection
-      # never matches. No double quote below: ci.yml@v1 puts this text inside one.
-      enable-lint: false
-      enable-build: false
-      test-command: |
-        status=0
-        echo '::group::web / lint'; npm run lint || { echo '::error::web / lint failed'; status=1; }; echo '::endgroup::'
-        echo '::group::web / build'; npm run build || { echo '::error::web / build failed'; status=1; }; echo '::endgroup::'
-        echo '::group::web / unit-test'; npm test || { echo '::error::web / unit-test failed'; status=1; }; echo '::endgroup::'
-        exit $status
+      # Explicit because ci.yml@v1 cannot find the scripts on its own (SB-226): its
+      # `npm run | grep` detection never matches, so lint and test would fail and
+      # build would pass without building. Drop these three lines once SB-226 is fixed.
+      lint-command: npm run lint
+      build-command: npm run build
+      test-command: npm test
